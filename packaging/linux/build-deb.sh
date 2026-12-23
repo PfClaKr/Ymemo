@@ -51,8 +51,10 @@ done
 install -Dm644 "$HERE/../../LICENSE" "$ROOT/usr/share/doc/ymemo/copyright"
 
 # ---- Dependencies ----
-# dpkg-shlibdeps only sees DT_NEEDED, not the GL/xkb libraries winit and the renderer dlopen
-# at runtime, so libgl1 and libxkbcommon0 are always added and duplicates dropped by name.
+# dpkg-shlibdeps only sees DT_NEEDED, not what winit and the renderer dlopen: GL, X11, xkb.
+# Those are always added (RUNTIME) and duplicates dropped by name. **Keep in step with
+# `Requires` in ymemo.spec**; without libxkbcommon-x11 the app dies before its first window.
+RUNTIME="libgl1, libegl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
 CALC="libc6, libfontconfig1"
 if command -v dpkg-shlibdeps >/dev/null 2>&1; then
   SHLIB="$(mktemp -d)"
@@ -65,7 +67,7 @@ if command -v dpkg-shlibdeps >/dev/null 2>&1; then
   rm -rf "$SHLIB"
 fi
 # Merge the two lists, keeping the first entry's version constraint per package name.
-DEPS="$(printf '%s, libgl1, libxkbcommon0' "$CALC" | awk -v RS=',' '
+DEPS="$(printf '%s, %s' "$CALC" "$RUNTIME" | awk -v RS=',' '
   { gsub(/^[ \t]+|[ \t]+$/, ""); if ($0=="") next;
     name=$0; sub(/[ \t].*$/, "", name);
     if (!(name in seen)) { seen[name]=1; out = out (out==""?"":", ") $0 } }
