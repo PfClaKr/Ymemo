@@ -29,8 +29,11 @@ class _ScanScreenState extends State<ScanScreen> {
   final _controller = MobileScannerController(
     // Only pairing QRs matter, so other barcode formats are ignored: fewer false hits, less battery.
     formats: const [BarcodeFormat.qrCode],
-    detectionSpeed: DetectionSpeed.noDuplicates,
   );
+  // What was refused last. The camera reports a code for as long as it sees it, so without
+  // this a code that is not ours would say so several times a second.
+  String? _refused;
+  DateTime _refusedAt = DateTime(0);
   // Stop after the first hit; the camera keeps streaming the same code.
   bool _handled = false;
 
@@ -46,6 +49,9 @@ class _ScanScreenState extends State<ScanScreen> {
         .map((b) => b.rawValue)
         .firstWhere((v) => v != null && v.isNotEmpty, orElse: () => null);
     if (raw == null) return;
+    if (raw == _refused && DateTime.now().difference(_refusedAt) < const Duration(seconds: 4)) {
+      return;
+    }
     _handled = true;
 
     final messenger = ScaffoldMessenger.of(context);
@@ -55,10 +61,12 @@ class _ScanScreenState extends State<ScanScreen> {
       await _controller.stop();
       // Pops with the peer id: this device is now dialling one that has never heard of it,
       // and the screen underneath turns that into "waiting to be allowed in".
-      navigator.pop(peer);
+      if (mounted) navigator.pop(peer);
     } catch (e) {
       // Show the core's message as-is and allow another scan.
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
+      _refused = raw;
+      _refusedAt = DateTime.now();
       _handled = false;
     }
   }

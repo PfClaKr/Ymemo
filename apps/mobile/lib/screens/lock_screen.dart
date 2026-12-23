@@ -132,9 +132,9 @@ class _LockScreenState extends State<LockScreen> {
   /// Opens the vault with the key the fingerprint releases.
   ///
   /// A refusal is silent: the user either cancelled, or their finger was not recognised and
-  /// the system prompt has already said so. A key that does **not** open the vault is a
-  /// different matter — it is stale, so it is dropped and the password takes over, exactly
-  /// as a diverged session key is handled.
+  /// the system prompt has already said so. A key that does **not** open the vault leaves it
+  /// to the password, which replaces the key. It is not deleted here: a full disk fails the
+  /// same way, and the switch would have gone on saying it was on with nothing behind it.
   Future<void> _unlockWithBiometrics() async {
     if (_busy) return;
     setState(() {
@@ -158,7 +158,6 @@ class _LockScreenState extends State<LockScreen> {
       await widget.onUnlocked();
     } catch (e) {
       debugPrint('the stored fingerprint key did not open the vault: $e');
-      await const BiometricStore().disable();
       if (mounted) {
         setState(() {
           _biometricReady = false;
@@ -243,6 +242,7 @@ class _LockScreenState extends State<LockScreen> {
     } catch (e) {
       // Core errors already arrive in the current language. The password is selected, so a
       // retry is typed straight over it rather than deleted first.
+      if (!mounted) return;
       setState(() => _error = errorMessage(e));
       _password.selection = TextSelection(baseOffset: 0, extentOffset: _password.text.length);
     } finally {
@@ -296,7 +296,7 @@ class _LockScreenState extends State<LockScreen> {
       _leaveRecovery();
       await widget.onUnlocked();
     } catch (e) {
-      setState(() => _error = errorMessage(e));
+      if (mounted) setState(() => _error = errorMessage(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -323,6 +323,12 @@ class _LockScreenState extends State<LockScreen> {
       await const BiometricStore().disable();
       if (mounted) setState(() => _biometricReady = false);
       _leaveRecovery();
+      // Empty and shared with nobody, for the "link to another device" that may come next.
+      try {
+        await widget.sync.ensureFolder();
+      } catch (e) {
+        debugPrint('could not register the shared folder: $e');
+      }
       await _probeVault();
       if (mounted) setState(() => _notice = widget.strings.resetDone);
     } catch (e) {

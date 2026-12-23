@@ -1340,7 +1340,11 @@ pub fn sync_devices() -> Result<Vec<FfiSharedDevice>> {
 /// device being removed keeps the memos it already has — this is not a remote wipe, and not
 /// a lock either; see `RevokedDevice`.
 pub fn sync_unpair(device_id: String) -> Result<()> {
-    with_vault(|v| v.revoke_device(&device_id))?;
+    // Also reachable from the lock screen, where no vault is open to write to: this device
+    // still lets go of the peer, and doing it again once unlocked makes it stick.
+    if vault_lock().is_some() {
+        with_vault(|v| v.revoke_device(&device_id))?;
+    }
     with_sync(|st| st.unshare_folder_with(VAULT_FOLDER_ID, &device_id))?;
     // Straight away, rather than on the next merge: the peer's entry is parked so a
     // re-introduction in the meantime lands on nothing live.
@@ -1440,7 +1444,10 @@ pub fn sync_verification_code(peer_device_id: String) -> Result<String> {
 /// touched from a Dart timer and a Dart button at the same time, and one consistent order is
 /// what keeps that from deadlocking.
 fn share_with_peer(peer_id: &str) -> Result<()> {
-    with_sync(|st| st.share_folder_with(VAULT_FOLDER_ID, peer_id))
+    with_sync(|st| st.share_folder_with(VAULT_FOLDER_ID, peer_id))?;
+    // As with a scanned code: pairing again on purpose lifts an earlier removal.
+    let _ = with_vault(|v| v.unrevoke_device(peer_id));
+    Ok(())
 }
 
 /// Enters pairing mode and returns the code to show. Needs the daemon, since the code's whole
@@ -1473,10 +1480,17 @@ pub fn lan_poll_paired() -> Result<Vec<String>> {
         let Some(listener) = guard.as_ref() else { return Ok(Vec::new()) };
         std::iter::from_fn(|| listener.next_paired_peer()).collect()
     };
-    for peer in &peers {
-        share_with_peer(peer)?;
-    }
-    Ok(peers)
+    // Taken off the listener already, so one that fails must not take the rest with it.
+    Ok(peers
+        .into_iter()
+        .filter(|peer| match share_with_peer(peer) {
+            Ok(()) => true,
+            Err(e) => {
+                diag!("could not share the vault with a paired device: {e}");
+                false
+            }
+        })
+        .collect())
 }
 
 /// Pairs with the device showing `code`: broadcasts for it, and on an answer shares the vault
