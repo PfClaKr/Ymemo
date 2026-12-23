@@ -4,7 +4,7 @@
 use slint::{ComponentHandle, TimerMode};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::icon::set_window_icon;
 use crate::lock::lock_now;
@@ -33,6 +33,14 @@ pub(crate) fn start(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> Timers {
     }
 }
 
+/// How long the machine slept between two ticks, from the two clocks' accounts of it. Linux
+/// stops `Instant` during a suspend, so a laptop left shut all night had been idle for
+/// minutes. Seconds of difference are the wall clock being corrected, not sleep.
+fn asleep(monotonic: Duration, wall: Duration) -> Duration {
+    let gap = wall.saturating_sub(monotonic);
+    if gap < IDLE_CHECK_INTERVAL { Duration::ZERO } else { gap }
+}
+
 /// Idle auto-lock.
 fn idle_lock(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> slint::Timer {
     let timer = slint::Timer::default();
@@ -40,7 +48,13 @@ fn idle_lock(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> slint::Timer {
     let lock_weak = ui.lock.as_weak();
     let list_weak = ui.list.as_weak();
     let unlocked = unlocked.clone();
+    let last_tick = Cell::new((Instant::now(), SystemTime::now()));
     timer.start(TimerMode::Repeated, IDLE_CHECK_INTERVAL, move || {
+        let (tick, wall) = last_tick.replace((Instant::now(), SystemTime::now()));
+        let slept = asleep(tick.elapsed(), wall.elapsed().unwrap_or_default());
+        if let Some(earlier) = ctx.last_activity.get().checked_sub(slept) {
+            ctx.last_activity.set(earlier);
+        }
         let minutes = ctx.settings.borrow().idle_lock_minutes;
         if minutes <= 0 || !unlocked.get() {
             return;
@@ -123,4 +137,18 @@ fn first_icons(ui: &Ui) -> slint::Timer {
         }
     });
     timer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_suspend_counts_as_idle_time_and_a_clock_correction_does_not() {
+        let secs = Duration::from_secs;
+        assert_eq!(asleep(secs(20), secs(20)), Duration::ZERO);
+        assert_eq!(asleep(secs(20), secs(22)), Duration::ZERO);
+        assert_eq!(asleep(secs(20), secs(0)), Duration::ZERO);
+        assert_eq!(asleep(secs(20), secs(20 + 3600)), secs(3600));
+    }
 }

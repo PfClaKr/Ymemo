@@ -113,6 +113,10 @@ pub(crate) fn send_show(dir: &Path) {
 /// being terminated under it. Returns `true` once no instance is running — including the case
 /// where none was.
 pub(crate) fn quit_running(dir: &Path) -> bool {
+    // An account that never ran the app has no directory to hold a lock in, and no instance.
+    if !dir.exists() {
+        return true;
+    }
     send(dir, MSG_QUIT);
     let deadline = Instant::now() + QUIT_TIMEOUT;
     loop {

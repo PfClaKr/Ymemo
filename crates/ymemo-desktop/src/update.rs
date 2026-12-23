@@ -120,11 +120,15 @@ pub(crate) fn open_url(url: &str) -> std::io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        std::process::Command::new("xdg-open")
+        let mut child = std::process::Command::new("xdg-open")
             .arg(url)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()?;
+        // Waited for off the event loop, or each one stays a zombie until the app quits.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     Ok(())
 }
