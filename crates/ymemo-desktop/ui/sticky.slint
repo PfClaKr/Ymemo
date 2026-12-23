@@ -135,15 +135,21 @@ component PhotoItem inherits Rectangle {
         root.busy(true);
     }
     function commit() {
+        // A release this photo never saw pressed: a click on one the layout places.
+        if (!root.dragging) { return; }
         root.dragging = false;
         root.busy(false);
+        // A plain click changes nothing, so it must not write anything either.
+        if (root.dx == 0px && root.dy == 0px && root.dw == 0px) { return; }
         // Read the clamped geometry back, so what is stored is where the photo actually is
         // and not where the pointer went. A photo in the flow keeps the place it would go
         // back to, so taking it out of the flow puts it where it was rather than in a corner.
         root.place(
             root.placed ? root.photo.x-frac : root.x / Math.max(root.canvas-w, 1px),
             root.placed ? root.photo.y-frac : root.y / Math.max(root.canvas-h, 1px),
-            root.w);
+            // Moving keeps the stored width: on a narrow note the photo is drawn smaller
+            // than it is, and storing that shrank it on every device.
+            root.resizing ? root.w : root.photo.width-px);
         root.dx = 0px;
         root.dy = 0px;
         root.dw = 0px;
@@ -200,6 +206,7 @@ component PhotoItem inherits Rectangle {
             }
         }
         moved => {
+            if (!root.dragging) { return; }
             if (root.resizing) {
                 // Width only; the height follows the original aspect ratio.
                 root.dw = self.absolute-position.x + self.mouse-x - root.grab-x;
@@ -348,6 +355,9 @@ component BarButton inherits TouchArea {
         // can deliver this leave after the neighbour's enter.
         else if (self.tip == self.label) { self.tip = ""; }
     }
+    // The pin's name changes under the pointer when it is pressed; the tip has to follow, or
+    // the leave above no longer recognises it and the title never comes back.
+    changed label => { if (self.has-hover) { self.tip = self.label; } }
 
     width: 20px;
     mouse-cursor: pointer;
@@ -1067,7 +1077,7 @@ export component StickyWindow inherits Window {
                             width: body.text-width;
                             height: body.line-height;
                             // Named once: the same call twice in one gradient generates Rust
-                            // that moves the colour key and uses it again (Slint 1.17.1).
+                            // that moves the colour key and uses it again (seen in Slint 1.17.1).
                             property <color> paper: Palette.bg(root.sticky-color);
                             background: @linear-gradient(180deg,
                                 self.paper.with-alpha(0) 0%, self.paper 85%);
