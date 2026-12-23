@@ -147,7 +147,10 @@ fn tail_at(path: &Path, max_bytes: usize) -> String {
     text.push_str(&fs::read_to_string(path).unwrap_or_default());
     if text.len() > max_bytes {
         // Start at a line boundary, so the first line is not half a message.
-        let cut = text.len() - max_bytes;
+        let mut cut = text.len() - max_bytes;
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
         let start = text[cut..].find('\n').map(|i| cut + i + 1).unwrap_or(cut);
         text = text[start..].to_string();
     }
@@ -219,6 +222,21 @@ mod tests {
         // Reading spans both, oldest first, so a report is not empty just after a rotation.
         let all = tail_at(&log, 4096);
         assert!(all.find("first") < all.find("second"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Translated messages put Korean in the log, and a cap counted in bytes lands inside
+    /// a syllable two times out of three.
+    #[test]
+    fn a_cap_inside_a_syllable_does_not_panic() {
+        let dir = scratch();
+        let log = dir.join("ymemo.log");
+        append(&log, MAX_BYTES, &"동기화 실패 ".repeat(20));
+        append(&log, MAX_BYTES, "끝");
+        let whole = fs::read_to_string(&log).unwrap().len();
+        for cap in 1..whole {
+            assert!(tail_at(&log, cap).len() <= cap);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

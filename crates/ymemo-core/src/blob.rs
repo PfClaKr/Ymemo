@@ -45,20 +45,17 @@ impl BlobStore {
 
     /// Stores plaintext bytes and returns their content hash.
     ///
-    /// Existing content is never rewritten: files are immutable, so the same photo on
-    /// several memos is stored once.
+    /// Content already here is not rewritten: files are immutable, so the same photo on
+    /// several memos is stored once. A copy a crash left damaged is replaced.
     pub fn put(&self, plaintext: &[u8]) -> Result<String> {
         let hash = content_hash(plaintext);
         let path = self.path(&hash);
-        if path.exists() {
+        if path.exists() && self.get(&hash).is_ok() {
             return Ok(hash);
         }
         fs::create_dir_all(&self.dir)?;
         let sealed = self.key.encrypt_with_nonce(plaintext, &nonce_for(&hash))?;
-        // Write beside it and rename, so a half-written file is never synced.
-        let tmp = path.with_extension("part");
-        fs::write(&tmp, &sealed)?;
-        fs::rename(&tmp, &path)?;
+        crate::fsutil::write_atomic(&path, &sealed)?;
         Ok(hash)
     }
 
@@ -127,6 +124,17 @@ mod tests {
         assert_eq!(s.put(&data).unwrap(), hash);
         let files: Vec<_> = fs::read_dir(dir.join(BLOBS_DIR)).unwrap().collect();
         assert_eq!(files.len(), 1);
+    }
+
+    /// Attaching the photo again is the only way back from a file cut short by a crash.
+    #[test]
+    fn a_damaged_blob_is_replaced() {
+        let dir = tmp_dir("damaged");
+        let s = store(&dir);
+        let hash = s.put(b"a photo").unwrap();
+        fs::write(s.path(&hash), b"").unwrap();
+        assert_eq!(s.put(b"a photo").unwrap(), hash);
+        assert_eq!(s.get(&hash).unwrap(), b"a photo");
     }
 
     /// Same key and plaintext must produce byte-identical files; otherwise two devices

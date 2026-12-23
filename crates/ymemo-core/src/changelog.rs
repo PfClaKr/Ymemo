@@ -62,7 +62,9 @@ impl ChangeLog {
         if let Err(e) = f.write_all(&framed) {
             // A disk that filled up halfway must not leave half a record behind, or every
             // later append would land after it and be unreadable too.
-            let _ = f.set_len(before);
+            // Through a handle of its own: Windows refuses to truncate an append-only one.
+            drop(f);
+            let _ = OpenOptions::new().write(true).open(&self.path).and_then(|f| f.set_len(before));
             return Err(e.into());
         }
         Ok(())
