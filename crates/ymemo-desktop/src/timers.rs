@@ -1,10 +1,12 @@
-//! The app's own clocks: idle lock, snapping, and remembering where windows are.
+//! The app's own clocks: idle lock, snapping, remembering where windows are, and the times
+//! in the list.
 
 use slint::{ComponentHandle, TimerMode};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::list::refresh_list;
 use crate::lock::lock_now;
 use crate::state::{Ctx, Ui};
 use crate::sticky::{self, snap_tick, GEOMETRY_INTERVAL, SNAP_INTERVAL};
@@ -18,6 +20,7 @@ pub(crate) struct Timers {
     _idle: slint::Timer,
     _snap: slint::Timer,
     _geometry: slint::Timer,
+    _times: slint::Timer,
 }
 
 /// Starts every timer; see [`Timers`].
@@ -26,6 +29,7 @@ pub(crate) fn start(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> Timers {
         _idle: idle_lock(ctx, ui, unlocked),
         _snap: snapping(ctx),
         _geometry: geometry(ctx, ui),
+        _times: row_times(ctx, ui),
     }
 }
 
@@ -112,6 +116,22 @@ fn geometry(ctx: &Ctx, ui: &Ui) -> slint::Timer {
             .collect();
             sticky::rescue_offscreen(&ctx, &list, &others);
             sticky::remember_geometry(&ctx, &list);
+        }
+    });
+    timer
+}
+
+/// Keeps "just now" and "3 hours ago" in the list true. The list was only rewritten when
+/// something changed, so on a quiet desk a memo stayed "just now" for as long as it was open.
+fn row_times(ctx: &Ctx, ui: &Ui) -> slint::Timer {
+    let timer = slint::Timer::default();
+    let ctx = ctx.clone();
+    let list_weak = ui.list.as_weak();
+    timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
+        if list_weak.upgrade().is_some_and(|l| l.window().is_visible()) {
+            if let Some(v) = ctx.vault_ref() {
+                refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
+            }
         }
     });
     timer

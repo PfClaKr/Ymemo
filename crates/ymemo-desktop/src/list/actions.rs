@@ -287,7 +287,7 @@ fn wire_new_group(ctx: &Ctx, ui: &Ui) {
         }
         // Go straight into rename mode so the user can type.
         if let Some(w) = list_weak.upgrade() {
-            w.set_editing_text(SharedString::from(group.name.clone()));
+            w.set_editing_text(SharedString::from(crate::hangul::for_slint(&group.name)));
             w.set_editing_id(SharedString::from(group.id.clone()));
             // Escape in that box un-makes it; see `fresh-group-id` in `list.slint`.
             w.set_fresh_group_id(SharedString::from(group.id));
@@ -395,9 +395,9 @@ fn wire_rename_vault(ctx: &Ctx, ui: &Ui) {
 fn wire_move_row(ctx: &Ctx, ui: &Ui) {
     let list = &ui.list;
     let ctx = ctx.clone();
-    list.on_move_row(move |src, dst| {
+    list.on_move_row(move |id, dst| {
         touch(&ctx);
-        move_row(&ctx, src, dst);
+        move_row(&ctx, &id, dst);
     });
 }
 
@@ -415,9 +415,9 @@ fn wire_move_to_folder(ctx: &Ctx, ui: &Ui) {
 fn wire_reorder(ctx: &Ctx, ui: &Ui) {
     let list = &ui.list;
     let ctx = ctx.clone();
-    list.on_reorder_row(move |src, gap| {
+    list.on_reorder_row(move |id, gap| {
         touch(&ctx);
-        list::reorder_row(&ctx, src, gap);
+        list::reorder_row(&ctx, &id, gap);
     });
 }
 

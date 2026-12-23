@@ -109,7 +109,7 @@ pub(crate) fn refresh_list(
                     in_folder(with_snippet(row, &m.body, &needle), &m.group_id, &groups)
                 }),
         );
-        model.set_vec(rows);
+        replace_rows(model, rows);
         return;
     }
 
@@ -121,7 +121,55 @@ pub(crate) fn refresh_list(
     for m in memos.iter().filter(|m| !valid.contains(m.group_id.as_str())) {
         rows.push(memo_row(m, 0, with_photo.contains(&m.id)));
     }
-    model.set_vec(rows);
+    replace_rows(model, rows);
+}
+
+/// Puts `rows` in the model and keeps the keyboard's row on the memo it was on: a merge that
+/// put a row above it left the outline, and the Delete key, on its neighbour.
+fn replace_rows(model: &VecModel<ListRow>, rows: Vec<ListRow>) {
+    crate::state::APP.with(|a| {
+        if let Some(app) = a.borrow().as_ref() {
+            let was = app.list.get_selected();
+            let now = selection_after(model, &rows, was);
+            if now != was {
+                app.list.set_selected(now);
+            }
+        }
+    });
+    update_in_place(model, rows);
+}
+
+/// Where the row at `selected` is in `rows`, or the nearest place left when it is gone.
+fn selection_after(model: &VecModel<ListRow>, rows: &[ListRow], selected: i32) -> i32 {
+    let Some(old) = usize::try_from(selected).ok().and_then(|i| model.row_data(i)) else {
+        return selected;
+    };
+    rows.iter()
+        .position(|r| r.id == old.id)
+        .map_or_else(|| selected.min(rows.len() as i32 - 1), |i| i as i32)
+}
+
+/// Rewrites only the rows that differ. `set_vec` throws every row's element away, and with
+/// them the drag under way in one and the name being typed in another.
+fn update_in_place(model: &VecModel<ListRow>, mut rows: Vec<ListRow>) {
+    let tail = rows.split_off(rows.len().min(model.row_count()));
+    while model.row_count() > rows.len() {
+        model.remove(model.row_count() - 1);
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if model.row_data(i).as_ref() != Some(&row) {
+            model.set_row_data(i, row);
+        }
+    }
+    if !tail.is_empty() {
+        model.extend(tail);
+    }
+}
+
+/// The row with this id and where it is. Drags name their row by id: a folder opening or a
+/// merge landing while one is under way moves the row, and its number is another memo's.
+fn find_row(model: &VecModel<ListRow>, id: &str) -> Option<(i32, ListRow)> {
+    model.iter().enumerate().find(|(_, r)| r.id == id).map(|(i, r)| (i as i32, r))
 }
 
 /// Sets the vault's name on the list window, in both the places it appears.
@@ -169,16 +217,17 @@ pub(crate) fn clear_search(ctx: &Ctx) {
     });
 }
 
-/// Moves row `src` into the group implied by row `dst`.
+/// Moves the row `id` into the group implied by row `dst`.
 ///
 /// - Dropped on a group: into that group.
 /// - Dropped on a memo: into that memo's group, i.e. beside it.
 /// - Dropped past either end of the list: out to the top level.
-pub(crate) fn move_row(ctx: &Ctx, src: i32, dst: i32) {
+pub(crate) fn move_row(ctx: &Ctx, id: &str, dst: i32) {
     let rows = &ctx.model;
-    let Some(source) = usize::try_from(src).ok().and_then(|i| rows.row_data(i)) else {
+    let Some((src, source)) = find_row(rows, id) else { return };
+    if src == dst {
         return;
-    };
+    }
 
     // Derive the new parent from the drop target; out of range means top level.
     let target_parent = {
@@ -255,13 +304,11 @@ pub(crate) fn move_to_folder(ctx: &Ctx, id: &str, is_group: bool, target_parent:
 ///
 /// Folders never get here; `move_row` still handles those. What is being arranged is the
 /// memos inside a folder, and a folder's own place comes from the tree it is in.
-pub(crate) fn reorder_row(ctx: &Ctx, src: i32, gap: i32) {
-    use slint::Model;
+pub(crate) fn reorder_row(ctx: &Ctx, id: &str, gap: i32) {
     let rows = &ctx.model;
-    let Some(source) = usize::try_from(src).ok().and_then(|i| rows.row_data(i)) else {
-        return;
-    };
-    if source.is_group {
+    let Some((src, source)) = find_row(rows, id) else { return };
+    // The two gaps touching the memo are where it already is: not a move, and no write.
+    if source.is_group || gap == src || gap == src + 1 {
         return;
     }
 
@@ -644,6 +691,39 @@ fn in_folder(row: ListRow, parent_id: &str, groups: &[ymemo_core::Group]) -> Lis
 mod tests {
     use super::*;
 
+    fn rows(ids: &[&str]) -> Vec<ListRow> {
+        ids.iter().map(|id| ListRow { id: (*id).into(), title: (*id).into(), ..Default::default() }).collect()
+    }
+
+    fn ids(model: &VecModel<ListRow>) -> Vec<String> {
+        model.iter().map(|r| r.id.to_string()).collect()
+    }
+
+    #[test]
+    fn the_model_follows_whatever_changed() {
+        let model = VecModel::from(rows(&["a", "b", "c"]));
+        for next in [&["a", "x", "y", "b", "c"][..], &["c"], &[], &["a", "b"], &["b", "a"]] {
+            update_in_place(&model, rows(next));
+            assert_eq!(ids(&model), next);
+        }
+    }
+
+    /// A folder springs open above the memo being dragged: its number is another memo's now.
+    #[test]
+    fn a_dragged_row_and_the_selection_are_found_again_by_id() {
+        let model = VecModel::from(rows(&["folder", "gamma", "beta", "alpha"]));
+        let opened = rows(&["folder", "in one", "in two", "gamma", "beta", "alpha"]);
+        assert_eq!(selection_after(&model, &opened, 3), 5);
+        assert_eq!(selection_after(&model, &opened, -1), -1);
+        // Gone: the row that took its place, or the last one.
+        assert_eq!(selection_after(&model, &rows(&["folder", "gamma", "beta"]), 3), 2);
+        assert_eq!(selection_after(&model, &[], 3), -1);
+
+        update_in_place(&model, opened);
+        assert_eq!(find_row(&model, "alpha").unwrap().0, 5);
+        assert!(find_row(&model, "deleted").is_none());
+    }
+
     #[test]
     fn times_read_the_way_people_say_them() {
         use chrono::{TimeZone, Utc};
@@ -762,29 +842,29 @@ mod tests {
     /// Dropping a memo in the gap above everything puts it first, and leaves the rest alone.
     #[test]
     fn a_memo_dropped_at_the_top_goes_first() {
-        let (ctx, _) = ctx_with(&["a", "b", "c", "d"]);
+        let (ctx, ids) = ctx_with(&["a", "b", "c", "d"]);
         assert_eq!(titles(&ctx), ["d", "c", "b", "a"]); // newest first, unarranged
-        reorder_row(&ctx, 3, 0); // drag "a" to the gap above "d"
+        reorder_row(&ctx, &ids[0], 0); // drag "a" to the gap above "d"
         assert_eq!(titles(&ctx), ["a", "d", "c", "b"]);
     }
 
     /// And in the gap past the last row, last.
     #[test]
     fn a_memo_dropped_at_the_bottom_goes_last() {
-        let (ctx, _) = ctx_with(&["a", "b", "c", "d"]);
-        reorder_row(&ctx, 0, 4); // drag "d" past the end
+        let (ctx, ids) = ctx_with(&["a", "b", "c", "d"]);
+        reorder_row(&ctx, &ids[3], 4); // drag "d" past the end
         assert_eq!(titles(&ctx), ["c", "b", "a", "d"]);
     }
 
-    /// The two gaps touching a memo are where it already is. The UI does not send those, but
-    /// nothing may move if one arrives — a drop that changes nothing must write nothing.
+    /// The two gaps touching a memo are where it already is. A
+    /// drop that changes nothing must write nothing.
     #[test]
     fn dropping_a_memo_back_where_it_was_changes_nothing() {
-        let (ctx, _) = ctx_with(&["a", "b", "c"]);
+        let (ctx, ids) = ctx_with(&["a", "b", "c"]);
         let before = titles(&ctx);
-        reorder_row(&ctx, 1, 1);
+        reorder_row(&ctx, &ids[1], 1);
         assert_eq!(titles(&ctx), before);
-        reorder_row(&ctx, 1, 2);
+        reorder_row(&ctx, &ids[1], 2);
         assert_eq!(titles(&ctx), before);
     }
 
@@ -793,7 +873,7 @@ mod tests {
     #[test]
     fn arranging_from_the_list_leaves_the_timestamp_alone() {
         let (ctx, ids) = ctx_with(&["a", "b", "c"]);
-        reorder_row(&ctx, 2, 0); // "a" to the top
+        reorder_row(&ctx, &ids[0], 0); // "a" to the top
         let guard = ctx.vault.borrow();
         let v = guard.as_ref().unwrap();
         assert_eq!(v.store().get(&ids[0]).unwrap().unwrap().updated_at, 1_000);
@@ -883,9 +963,10 @@ mod tests {
             refresh_list(v, &ctx.model, &HashSet::new(), "");
         }
         let before = titles(&ctx);
-        let folder_row = titles(&ctx).iter().position(|t| t == "folder").unwrap() as i32;
-        reorder_row(&ctx, folder_row, 0);
-        assert_eq!(titles(&ctx), before);
+        for gap in 0..=before.len() as i32 {
+            reorder_row(&ctx, "g", gap);
+            assert_eq!(titles(&ctx), before);
+        }
     }
 
     fn group(id: &str, name: &str, parent: &str) -> ymemo_core::Group {

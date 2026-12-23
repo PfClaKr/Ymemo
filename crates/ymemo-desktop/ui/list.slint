@@ -131,8 +131,8 @@ export component ListWindow inherits Window {
     // right-click menu's "Move to" offers. Kept up to date by `refresh_list`.
     in property <[FolderChoice]> folder-choices;
     callback move-to-folder(string, bool, string); // id, is-group, destination folder ("" = top)
-    callback move-row(int, int);           // source row, drop row (out of range = top level)
-    callback reorder-row(int, int);        // source row, gap to drop it in (0 = above everything)
+    callback move-row(string, int);        // dragged row's id, drop row (out of range = top level)
+    callback reorder-row(string, int);     // dragged row's id, gap to drop it in (0 = above everything)
     callback add-peer(string);
     callback get-sync();
     // Pairing panel open/close; Rust resizes the window, as in LockWindow.
@@ -149,9 +149,10 @@ export component ListWindow inherits Window {
     // Ctrl+F asking the find box for the focus; the box clears it once it has taken it.
     private property <bool> want-find: false;
     changed show-sync => { root.sync-toggled(self.show-sync); }
-    // Drag state: the grabbed row and where the pointer is, in row units — 3.5 is the middle
-    // of row 3. Rows are uniform, so this is the whole geometry the drop needs. -1 = no drag.
-    private property <int> drag-source: -1;
+    // Drag state: the grabbed row's id ("" = no drag; not its number, which changes when a
+    // folder opens or a merge lands) and where the pointer is, in row units — 3.5 is the
+    // middle of row 3. Rows are uniform, so this is the whole geometry the drop needs.
+    private property <string> drag-id: "";
     private property <float> drag-at: -1;
     // Whether the row being dragged is a folder. Folders keep the old behaviour — dropped
     // *on* a row, never *between* two — because what is being arranged here is the memos
@@ -163,13 +164,13 @@ export component ListWindow inherits Window {
     // Dropping into a folder rather than between two rows: the pointer has to be in the
     // middle of a folder's row. The outer quarters are the gaps above and below it, so a
     // folder never swallows a drop meant to land next to it.
-    private property <bool> drag-into-folder: root.drag-source != -1 && !root.drag-is-group
+    private property <bool> drag-into-folder: root.drag-id != "" && !root.drag-is-group
         && root.drag-under >= 0 && root.drag-under < root.rows.length
         && root.rows[root.drag-under].is-group
         && root.drag-frac > 0.25 && root.drag-frac < 0.75;
     // The row a drop would go *into*, and the gap it would go *between*; one or the other.
     private property <int> drag-into: root.drag-into-folder ? root.drag-under : -1;
-    private property <int> drag-gap: root.drag-source == -1 || root.drag-is-group
+    private property <int> drag-gap: root.drag-id == "" || root.drag-is-group
         || root.drag-into-folder ? -1
         : (root.drag-frac >= 0.5 ? root.drag-under + 1 : root.drag-under);
 
@@ -200,8 +201,8 @@ export component ListWindow inherits Window {
     private property <length> row-h: 34px;
     // Which row the keyboard is on; -1 for none, which is where it starts and where Escape
     // puts it back. Not a "current folder" or anything the rest of the app reads — only this
-    // window's idea of where the arrow keys are.
-    private property <int> selected: -1;
+    // window's idea of where the arrow keys are. Rust moves it along when the rows change.
+    in-out property <int> selected: -1;
 
     // Up and down, with nothing selected meaning "start at the near end".
     function move-selection(delta: int) {
@@ -399,6 +400,8 @@ export component ListWindow inherits Window {
                     if (ev.text == Key.Escape) {
                         self.text = root.vault-name;
                         root.naming = false;
+                        // As in `finish-naming`: the field that had the focus is gone.
+                        keys.focus();
                         return accept;
                     }
                     return reject;
@@ -787,7 +790,7 @@ export component ListWindow inherits Window {
                 }
                 border-radius: 6px;
                 // The dragged row dims, a folder about to swallow it highlights.
-                opacity: root.drag-source == idx ? 0.45 : 1;
+                opacity: root.drag-id == row.id ? 0.45 : 1;
                 animate opacity { duration: 120ms; easing: ease-out; }
                 // Nothing at rest: only the hover and a folder about to take a drop are
                 // filled. Every folder and everything in one used to carry its own shade,
@@ -829,30 +832,26 @@ export component ListWindow inherits Window {
                 // here — except while renaming, where the LineEdit on top takes it first.
                 ta := TouchArea {
                     pointer-event(ev) => {
-                        if (ev.kind == PointerEventKind.down) {
+                        if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.cancel) {
                             root.did-drag = false;
-                        }
-                        if (ev.kind == PointerEventKind.up) {
-                            if (root.drag-source != -1) {
-                                if (root.drag-is-group) {
-                                    // Unchanged: a folder is dropped on a row, and past the
-                                    // end of the list means the top level.
-                                    if (root.drag-under != root.drag-source) {
-                                        root.move-row(root.drag-source, root.drag-under);
-                                    }
-                                } else if (root.drag-into != -1) {
-                                    if (root.drag-into != root.drag-source) {
-                                        root.move-row(root.drag-source, root.drag-into);
-                                    }
-                                // The two gaps touching the memo are where it already is, so
-                                // a drop there is not a move and must not write anything.
-                                } else if (root.drag-gap != root.drag-source
-                                        && root.drag-gap != root.drag-source + 1) {
-                                    root.reorder-row(root.drag-source, root.drag-gap);
-                                }
-                            }
-                            root.drag-source = -1;
+                            root.drag-id = "";
                             root.drag-at = -1;
+                        }
+                        if (ev.kind == PointerEventKind.up && root.drag-id != "") {
+                            // Let go of first: the move below may remove this very element.
+                            let id = root.drag-id;
+                            let under = root.drag-is-group ? root.drag-under : root.drag-into;
+                            let gap = root.drag-gap;
+                            let is-group = root.drag-is-group;
+                            root.drag-id = "";
+                            root.drag-at = -1;
+                            // A folder is dropped on a row, and past the end of the list means
+                            // the top level; a memo goes into a folder or between two rows.
+                            if (is-group || under != -1) {
+                                root.move-row(id, under);
+                            } else {
+                                root.reorder-row(id, gap);
+                            }
                         }
                     }
                     moved => {
@@ -861,12 +860,13 @@ export component ListWindow inherits Window {
                         // a place in a list that is not the one being arranged.
                         if (root.query != "") { return; }
                         // Small movements stay clicks; past the threshold it is a drag.
-                        if (self.mouse-y - self.pressed-y > 4px || self.pressed-y - self.mouse-y > 4px) {
+                        if (!root.did-drag
+                            && (self.mouse-y - self.pressed-y > 4px || self.pressed-y - self.mouse-y > 4px)) {
                             root.did-drag = true;
-                            root.drag-source = idx;
+                            root.drag-id = row.id;
                             root.drag-is-group = row.is-group;
                         }
-                        if (root.drag-source != -1) {
+                        if (root.drag-id != "") {
                             // Rows are uniform, and `mouse-y` is measured from this row's top,
                             // so this is the pointer's position in row units — fraction and
                             // all, which is what tells a gap from the middle of a folder.
@@ -981,11 +981,15 @@ export component ListWindow inherits Window {
                     // The name turns into a LineEdit only for the group being renamed.
                     if root.coloring-id != row.id && root.editing-id == row.id: Field {
                         horizontal-stretch: 1;
-                        text: row.title;
+                        // What was typed, when a refresh moved the row and made this box anew.
+                        text: root.editing-text;
                         // Selected as well as focused: a new folder arrives here already
                         // called "New folder", and with only the caret placed, typing a name
                         // produced "WorkNew folder".
-                        init => { self.focus(); self.select-all(); }
+                        init => {
+                            self.focus();
+                            if (self.text == row.title) { self.select-all(); }
+                        }
                         edited(t) => { root.editing-text = t; }
                         accepted => { root.commit-edit(); }
                         // Escape backs out, the way it does on the heading's own name field.
