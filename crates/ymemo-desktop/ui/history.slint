@@ -135,10 +135,10 @@ export component HistoryWindow inherits Window {
                     property <length> row-h: 52px;
                     changed sel => {
                         if (self.sel >= 0) {
-                            if (self.sel * self.row-h + self.row-h > -self.viewport-y + self.visible-height) {
-                                self.viewport-y = self.visible-height - (self.sel + 1) * self.row-h;
-                            } else if (self.sel * self.row-h < -self.viewport-y) {
-                                self.viewport-y = -self.sel * self.row-h;
+                            if (self.sel * self.row-h + self.row-h > -self.content-y + self.visible-height) {
+                                self.content-y = self.visible-height - (self.sel + 1) * self.row-h;
+                            } else if (self.sel * self.row-h < -self.content-y) {
+                                self.content-y = -self.sel * self.row-h;
                             }
                         }
                     }
@@ -243,8 +243,8 @@ export component HistoryWindow inherits Window {
                         border-radius: 4px;
                         clip: true;
                         body-scroll := ScrollView {
-                            viewport-width: self.visible-width;
-                            viewport-height: max(self.visible-height,
+                            content-width: self.visible-width;
+                            content-height: max(self.visible-height,
                                 max(body-text.preferred-height, read.preferred-height) + 16px);
                             // The read view **under** a read-only field, as on a sticky and for
                             // the same reason: `StyledText` cannot be selected, and a passage of

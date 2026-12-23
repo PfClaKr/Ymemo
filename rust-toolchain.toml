@@ -1,4 +1,3 @@
 [toolchain]
-# Rust >= 1.87 is required: some of Slint's transitive dependencies need edition2024 (1.85+)
-# and the core uses `usize::is_multiple_of` (1.87). Tracking stable always satisfies that.
+# Rust >= 1.95 is required, by Slint 1.19. Tracking stable always satisfies that.
 channel = "stable"

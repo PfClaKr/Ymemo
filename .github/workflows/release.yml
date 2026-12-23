@@ -100,7 +100,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install build deps
         run: dnf install -y rustup gcc fontconfig-devel rpm-build >/dev/null
-      - name: Set up Rust (stable ≥ 1.87)
+      - name: Set up Rust (stable ≥ 1.95)
         run: |
           rustup-init -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"

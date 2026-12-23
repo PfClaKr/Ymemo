@@ -395,17 +395,17 @@ component NotePad {
     out property <length> text-width: input.width;
     out property <length> text-x: scroll.x;
     out property <length> text-y: scroll.y;
-    out property <length> scroll-y: scroll.viewport-y;
+    out property <length> scroll-y: scroll.content-y;
     // How far the field can scroll, and how tall the part of it on screen is: what the read
     // view needs to follow it (see `blocks` in `StickyWindow`).
-    out property <length> scroll-range: max(0px, scroll.viewport-height - scroll.visible-height);
+    out property <length> scroll-range: max(0px, scroll.content-height - scroll.visible-height);
     out property <length> view-height: scroll.height;
     callback edited(string);
 
     public function focus-text() { input.focus(); }
     // Put the view back at the first line. Opening a note should show its beginning, and
     // the scroll offset outlives a text change on its own.
-    public function to-top() { scroll.viewport-y = 0px; }
+    public function to-top() { scroll.content-y = 0px; }
 
     forward-focus: input;
     horizontal-stretch: 1;
@@ -463,8 +463,8 @@ component NotePad {
             // Never negative: folding a sticky drives the note to nothing, and a scroll view
             // asked for a negative height is a size no layout can resolve.
             height: max(parent.height - 5px - root.pad-bottom, 0px);
-            viewport-width: self.visible-width;
-            viewport-height: max(self.visible-height, input.preferred-height);
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, input.preferred-height);
 
             input := TextInput {
                 single-line: false;
@@ -481,12 +481,12 @@ component NotePad {
                 // Keep the caret in view: the same rule std-widgets' own text edit uses,
                 // measured against this note's line height rather than a hardcoded one.
                 cursor-position-changed(cpos) => {
-                    if (cpos.y + scroll.viewport-y < 0px) {
-                        scroll.viewport-y = min(0px,
+                    if (cpos.y + scroll.content-y < 0px) {
+                        scroll.content-y = min(0px,
                             max(scroll.visible-height - self.height, -cpos.y));
-                    } else if (cpos.y + scroll.viewport-y
+                    } else if (cpos.y + scroll.content-y
                             > scroll.visible-height - root.font-size * 1.6) {
-                        scroll.viewport-y = min(0px,
+                        scroll.content-y = min(0px,
                             max(scroll.visible-height - self.height,
                                 scroll.visible-height - cpos.y - root.font-size * 1.6));
                     }

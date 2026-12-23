@@ -113,7 +113,7 @@ Rust 코어(`ymemo-core`) 위에 얇은 UI 둘 — 데스크톱은 Slint, 안드
 
 **필요한 것**
 
-- Rust **1.87 이상**
+- Rust **1.95 이상**
 - 리눅스: `libfontconfig1-dev`(Slint가 fontconfig에 링크합니다)와 한글 표시를 위한
   `fonts-noto-cjk`
 - 안드로이드만: Flutter와 Android SDK/NDK — [apps/mobile/README.md](apps/mobile/README.md)
