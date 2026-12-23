@@ -176,7 +176,11 @@ class _NotePhotoState extends State<NotePhoto> {
         yPermille: _placed
             ? widget.attachment.yPermille
             : (_y / max(widget.canvas.height, 1) * 1000).round(),
-        widthEmMilli: (_w / widget.baseFont * 1000).round(),
+        // Moving keeps the stored width: with the keyboard up the photo is drawn smaller
+        // than it is, and storing that shrank it on every device.
+        widthEmMilli: _dw == 0
+            ? widget.attachment.widthEmMilli
+            : (_w / widget.baseFont * 1000).round(),
       );
     } catch (e) {
       if (mounted) showError(context, e); // and it goes back to where it is stored
