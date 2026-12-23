@@ -33,6 +33,12 @@ const REST_TIMEOUT: Duration = Duration::from_secs(10);
 /// why it lives in the core rather than in one of the front ends.
 pub const VAULT_FOLDER_ID: &str = "ymemo-vault";
 
+/// Whether a request failed because what it asked for is not configured. Anything else — a
+/// timeout, a refused key — says nothing about that and must not be read as "not there".
+fn is_not_found(e: &ureq::Error) -> bool {
+    matches!(e, ureq::Error::StatusCode(404))
+}
+
 /// A running Syncthing child process plus its REST client. Dropping it shuts the daemon
 /// down (REST shutdown first, then kill).
 pub struct Syncthing {

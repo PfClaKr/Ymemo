@@ -4,7 +4,7 @@
 use anyhow::{anyhow, bail, Result};
 use ymemo_i18n::t;
 
-use super::{PendingDevice, SharedDevice, Syncthing};
+use super::{is_not_found, PendingDevice, SharedDevice, Syncthing};
 
 impl Syncthing {
     /// Adds a peer and shares the folder with it — half of pairing; the peer must do the same.
@@ -49,7 +49,8 @@ impl Syncthing {
             match self.agent.get(&url).header("X-API-Key", &self.api_key).call() {
                 Ok(mut res) => res.body_mut().read_json()?,
                 // Not registered yet, which is the usual case here.
-                Err(_) => serde_json::json!({ "deviceID": peer_device_id }),
+                Err(e) if is_not_found(&e) => serde_json::json!({ "deviceID": peer_device_id }),
+                Err(e) => return Err(e.into()),
             };
         let awake = device["introducer"] == serde_json::json!(true)
             && device["paused"] != serde_json::json!(true);
@@ -168,7 +169,8 @@ impl Syncthing {
         let mut device: serde_json::Value =
             match self.agent.get(&url).header("X-API-Key", &self.api_key).call() {
                 Ok(mut res) => res.body_mut().read_json()?,
-                Err(_) => serde_json::json!({ "deviceID": device_id }),
+                Err(e) if is_not_found(&e) => serde_json::json!({ "deviceID": device_id }),
+                Err(e) => return Err(e.into()),
             };
         if device["paused"] == serde_json::json!(paused) {
             return Ok(false);
