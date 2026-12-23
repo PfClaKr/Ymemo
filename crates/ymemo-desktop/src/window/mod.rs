@@ -29,7 +29,7 @@ const NUDGE: Duration = Duration::from_millis(32);
 /// Shows `component`, gives it the app icon and makes sure it gets painted.
 pub(crate) fn present<T: ComponentHandle + 'static>(component: &T) {
     let _ = component.show();
-    set_window_icon(component.window());
+    with_window(component, set_window_icon);
     component.window().request_redraw();
     dark_title_bar(component);
 

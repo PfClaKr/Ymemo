@@ -1,12 +1,10 @@
-//! The app's own clocks: idle lock, snapping, remembering where windows are, and the
-//! one-shot that gives the first windows their icon.
+//! The app's own clocks: idle lock, snapping, and remembering where windows are.
 
 use slint::{ComponentHandle, TimerMode};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::icon::set_window_icon;
 use crate::lock::lock_now;
 use crate::state::{Ctx, Ui};
 use crate::sticky::{self, snap_tick, GEOMETRY_INTERVAL, SNAP_INTERVAL};
@@ -20,7 +18,6 @@ pub(crate) struct Timers {
     _idle: slint::Timer,
     _snap: slint::Timer,
     _geometry: slint::Timer,
-    _icon: slint::Timer,
 }
 
 /// Starts every timer; see [`Timers`].
@@ -29,7 +26,6 @@ pub(crate) fn start(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> Timers {
         _idle: idle_lock(ctx, ui, unlocked),
         _snap: snapping(ctx),
         _geometry: geometry(ctx, ui),
-        _icon: first_icons(ui),
     }
 }
 
@@ -116,24 +112,6 @@ fn geometry(ctx: &Ctx, ui: &Ui) -> slint::Timer {
             .collect();
             sticky::rescue_offscreen(&ctx, &list, &others);
             sticky::remember_geometry(&ctx, &list);
-        }
-    });
-    timer
-}
-
-/// Window icons only apply once the event loop has created the winit windows: a one-shot
-/// covers the lock and list windows, and later windows get theirs where they are shown
-/// (`open_sticky`, the tray toggle).
-fn first_icons(ui: &Ui) -> slint::Timer {
-    let timer = slint::Timer::default();
-    let lock_w = ui.lock.as_weak();
-    let list_w = ui.list.as_weak();
-    timer.start(TimerMode::SingleShot, Duration::from_millis(100), move || {
-        if let Some(w) = lock_w.upgrade() {
-            set_window_icon(w.window());
-        }
-        if let Some(w) = list_w.upgrade() {
-            set_window_icon(w.window());
         }
     });
     timer
