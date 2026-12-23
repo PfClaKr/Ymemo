@@ -14,23 +14,26 @@ library;
 class PendingEdits {
   PendingEdits._();
 
-  static Future<void> Function()? _flush;
+  static Future<void> Function({required bool closing})? _flush;
 
   /// The open editor's "write it now". One editor is open at a time.
-  static void attach(Future<void> Function() flush) => _flush = flush;
+  static void attach(Future<void> Function({required bool closing}) flush) => _flush = flush;
 
   /// Called by the editor on its way out; a newer editor's hook is left alone.
-  static void detach(Future<void> Function() flush) {
+  static void detach(Future<void> Function({required bool closing}) flush) {
     if (_flush == flush) _flush = null;
   }
 
   /// Writes whatever the open editor holds. Never throws: it runs on the way to closing the
   /// vault, and a failure here must not keep the vault open.
-  static Future<void> flush() async {
+  ///
+  /// [closing] when the vault goes next and the editor with it. Otherwise the user may come
+  /// back to the editor, and the memo under it has to still be there.
+  static Future<void> flush({required bool closing}) async {
     final flush = _flush;
     if (flush == null) return;
     try {
-      await flush();
+      await flush(closing: closing);
     } catch (_) {
       // The editor reports its own failures; there is nothing more to do here.
     }

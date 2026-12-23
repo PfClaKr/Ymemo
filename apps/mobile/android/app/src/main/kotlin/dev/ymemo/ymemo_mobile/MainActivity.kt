@@ -16,6 +16,7 @@ import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import kotlin.concurrent.thread
 
 /**
  * The things Dart cannot do for itself.
@@ -136,7 +137,7 @@ class MainActivity : FlutterFragmentActivity() {
     private fun saveAs(name: String, mime: String, bytes: ByteArray, result: MethodChannel.Result) {
         if (pendingSaveResult != null) {
             // A second dialog would strand the first call, which Dart is still awaiting.
-            result.success(false)
+            result.success("failed")
             return
         }
         pendingSave = bytes
@@ -148,7 +149,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
         runCatching { startActivityForResult(intent, SAVE_AS_REQUEST) }.onFailure {
             // No file picker on this device: answer rather than leaving Dart waiting.
-            finishSave(false)
+            finishSave("failed")
         }
     }
 
@@ -158,13 +159,16 @@ class MainActivity : FlutterFragmentActivity() {
         val uri = data?.data
         val bytes = pendingSave
         if (resultCode != RESULT_OK || uri == null || bytes == null) {
-            finishSave(false)
+            finishSave("cancelled")
             return
         }
-        val written = runCatching {
-            contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
-        }.getOrDefault(false)
-        finishSave(written)
+        // Off the UI thread: the place picked may be a cloud drive, and a photo is megabytes.
+        thread {
+            val written = runCatching {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+            }.getOrDefault(false)
+            runOnUiThread { finishSave(if (written) "saved" else "failed") }
+        }
     }
 
     /**
@@ -188,9 +192,9 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     /** Answers the waiting Dart call and lets go of the bytes, whichever way it went. */
-    private fun finishSave(ok: Boolean) {
+    private fun finishSave(outcome: String) {
         pendingSave = null
-        pendingSaveResult?.success(ok)
+        pendingSaveResult?.success(outcome)
         pendingSaveResult = null
     }
 

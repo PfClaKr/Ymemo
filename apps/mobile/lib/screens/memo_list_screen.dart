@@ -11,6 +11,7 @@ import '../errors.dart';
 import '../home_widgets.dart' as widgets;
 import '../memo_title.dart';
 import '../palette.dart';
+import '../pending_edits.dart';
 import '../settings.dart';
 import '../src/rust/api.dart';
 import '../sync.dart';
@@ -147,6 +148,9 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     final request = widgets.pendingWidgetRequest.value;
     if (request == null || !mounted) return;
     widgets.pendingWidgetRequest.value = null;
+    // An editor among it is dropped without being asked, so it is written first.
+    await PendingEdits.flush(closing: true);
+    if (!mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
     switch (request.action) {
       case widgets.WidgetAction.openList:
@@ -220,8 +224,9 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// filesystem that has none) and is silently nothing when it is.
   void _watchLogs() {
     final logs = Directory('${widget.sync.paths.vaultDir}/logs');
-    if (!logs.existsSync()) return;
     try {
+      // Missing until the vault's first write or the first log to arrive.
+      logs.createSync(recursive: true);
       _logWatch = logs.watch().listen(
         (_) {
           // One arrival is a burst of writes — syncthing writes a temporary file and renames
@@ -362,13 +367,27 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     setState(() {
       _memos = [...rest]..insert(to, moved);
     });
-    await memoMove(
-      id: moved.id,
-      groupId: widget.groupId,
-      after: to > 0 ? rest[to - 1].id : null,
-      before: to < rest.length ? rest[to].id : null,
-    );
-    await _reload();
+    await _change(() => memoMove(
+          id: moved.id,
+          groupId: widget.groupId,
+          after: to > 0 ? rest[to - 1].id : null,
+          before: to < rest.length ? rest[to].id : null,
+        ));
+  }
+
+  /// Writes a change and redraws from what is stored, whether or not it went in: a row moved
+  /// or swiped away on screen comes back when the vault could not be written to, and why is
+  /// said. Returns whether it went in.
+  Future<bool> _change(Future<void> Function() write) async {
+    var ok = true;
+    try {
+      await write();
+    } catch (e) {
+      ok = false;
+      if (mounted) showError(context, e);
+    }
+    if (mounted) await _reload();
+    return ok;
   }
 
   /// Renames the vault, on every device that shares it.
@@ -379,8 +398,12 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
             label: s.vaultName, action: s.save);
     if (name == null) return;
     // The core trims it and cuts it to length, so show back what was actually stored.
-    final stored = await vaultSetName(name: name);
-    if (mounted) setState(() => _vaultName = stored);
+    try {
+      final stored = await vaultSetName(name: name);
+      if (mounted) setState(() => _vaultName = stored);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
   }
 
   /// Asks for a name and creates a folder inside the one on screen.
@@ -395,7 +418,10 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
         onLanguageChanged: widget.onLanguageChanged,
       ),
     ));
-    if (mounted) setState(() {}); // the language may have changed
+    if (!mounted) return;
+    _merge?.cancel();
+    _merge = Timer.periodic(_mergeInterval, (_) => _mergeNow());
+    setState(() {}); // the language may have changed
   }
 
   Future<void> _newFolder() async {
@@ -465,15 +491,16 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     if (action.startsWith(_colorAction)) {
       // Folders carry the same palette key memos do and sync it the same way, so this shows
       // up on the desktop's tree as the color it was given here.
-      await groupSetColor(id: folder.id, color: action.substring(_colorAction.length));
+      final color = action.substring(_colorAction.length);
+      await _change(() => groupSetColor(id: folder.id, color: color));
     } else if (action == 'rename') {
       final name = await _askForName(context, s, s.rename, folder.name, action: s.save);
-      if (name != null && name.isNotEmpty) await groupRename(id: folder.id, name: name);
+      if (name != null && name.isNotEmpty) {
+        await _change(() => groupRename(id: folder.id, name: name));
+      }
     } else if (action == 'delete') {
       final messenger = ScaffoldMessenger.of(context);
-      await groupDelete(id: folder.id);
-      await _reload();
-      if (!mounted) return;
+      if (!await _change(() => groupDelete(id: folder.id)) || !mounted) return;
       // The same offer the swipe gets. Undoing gathers the folder's contents back into it —
       // except anything moved elsewhere in the meantime, which stays where it was put.
       messenger.hideCurrentSnackBar();
@@ -484,15 +511,10 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
         duration: const Duration(seconds: 6),
         action: SnackBarAction(
           label: widget.strings.undo,
-          onPressed: () async {
-            await memoUndelete();
-            if (mounted) await _reload();
-          },
+          onPressed: () => _change(memoUndelete),
         ),
       ));
-      return;
     }
-    await _reload();
   }
 
   /// One folder row. Identical whether the list is being arranged or searched.
@@ -647,20 +669,19 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   Future<void> _deleteWithUndo(FfiMemo memo) => _deleteIdWithUndo(memo.id);
 
   Future<void> _deleteIdWithUndo(String id) async {
-    final messenger = ScaffoldMessenger.of(context);
-    await memoDelete(id: id);
-    await _reload();
     if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    // Off the list at once: a swiped row must not be built again, and one that could not be
+    // deleted comes back with the reload as a row of its own rather than as a gap.
+    setState(() => _memos = [for (final m in _memos) if (m.id != id) m]);
+    if (!await _change(() => memoDelete(id: id)) || !mounted) return;
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(SnackBar(
       content: Text(widget.strings.deleted),
       duration: const Duration(seconds: 6),
       action: SnackBarAction(
         label: widget.strings.undo,
-        onPressed: () async {
-          await memoUndelete();
-          if (mounted) await _reload();
-        },
+        onPressed: () => _change(memoUndelete),
       ),
     ));
   }
@@ -703,8 +724,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     if (!mounted || action == null) return;
 
     if (action.startsWith(_colorAction)) {
-      await memoSetColor(id: memo.id, color: action.substring(_colorAction.length));
-      await _reload();
+      final color = action.substring(_colorAction.length);
+      await _change(() => memoSetColor(id: memo.id, color: color));
     } else if (action == 'move') {
       await _moveMemo(memo);
     } else if (action == 'delete') {
@@ -825,8 +846,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       ),
     );
     if (!mounted || target == null || target == memo.groupId) return;
-    await memoSetGroup(id: memo.id, groupId: target);
-    await _reload();
+    await _change(() => memoSetGroup(id: memo.id, groupId: target));
   }
 
   /// One destination in the move sheet, indented by how deep it is and ticked when it is
@@ -884,10 +904,6 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     await _reload();
   }
 
-  /// Creates an empty memo and opens the editor; fewer taps than asking for a title first.
-  ///
-  /// [withPhoto] goes straight on to the photo picker, which is what the camera button on
-  /// the quick-write widget and the launcher shortcut of the same name are for.
   /// Drops the find box's filter, on both sides: the text in the field and the query the
   /// list is rebuilt from.
   ///
@@ -895,9 +911,9 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// not match it, so it is written, saved — and nowhere to be seen. Wanting a new note is
   /// the end of the search that was running.
   void _clearSearch() {
-    if (_query.isEmpty) return;
+    if (_query.isEmpty || !mounted) return;
     _search.clear();
-    _query = '';
+    setState(() => _query = '');
   }
 
   /// What another app shared, as a new memo: the text (under its subject, when the text
@@ -935,7 +951,12 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     await _add(body: body, photo: photo);
   }
 
+  /// Creates an empty memo and opens the editor; fewer taps than asking for a title first.
+  ///
+  /// [withPhoto] goes straight on to the photo picker, which is what the camera button on
+  /// the quick-write widget and the launcher shortcut of the same name are for.
   Future<void> _add({bool withPhoto = false, String body = '', _SharedPhoto? photo}) async {
+    if (!mounted) return;
     _clearSearch();
     final messenger = ScaffoldMessenger.of(context);
     final color = widget.settings.value.defaultColor;

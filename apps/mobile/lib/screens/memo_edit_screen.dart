@@ -7,6 +7,7 @@ import 'dart:math' show max;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../errand.dart';
 import '../errors.dart';
 import '../host.dart' as host;
 import '../markdown_style.dart';
@@ -14,6 +15,7 @@ import '../memo_title.dart';
 import '../palette.dart';
 import '../pending_edits.dart';
 import '../src/rust/api.dart';
+import '../text_merge.dart';
 import '../theme.dart';
 import '../ui_util.dart';
 import '../widgets/note_photo.dart';
@@ -135,7 +137,11 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       _body.marker = paletteInk(color).withValues(alpha: 0.45);
       _body.codeBackground = paletteInk(color).withValues(alpha: 0.10);
     });
-    await memoSetColor(id: widget.id, color: color);
+    try {
+      await memoSetColor(id: widget.id, color: color);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
   }
 
   Future<void> _pickColor() async {
@@ -168,14 +174,14 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   Timer? _autosave;
 
   /// What `YmemoApp` calls before it takes the vault away; see [PendingEdits].
-  late final Future<void> Function() _flushHook = _flushBeforeLeaving;
+  late final Future<void> Function({required bool closing}) _flushHook = _flushBeforeLeaving;
 
-  Future<void> _flushBeforeLeaving() async {
+  Future<void> _flushBeforeLeaving({required bool closing}) async {
     _autosave?.cancel();
     await _save();
     // The same as backing out of a new memo left blank (the list's `_add`), for the way out
     // that never returns to the list.
-    if (widget.isNew && _title.text.trim().isEmpty && _body.text.trim().isEmpty) {
+    if (closing && widget.isNew && _title.text.trim().isEmpty && _body.text.trim().isEmpty) {
       await memoDiscardIfBlank(id: widget.id);
     }
   }
@@ -230,7 +236,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       _followTimer = Timer(const Duration(milliseconds: 700), () async {
         if (!mounted) return;
         await _save();
-        await _reloadPhotos();
+        if (mounted) await _reloadPhotos();
       });
     });
     _reloadPhotos();
@@ -242,8 +248,12 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   }
 
   Future<void> _reloadPhotos() async {
-    final list = await attachmentList(memoId: widget.id);
-    if (mounted) setState(() => _photos = list);
+    try {
+      final list = await attachmentList(memoId: widget.id);
+      if (mounted) setState(() => _photos = list);
+    } catch (e) {
+      debugPrint('could not list the photos: $e'); // the vault closed under the editor
+    }
   }
 
   /// Removes a photo and offers it back for a moment, the way a deleted memo is: the history
@@ -254,8 +264,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   Future<void> _removePhoto(FfiAttachment photo) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await memoUpsert(id: widget.id, title: _title.text, body: _body.text);
-      _showBody(await attachmentRemove(id: photo.id));
+      await _changeBody(() => attachmentRemove(id: photo.id));
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return;
@@ -271,9 +280,12 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
 
   Future<void> _restorePhoto() async {
     try {
-      await memoUpsert(id: widget.id, title: _title.text, body: _body.text);
-      final body = await attachmentRestore();
-      if (body != null) _showBody(body);
+      // The offer outlives the editor, whose text is out of date by then.
+      if (!mounted) {
+        await attachmentRestore();
+        return;
+      }
+      await _changeBody(attachmentRestore);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errorMessage(e))));
@@ -283,34 +295,55 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     await _reloadPhotos();
   }
 
-  /// The body the core now holds, after it opened or closed a photo's room. Left alone when
-  /// nothing moved, so the caret stays where it was.
-  void _showBody(String body) {
-    if (mounted && _body.text != body) _body.text = body;
-    _savedBody = body;
+  /// Runs a [change] the core makes to the stored body — a photo's room opened or closed —
+  /// and takes the result into the field, null meaning no change. The field is written first,
+  /// and what is typed while it runs is kept rather than overwritten with the answer.
+  Future<void> _changeBody(Future<String?> Function() change) => _inOrder(() async {
+        final title = _title.text;
+        final sent = _body.text;
+        await memoUpsert(id: widget.id, title: title, body: sent);
+        _savedTitle = title;
+        _savedBody = sent;
+        final body = await change();
+        if (body == null) return;
+        _savedBody = body;
+        if (!mounted) return;
+        final before = _body.text;
+        final merged = mergeEdits(base: sent, theirs: body, mine: before);
+        if (merged == before) return;
+        final caret = _body.selection;
+        int moved(int offset) => movedCaret(offset, from: before, to: merged);
+        _body.value = TextEditingValue(
+          text: merged,
+          selection: caret.isValid
+              ? TextSelection(
+                  baseOffset: moved(caret.baseOffset), extentOffset: moved(caret.extentOffset))
+              : caret,
+        );
+      });
+
+  /// The last write asked for. They go one at a time: two on their way to the core at once
+  /// can arrive in either order, and an older text would end up stored over a newer one.
+  Future<void> _lastWrite = Future.value();
+
+  Future<T> _inOrder<T>(Future<T> Function() write) {
+    final run = _lastWrite.then((_) => write());
+    _lastWrite = run.then((_) {}, onError: (_) {});
+    return run;
   }
 
   /// Moves a photo into the writing at the caret, or takes it back out.
   ///
-  /// The memo is written **first**. The room is opened in whatever the core has stored, and
-  /// what is on screen is newer than that until the editor is left — so without this the gap
-  /// would be cut into an older version of the note and then overwritten by the newer one on
-  /// the way out, leaving a photo anchored to a line nobody made room for.
+  /// The memo is written **first** (see [_changeBody]): the gap would otherwise be cut into
+  /// an older version of the note and overwritten by the newer one on the way out.
   Future<void> _movePhoto(FfiAttachment photo, {required bool intoWriting}) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await memoUpsert(id: widget.id, title: _title.text, body: _body.text);
-      final body = intoWriting
-          ? await attachmentPlaceInWriting(
-              id: photo.id,
-              afterLine: _caretLine(),
-              rows: _rowsFor(photo),
-            )
-          : await attachmentTakeOutOfWriting(id: photo.id);
-      // The body under the editor just changed — blank lines were opened or closed in it.
-      // It is also exactly what the vault now holds, so nothing is pending on it.
-      if (mounted) _body.text = body;
-      _savedBody = body;
+      final afterLine = _caretLine();
+      final rows = _rowsFor(photo);
+      await _changeBody(() => intoWriting
+          ? attachmentPlaceInWriting(id: photo.id, afterLine: afterLine, rows: rows)
+          : attachmentTakeOutOfWriting(id: photo.id));
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return;
@@ -357,7 +390,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     final messenger = ScaffoldMessenger.of(context);
     final XFile? picked;
     try {
-      picked = await ImagePicker().pickImage(source: source);
+      picked = await Errand.run(() => ImagePicker().pickImage(source: source));
     } catch (e) {
       // A camera the app may not use, or none at all. Without this the button did nothing
       // and said nothing; the scanner says the same in the same words.
@@ -439,11 +472,15 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// Reading the fields again afterwards marked anything typed while the write was in flight
   /// as saved without it ever being written — every later save then found nothing changed,
   /// and those letters were lost the moment the app went away.
-  Future<bool> _save() async {
+  Future<bool> _save() {
+    final messenger = ScaffoldMessenger.of(context);
+    return _inOrder(() => _write(messenger));
+  }
+
+  Future<bool> _write(ScaffoldMessengerState messenger) async {
     final title = _title.text;
     final body = _body.text;
     if (title == _savedTitle && body == _savedBody) return true;
-    final messenger = ScaffoldMessenger.of(context);
     try {
       await memoUpsert(id: widget.id, title: title, body: body);
       _savedTitle = title;
@@ -452,6 +489,26 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return false;
+    }
+  }
+
+  bool _closing = false;
+
+  /// Saves and leaves, staying put when the save failed — except to delete the memo. Only
+  /// once: a second press of back while the first was still saving took the list with it, and
+  /// so did a lock that had already closed the editor.
+  Future<void> _close([String? result]) async {
+    if (_closing) return;
+    _closing = true;
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context);
+    _autosave?.cancel();
+    _followTimer?.cancel();
+    final saved = await _save();
+    if ((saved || result != null) && (route?.isCurrent ?? false)) {
+      navigator.pop(result);
+    } else {
+      _closing = false;
     }
   }
 
@@ -485,10 +542,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       // the emulator, where going back lost the edit.
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
-        // Grab the navigator up front; context cannot be used across the await.
-        final navigator = Navigator.of(context);
-        if (await _save()) navigator.pop();
+        if (!didPop) await _close();
       },
       child: Scaffold(
         backgroundColor: paletteBg(_color),
@@ -522,10 +576,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
             IconButton(
               icon: const Icon(Icons.check),
               tooltip: widget.strings.save,
-              onPressed: () async {
-                final saved = await _save();
-                if (saved && context.mounted) Navigator.of(context).pop();
-              },
+              onPressed: _close,
             ),
             // The memo's past and its deletion, which were only reachable from the list's
             // long press — somewhere nobody looks from inside a memo.
@@ -537,8 +588,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                   // What is on screen, not what was last saved: the words being looked at.
                   await host.shareText(title: _title.text.trim(), text: _body.text);
                 } else if (action == MemoEditScreen.deleteResult) {
-                  _autosave?.cancel();
-                  Navigator.of(context).pop(MemoEditScreen.deleteResult);
+                  await _close(MemoEditScreen.deleteResult);
                 }
               },
               // Icons, and delete in red, like the list's long-press sheet for the same memo.

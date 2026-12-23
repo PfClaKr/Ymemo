@@ -86,7 +86,9 @@ Three rows matter most:
   So it is emptied the moment the vault closes: locking, or leaving the app with "lock when
   the app is left" on, leaves the widgets saying only "locked". A phone that stays unlocked
   because the app was left open keeps showing them, which is the same trade the app switcher
-  makes and the same switch turns both off. The widgets are drawn from this file and never
+  makes and the same switch turns both off. The one exception to that switch is the camera, a
+  photo picker or a "save as" the app itself opened: the vault stays open for it, since what
+  comes back has to be stored, for up to five minutes. The widgets are drawn from this file and never
   from the vault — they run while the app is closed and have no key — and it is inside the
   app's private directory, excluded from cloud backup with everything else.
 

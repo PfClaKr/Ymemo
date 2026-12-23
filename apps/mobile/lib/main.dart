@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'errand.dart';
 import 'home_widgets.dart' as widgets;
 import 'host.dart' as host;
 import 'pending_edits.dart';
@@ -136,6 +137,7 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    Errand.onOverdue = _lockIfLeft;
     // The app-switcher thumbnail is taken as the app leaves, so the flag has to be on well
     // before that — not at the moment of leaving.
     host.setScreenshotBlock(widget.settings.value.lockOnBackground);
@@ -162,7 +164,14 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
   Future<void> _leaving() async {
     // Written first, whatever else happens: Android may kill a process in the background,
     // and an open editor otherwise only saves on the way back.
-    await PendingEdits.flush();
+    await PendingEdits.flush(closing: false);
+    // Not for the camera or a file picker the app itself put up: what comes back from it
+    // needs the memo it was for.
+    if (!Errand.running) await _lockIfLeft();
+  }
+
+  /// Closes the vault when the settings say leaving the app does.
+  Future<void> _lockIfLeft() async {
     if (_unlocked && widget.settings.value.lockOnBackground) {
       // The session is deliberately **kept**: this closes the vault so the memos are not
       // sitting open behind the app switcher, but it is not the user saying "ask me again".
@@ -172,8 +181,8 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
   }
 
   /// Opens the vault straight away when a stored key is still valid, so "stay unlocked for N
-  /// days" means what it says. Any failure — a diverged key, a keystore that will not decrypt
-  /// — drops the session and falls back to the password.
+  /// days" means what it says. Any failure falls back to the password, which stores a fresh
+  /// key; the old one is kept until then, since a full disk is no reason to forget it.
   Future<void> _restoreSession() async {
     final session = await _session.read();
     if (session != null) {
@@ -186,7 +195,6 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
         if (mounted) setState(() => _unlocked = true);
       } catch (e) {
         debugPrint('stored key did not open the vault, asking for the password: $e');
-        await _session.clear();
       }
     }
     if (mounted) setState(() => _restoring = false);
@@ -206,11 +214,17 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
   /// A password unlock succeeded: keep the key for as long as the settings allow.
   Future<void> _onUnlocked() async {
     try {
-      await _session.write(await vaultKey(), widget.settings.value.unlockDays);
+      final key = await vaultKey();
+      await _session.write(key, widget.settings.value.unlockDays);
+      // A key the fingerprint releases can go stale; this is the one that just worked.
+      const biometric = BiometricStore();
+      if (widget.settings.value.biometricUnlock && await biometric.enrolled) {
+        await biometric.enable(key);
+      }
     } catch (e) {
       debugPrint('could not store the session key: $e');
     }
-    setState(() => _unlocked = true);
+    if (mounted) setState(() => _unlocked = true);
   }
 
   /// The user asked to lock: close the vault **and** forget the key, or the lock button would
@@ -223,7 +237,7 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
   Future<void> _closeVault() async {
     // Whatever the open editor holds goes into the vault before the vault goes. Closing it
     // first, then popping the editor, lost every word typed since the editor opened.
-    await PendingEdits.flush();
+    await PendingEdits.flush(closing: true);
     try {
       await vaultClose();
     } catch (e) {

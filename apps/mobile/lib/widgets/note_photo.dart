@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import '../errors.dart';
 import '../host.dart' as host;
 import '../src/rust/api.dart';
+import '../ui_util.dart';
 
 /// One photo on the note: drag it anywhere, pull its corner to resize, ✕ to detach.
 ///
@@ -108,15 +109,20 @@ class _NotePhotoState extends State<NotePhoto> {
     // Before it syncs there are no bytes; say so rather than showing nothing — and keep
     // looking. It used to say so until the memo was closed and opened again, long after the
     // photo had arrived.
-    if (!await attachmentHasBlob(hash: widget.attachment.hash)) {
-      if (!mounted) return;
+    Uint8List? bytes;
+    try {
+      if (await attachmentHasBlob(hash: widget.attachment.hash)) {
+        bytes = await attachmentBytes(hash: widget.attachment.hash);
+      }
+    } catch (e) {
+      debugPrint('could not read a photo: $e'); // half delivered; it was a spinner for good
+    }
+    if (!mounted) return;
+    if (bytes == null) {
       setState(() => _missing = true);
       _waiting?.cancel();
       _waiting = Timer(_recheck, _load);
-      return;
-    }
-    final bytes = await attachmentBytes(hash: widget.attachment.hash);
-    if (mounted) {
+    } else {
       setState(() {
         _missing = false;
         _bytes = bytes;
@@ -159,18 +165,22 @@ class _NotePhotoState extends State<NotePhoto> {
   /// Stores where the photo ended up. The clamped geometry is what is read back, so what is
   /// saved is where the photo actually is and not where the finger went.
   Future<void> _commit() async {
-    await attachmentSetLayout(
-      id: widget.attachment.id,
-      // A photo in the flow is placed by the column, so the corner it would return to is
-      // written back unchanged: only its width is the user's to set here.
-      xPermille: _placed
-          ? widget.attachment.xPermille
-          : (_x / max(widget.canvas.width, 1) * 1000).round(),
-      yPermille: _placed
-          ? widget.attachment.yPermille
-          : (_y / max(widget.canvas.height, 1) * 1000).round(),
-      widthEmMilli: (_w / widget.baseFont * 1000).round(),
-    );
+    try {
+      await attachmentSetLayout(
+        id: widget.attachment.id,
+        // A photo in the flow is placed by the column, so the corner it would return to is
+        // written back unchanged: only its width is the user's to set here.
+        xPermille: _placed
+            ? widget.attachment.xPermille
+            : (_x / max(widget.canvas.width, 1) * 1000).round(),
+        yPermille: _placed
+            ? widget.attachment.yPermille
+            : (_y / max(widget.canvas.height, 1) * 1000).round(),
+        widthEmMilli: (_w / widget.baseFont * 1000).round(),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e); // and it goes back to where it is stored
+    }
     // Cleared without a setState of their own: reloading rebuilds this widget with the
     // stored values the offsets have just been folded into, and clearing them separately
     // would show the old position for one frame.
@@ -352,6 +362,7 @@ class _NotePhotoState extends State<NotePhoto> {
         mime: widget.attachment.mime,
         bytes: bytes,
       );
+      if (ok == null) return;
       messenger.showSnackBar(SnackBar(
         content: Text(ok ? widget.strings.photoSaved : widget.strings.photoSaveFailed),
       ));

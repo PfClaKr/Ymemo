@@ -8,6 +8,7 @@ import android.os.Bundle
 import dev.ymemo.ymemo_mobile.widget.Launch
 import java.io.File
 import java.util.UUID
+import kotlin.concurrent.thread
 
 /**
  * "Share to Ymemo" from another app: turns what was shared into a new-memo request for
@@ -26,7 +27,13 @@ class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val shared = intent
-        if (shared?.action == Intent.ACTION_SEND) {
+        if (shared?.action != Intent.ACTION_SEND) {
+            finish()
+            return
+        }
+        // Off the UI thread: the picture may still be on its way from a cloud album. The
+        // activity stays until it is copied, since its read grant ends with it.
+        thread {
             val forward = Launch.intent(this, Launch.SHARE).apply {
                 shared.getStringExtra(Intent.EXTRA_SUBJECT)?.let { putExtra(Launch.EXTRA_SUBJECT, it) }
                 shared.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let {
@@ -39,9 +46,11 @@ class ShareActivity : Activity() {
                     }
                 }
             }
-            startActivity(forward)
+            runOnUiThread {
+                if (!isDestroyed) startActivity(forward)
+                finish()
+            }
         }
-        finish()
     }
 
     private fun stream(intent: Intent): Uri? =

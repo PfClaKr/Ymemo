@@ -94,6 +94,10 @@ const _memoLimit = 100;
 /// the home screen every 15 seconds to show it exactly what it is already showing.
 String? _published;
 
+/// Which publish is the newest. One that was still reading memos when the vault was closed
+/// would otherwise put them back on the home screen after [hideWidgets] took them off.
+int _serial = 0;
+
 /// Publishes what the widgets draw. Called after anything that changes a memo or folder.
 ///
 /// A list widget left at its default is deliberately not the app's root screen. That screen
@@ -106,6 +110,7 @@ String? _published;
 /// (`ListConfigureActivity`). The default view still draws the top level, by filtering on
 /// `parent` over there; publishing the whole tree only makes the choice available.
 Future<void> publishWidgets() async {
+  final serial = ++_serial;
   try {
     // Two calls, not one per folder: `groupList` is every folder, and `groupChildren('')` is
     // the top level **as the core resolves it** — a folder whose parent was deleted on
@@ -116,6 +121,7 @@ Future<void> publishWidgets() async {
     final known = {for (final folder in all) folder.id};
     final memos = await memoList(); // already most recently updated first
     final name = await vaultName();
+    if (serial != _serial) return; // a newer one is on its way, or the vault was closed
     await _publish(jsonEncode({
       'vault': name,
       'hidden': false,
@@ -164,7 +170,10 @@ Future<void> publishWidgets() async {
 /// same reasoning as `FLAG_SECURE` on the app-switcher thumbnail. It is unconditional:
 /// closing the vault is the only thing that gets here, whether it was the lock button or the
 /// app being left with "lock when the app is left" on.
-Future<void> hideWidgets() => _publish(jsonEncode({'hidden': true, 'lang': widgetLang}));
+Future<void> hideWidgets() {
+  _serial++;
+  return _publish(jsonEncode({'hidden': true, 'lang': widgetLang}));
+}
 
 /// The language the app was set to in its own settings — `ko`, `en`, or `auto` for the
 /// system's. Carried in every snapshot so the widgets and their settings screens speak it

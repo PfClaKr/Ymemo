@@ -265,9 +265,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         mime: 'application/zip',
         bytes: zip,
       );
-      if (ok) _say(s.exported);
+      if (!mounted || ok == null) return;
+      _say(ok ? s.exported : s.exportFailed);
     } catch (e) {
-      _say('${s.exportFailed}: ${errorMessage(e)}');
+      if (mounted) _say('${s.exportFailed}: ${errorMessage(e)}');
     }
   }
 

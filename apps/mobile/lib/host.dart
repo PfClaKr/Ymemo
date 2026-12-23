@@ -7,6 +7,8 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'errand.dart';
+
 const _channel = MethodChannel('dev.ymemo/native');
 
 Future<T?> _invoke<T>(String method, [Object? argument]) async {
@@ -53,14 +55,17 @@ Future<bool> isUnmetered() async => await _invoke<bool>('isUnmetered') ?? true;
 /// Hands `bytes` to the system's own "save as", under `name`. True when a file was written.
 ///
 /// The picker is the whole of the permission story: the user names the place and the app
-/// writes the one file they chose. False covers every way it can not happen — cancelled, no
-/// picker on the device, a host that does not implement this — and the caller says so.
-Future<bool> saveAs({
+/// writes the one file they chose. Null when they backed out, which is no failure; false for
+/// every other way it did not happen, and the caller says so.
+Future<bool?> saveAs({
   required String name,
   required String mime,
   required Uint8List bytes,
-}) async =>
-    await _invoke<bool>('saveAs', {'name': name, 'mime': mime, 'bytes': bytes}) ?? false;
+}) =>
+    Errand.run(() async {
+      final answer = await _invoke<String>('saveAs', {'name': name, 'mime': mime, 'bytes': bytes});
+      return answer == 'cancelled' ? null : answer == 'saved';
+    });
 
 /// Offers a memo's text to another app through the system share sheet. False when there is
 /// no sheet to show, or no host side to show it.
