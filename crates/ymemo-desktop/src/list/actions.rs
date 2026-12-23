@@ -121,6 +121,10 @@ fn wire_delete(ctx: &Ctx, ui: &Ui) {
 /// Deletes a memo or folder and puts the offer to take it back at the top of the list, for
 /// [`UNDO_WINDOW`]. The list's own delete, and a sticky's.
 pub(crate) fn delete_and_offer_undo(ctx: &Ctx, list: &ListWindow, id: &str, is_group: bool) {
+    // The undo puts back what was stored, so the last words typed have to be stored first.
+    if !is_group {
+        sticky::save_pending(ctx, id);
+    }
     let removed = {
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
@@ -374,6 +378,7 @@ fn wire_rename_vault(ctx: &Ctx, ui: &Ui) {
             let v = &mut *guard;
             if let Err(e) = v.set_name(name.as_str()) {
                 diag!("could not rename the vault: {e}");
+                list::report_write_failure(&e);
                 return;
             }
             v.name()

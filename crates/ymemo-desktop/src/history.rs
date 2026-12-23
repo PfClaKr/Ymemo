@@ -44,6 +44,11 @@ pub(crate) fn wire(ctx: &Ctx, win: &HistoryWindow, subject: &Subject) {
             let Some((entity, id)) = subject.borrow().clone() else { return };
             touch(&ctx);
 
+            // What is still being typed becomes a version of its own, not something the
+            // restore writes over.
+            if entity == Entity::Memo {
+                crate::sticky::save_pending(&ctx, &id);
+            }
             // Re-read rather than trusting a list that may be a restore old; the index is
             // into the core's own ordering, so it has to come from the same source.
             let restored = {
@@ -109,6 +114,16 @@ pub(crate) fn show(
     win.set_selected(0);
     refresh(ctx, win, entity, id);
     present_dialog(win, (560.0, 480.0), from);
+}
+
+/// Closes the window and drops every version in it, for a vault that has been locked: they
+/// are the memo's text, and hidden is not gone.
+pub(crate) fn close(win: &HistoryWindow, subject: &Subject) {
+    subject.borrow_mut().take();
+    win.set_revisions(ModelRc::default());
+    win.set_preview_blocks(ModelRc::default());
+    win.set_subject(SharedString::new());
+    let _ = win.hide();
 }
 
 /// Reloads the revisions and the heading.

@@ -66,6 +66,7 @@ pub(crate) fn lock_now(ctx: &Ctx, lock: &LockWindow, list: &ListWindow, unlocked
     ctx.model.set_vec(Vec::new());
     unlocked.set(false);
     session::clear_session(&ctx.dir);
+    close_other_windows(ctx);
     // A pending undo holds the removed memo's title and body. A locked vault leaves no memo
     // text behind it, and the offer must not outlive the session either: unlocking used to
     // find the bar still there, ready to write a memo from before the lock back — into
@@ -85,6 +86,21 @@ pub(crate) fn lock_now(ctx: &Ctx, lock: &LockWindow, list: &ListWindow, unlocked
     // the prompt, and the window came back at its bare minimum.
     lock.invoke_apply_size();
     crate::window::present_centered(lock, over);
+}
+
+/// Empties and closes everything besides the notes and the list that shows or changes what
+/// is in the vault: the versions of a memo, a password half typed, the settings.
+fn close_other_windows(ctx: &Ctx) {
+    crate::list::clear_search(ctx);
+    crate::list::forget_folder_choices();
+    crate::state::APP.with(|a| {
+        if let Some(app) = a.borrow().as_ref() {
+            crate::history::close(&app.history, &app.history_subject);
+            crate::security::close(&app.ctx, &app.security);
+            app.settings.set_unlocked(false);
+            let _ = app.settings.hide();
+        }
+    });
 }
 
 /// Wipes this device's vault, cache and session: the way out of a forgotten password when
@@ -108,6 +124,16 @@ pub(crate) fn reset_vault(ctx: &Ctx, syncthing: &Rc<RefCell<Option<Syncthing>>>)
     *ctx.vault.borrow_mut() = None;
     ctx.model.set_vec(Vec::new());
     ctx.collapsed.borrow_mut().clear();
+
+    // The now empty folder goes back, shared with nobody: "link to another device" is one of
+    // the two ways on from here, and pairing needs a folder to share.
+    if let Some(st) = syncthing.borrow().as_ref() {
+        match st.ensure_folder(SYNC_FOLDER_ID, "Ymemo Vault", &ctx.dir.join("vault")) {
+            Ok(()) => {}
+            Err(e) => diag!("could not register the shared folder after a reset: {e}"),
+        }
+    }
+    crate::sync::apply_folder_settings(syncthing, &ctx.settings.borrow());
     Ok(())
 }
 

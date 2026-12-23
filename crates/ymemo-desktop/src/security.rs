@@ -78,6 +78,12 @@ pub(crate) fn wire(ctx: &Ctx, settings_win: &SettingsWindow, win: &SecurityWindo
     }
 }
 
+/// Empties the window and closes it: the vault it speaks for has been locked.
+pub(crate) fn close(ctx: &Ctx, win: &SecurityWindow) {
+    reset_window(ctx, win);
+    let _ = win.hide();
+}
+
 /// Empties the window: no password left in a field, no code left on screen.
 fn reset_window(ctx: &Ctx, win: &SecurityWindow) {
     win.invoke_clear_passwords();

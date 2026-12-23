@@ -44,6 +44,7 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
     let interval = Duration::from_secs(ctx.settings.borrow().merge_seconds.max(1) as u64);
     let ctx = ctx.clone();
     timer.start(TimerMode::Repeated, interval, move || {
+        crate::sticky::save_all_pending(&ctx);
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
         match v.rebuild() {

@@ -94,9 +94,15 @@ pub(crate) fn lines_before(body: &str, n: usize) -> &str {
 
 pub(super) fn rows_of(v: &Vault, list: Vec<ymemo_core::Attachment>, prefix: &str) -> Vec<PhotoRow> {
     list.into_iter()
-        .map(|a| {
-            let (w, h) = a.display_size(BODY_FONT_PX);
+        .map(|mut a| {
             let image = photo_image(v, &a.hash);
+            // Measured before its orientation was honoured: the two sides are swapped.
+            if let Some(size) = image.as_ref().map(slint::Image::size) {
+                if (a.height_px, a.width_px) == (size.width as i64, size.height as i64) {
+                    std::mem::swap(&mut a.width_px, &mut a.height_px);
+                }
+            }
+            let (w, h) = a.display_size(BODY_FONT_PX);
             PhotoRow {
                 id: a.id.into(),
                 missing: image.is_none(),
@@ -179,9 +185,21 @@ pub(crate) fn forget_all_photos() {
     PHOTOS.with(|c| *c.borrow_mut() = PhotoCache::default());
 }
 
+/// Decodes a picture the way up it was taken. Phones store the sensor's own rows and say in
+/// the EXIF how to turn them, so without this a portrait photo lies on its side.
+fn load_upright(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut decoder =
+        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?.into_decoder()?;
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(decoder)?;
+    picture.apply_orientation(orientation);
+    Ok(picture)
+}
+
 /// Photo bytes to an RGBA8 Slint image; `None` for an unsupported format.
 pub(super) fn decode_image(bytes: &[u8]) -> Option<slint::Image> {
-    let decoded = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let decoded = load_upright(bytes).ok()?.into_rgba8();
     let (w, h) = decoded.dimensions();
     let buffer =
         slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(decoded.as_raw(), w, h);
@@ -278,11 +296,13 @@ pub(super) fn read_photo(path: &Path) -> Option<PhotoPick> {
         }
     };
     // Measure the original size here; the core has no decoder.
-    let (width, height) = image::load_from_memory(&bytes)
+    let (width, height) = load_upright(&bytes)
         .map(|img| (img.width() as i64, img.height() as i64))
         .unwrap_or((0, 0));
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-    let mime = match path.extension().and_then(|e| e.to_str()) {
+    // A camera's `IMG_0001.JPG` as much as a `.jpg`.
+    let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let mime = match extension.as_deref() {
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         _ => "",
@@ -360,6 +380,7 @@ pub(super) fn attach_photo(memo_id: &str, pick: PhotoPick) {
         if let Err(e) = v.attach(memo_id, &pick.bytes, &pick.name, pick.mime, pick.width, pick.height)
         {
             diag!("could not attach the photo: {e}");
+            crate::list::report_write_failure(&e);
             return;
         }
     }
@@ -440,6 +461,7 @@ fn wire_place(ctx: &Ctx, window: &StickyWindow, id: &str) {
                 em_milli,
             ) {
                 diag!("could not move the photo: {e}");
+                crate::list::report_write_failure(&e);
             }
         }
         refresh_photos(&ctx, &id);
@@ -586,6 +608,29 @@ fn wire_flow(ctx: &Ctx, window: &StickyWindow, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A photo off a phone: upright whatever way the sensor was held, and known for a JPEG
+    /// by a name in capitals.
+    #[test]
+    fn a_phone_photo_is_upright_and_has_a_type() {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&[128; 40 * 20 * 3], 40, 20, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        // EXIF orientation 6, "turn a quarter clockwise", right after the start marker.
+        let tiff = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let mut app1 = vec![0xff, 0xe1];
+        app1.extend_from_slice(&(tiff.len() as u16 + 2).to_be_bytes());
+        app1.extend_from_slice(tiff);
+        jpeg.splice(2..2, app1);
+
+        let path = std::env::temp_dir().join(format!("ymemo-photo-{}.JPG", std::process::id()));
+        std::fs::write(&path, &jpeg).unwrap();
+        let pick = read_photo(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!((pick.width, pick.height), (20, 40));
+        assert_eq!(pick.mime, "image/jpeg");
+    }
+
     /// Where a picture lands for a given caret: under what the caret sits after.
     #[test]
     fn a_picture_goes_on_the_line_under_what_the_caret_sits_after() {

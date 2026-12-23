@@ -199,6 +199,8 @@ pub(crate) struct AppUi {
     pub(crate) history_subject: crate::history::Subject,
     /// Built once at startup and only shown or hidden, so a strong handle is fine.
     pub(crate) settings: SettingsWindow,
+    /// So locking can empty and close it, wherever the lock came from.
+    pub(crate) security: SecurityWindow,
     pub(crate) unlocked: Rc<Cell<bool>>,
     /// So the tray's "lock" runs the same lock path.
     pub(crate) ctx: Ctx,

@@ -126,36 +126,45 @@ pub(crate) fn save_memo(ctx: &Ctx, id: &str, text: &str) -> bool {
     true
 }
 
+/// Stores what an open sticky holds that has not been saved yet, without waiting for its
+/// debounce. Still dirty afterwards when the write failed, as with any other save.
+pub(crate) fn save_pending(ctx: &Ctx, id: &str) {
+    // `save_memo` borrows the map itself, so nothing may hold it across the call.
+    let (text, dirty) = {
+        let map = ctx.stickies.borrow();
+        let Some(e) = map.get(id) else { return };
+        e.save_timer.stop();
+        if !e.dirty.get() {
+            return;
+        }
+        (e.window.get_memo_text().to_string(), e.dirty.clone())
+    };
+    if save_memo(ctx, id, &text) {
+        dirty.set(false);
+    }
+}
+
+/// [`save_pending`] for every open sticky. Before a merge: a note still being typed in is
+/// otherwise written over what the merge brought, and undoes the other device's edit.
+pub(crate) fn save_all_pending(ctx: &Ctx) {
+    let ids: Vec<String> = ctx.stickies.borrow().keys().cloned().collect();
+    for id in &ids {
+        save_pending(ctx, id);
+    }
+}
+
 /// Writes out every sticky's pending edit, stops its debounce timer and drops the notes that
 /// were never written on. Returns the ids of the open stickies, in no particular order.
 ///
 /// Called wherever the windows are about to stop existing — locking and quitting — because
 /// the autosave is debounced and the last keystrokes are otherwise still only in the widget.
-/// Two passes, since `save_memo` borrows the sticky map itself.
-///
 /// The blank ones go the same way they go when a note is closed by hand: a sticky opened and
 /// left empty is not a note, and locking used to leave "(empty memo)" in the list for good —
 /// the very row [`discard_if_blank`] exists to prevent.
 pub(crate) fn flush_dirty(ctx: &Ctx) -> Vec<String> {
     let ids: Vec<String> = ctx.stickies.borrow().keys().cloned().collect();
     for id in &ids {
-        let pending = {
-            let map = ctx.stickies.borrow();
-            match map.get(id) {
-                Some(e) if e.dirty.get() => {
-                    e.save_timer.stop();
-                    Some(e.window.get_memo_text().to_string())
-                }
-                Some(e) => {
-                    e.save_timer.stop();
-                    None
-                }
-                None => None,
-            }
-        };
-        if let Some(text) = pending {
-            save_memo(ctx, id, &text);
-        }
+        save_pending(ctx, id);
     }
     // After the saves, never before: a note whose only writing is still in the widget would
     // otherwise look blank and be thrown away with it.

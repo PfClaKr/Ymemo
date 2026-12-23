@@ -117,7 +117,6 @@ fn pairing_handler(
     }
 }
 
-/// Registers a paired device id with the shared folder; shared by both LAN paths.
 /// Takes a device off the vault's removed list, which is what deliberately pairing with it
 /// again means. Without this the other devices would go on dropping it, and no amount of
 /// re-pairing would take.
@@ -133,6 +132,7 @@ fn lift_revocation(peer_id: &str) {
     });
 }
 
+/// Registers a paired device id with the shared folder; shared by both LAN paths.
 fn register_peer(syncthing: &Rc<RefCell<Option<Syncthing>>>, peer_id: &str) -> String {
     let guard = syncthing.borrow();
     let Some(st) = guard.as_ref() else {

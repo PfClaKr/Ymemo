@@ -177,6 +177,7 @@ fn main() -> Result<()> {
             history: ui.history.clone_strong(),
             history_subject: history_subject.clone(),
             settings: ui.settings.clone_strong(),
+            security: ui.security.clone_strong(),
             unlocked: unlocked.clone(),
             ctx: ctx.clone(),
         })

@@ -51,6 +51,11 @@ fn update_folder_choices(children: &HashMap<String, Vec<ymemo_core::Group>>) {
     });
 }
 
+/// Empties the "Move to" menu: folder names are the vault's, and it has been locked.
+pub(crate) fn forget_folder_choices() {
+    FOLDER_CHOICES.with(|m| m.set_vec(Vec::new()));
+}
+
 /// Flattens the cached groups and memos into the list model.
 ///
 /// Slint has no tree view, so the tree is walked depth-first into rows carrying a `depth`.
@@ -303,6 +308,7 @@ pub(crate) fn reorder_row(ctx: &Ctx, src: i32, gap: i32) {
 
     if let Err(e) = v.move_memo(source.id.as_str(), &dest, after.as_deref(), before.as_deref()) {
         diag!("could not rearrange the memo: {e}");
+        report_write_failure(&e);
         return;
     }
     refresh_list(v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
@@ -363,7 +369,14 @@ pub(crate) fn set_row_color(ctx: &Ctx, id: &str, is_group: bool, color: &str) {
     };
     if let Err(e) = result {
         diag!("could not change the colour: {e}");
+        report_write_failure(&e);
         return;
+    }
+    if !is_group {
+        // The note itself, when it is on the desk.
+        if let Some(entry) = ctx.stickies.borrow().get(id) {
+            entry.window.set_sticky_color(color.into());
+        }
     }
     refresh_list(v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
 }
@@ -387,6 +400,8 @@ pub(crate) fn refresh_after_restore(ctx: &Ctx, entity: ymemo_core::history::Enti
             crate::sticky::set_title(&entry.window, &crate::sticky::display_title(&memo));
             entry.window.set_sticky_color(memo.color.into());
             entry.window.set_sticky_opacity(memo.opacity as f32);
+            // Photos in the writing are measured from its text, which is another one now.
+            crate::sticky::set_photo_models(&entry.window, crate::sticky::split_photo_rows(v, id));
             // The restore is the current text now, so nothing is waiting to be saved.
             entry.dirty.set(false);
             entry.window.window().request_redraw();
