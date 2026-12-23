@@ -2,8 +2,74 @@
 //! fallbacks for fields older changes never wrote.
 
 use anyhow::{bail, Result};
-use automerge::{transaction::Transactable, AutoCommit, ObjId, ObjType, ReadDoc, ScalarValue, Value};
+use automerge::{transaction::Transactable, AutoCommit, ObjId, ObjType, ReadDoc, ScalarValue, Value, ROOT};
 use ymemo_i18n::t;
+
+/// Every map standing at `ROOT.key`, the winning one first. Two devices that each create the
+/// map before their first sync leave two, and reading only the winner hides everything the
+/// other device wrote.
+pub(crate) fn root_maps(doc: &AutoCommit, key: &str) -> Result<Vec<ObjId>> {
+    let mut maps: Vec<ObjId> = doc
+        .get_all(ROOT, key)?
+        .into_iter()
+        .filter(|(v, _)| matches!(v, Value::Object(ObjType::Map)))
+        .map(|(_, id)| id)
+        .collect();
+    if let Some((_, winner)) = doc.get(ROOT, key)? {
+        maps.sort_by_key(|id| *id != winner);
+    }
+    Ok(maps)
+}
+
+/// The record `id` under `ROOT.key`, whichever of the maps there holds it.
+pub(crate) fn find_entry(doc: &AutoCommit, key: &str, id: &str) -> Result<Option<ObjId>> {
+    for map in root_maps(doc, key)? {
+        if let Some((Value::Object(ObjType::Map), obj)) = doc.get(&map, id)? {
+            return Ok(Some(obj));
+        }
+    }
+    Ok(None)
+}
+
+/// Every record under `ROOT.key`, each id once.
+pub(super) fn entries(doc: &AutoCommit, key: &str) -> Result<Vec<(String, ObjId)>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for map in root_maps(doc, key)? {
+        for id in doc.keys(&map).collect::<Vec<_>>() {
+            if let Some((Value::Object(ObjType::Map), obj)) = doc.get(&map, &id)? {
+                if seen.insert(id.clone()) {
+                    out.push((id, obj));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The record `id` under `ROOT.key`, created — along with the map — when it is not there.
+pub(super) fn entry_or_create(doc: &mut AutoCommit, key: &str, id: &str) -> Result<ObjId> {
+    if let Some(obj) = find_entry(doc, key, id)? {
+        return Ok(obj);
+    }
+    let map = match root_maps(doc, key)?.into_iter().next() {
+        Some(map) => map,
+        None => doc.put_object(ROOT, key, ObjType::Map)?,
+    };
+    Ok(doc.put_object(&map, id, ObjType::Map)?)
+}
+
+/// Deletes `id` from every map at `ROOT.key` that holds it. Returns whether any did.
+pub(super) fn delete_entry(doc: &mut AutoCommit, key: &str, id: &str) -> Result<bool> {
+    let mut found = false;
+    for map in root_maps(doc, key)? {
+        if doc.get(&map, id)?.is_some() {
+            doc.delete(&map, id)?;
+            found = true;
+        }
+    }
+    Ok(found)
+}
 
 /// Writes a field the user **types** — a memo's title or body, a folder's name.
 ///

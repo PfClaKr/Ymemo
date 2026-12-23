@@ -739,8 +739,7 @@ fn group_without_colour_falls_back_to_the_default() {
         let group = Group::new("no colour here");
         v.upsert_group(&group).unwrap();
         // Imitate the older document shape by dropping the field again.
-        let groups = v.groups_obj().unwrap();
-        let (_, obj) = v.doc.get(&groups, &group.id).unwrap().unwrap();
+        let obj = find_entry(&v.doc, "groups", &group.id).unwrap().unwrap();
         v.doc.delete(&obj, "color").unwrap();
         v.append_local_change().unwrap();
         group.id
@@ -1648,7 +1647,8 @@ fn moving_a_photo_within_the_writing_takes_its_room_with_it() {
     let a = v.attach(&memo.id, b"pretend-jpeg", "p.jpg", "image/jpeg", 4, 3).unwrap();
 
     v.place_attachment_in_writing(&a.id, 1, 2).unwrap();
-    v.place_attachment_in_writing(&a.id, 2, 2).unwrap();
+    // Under "two", which its own room has pushed down to line 4.
+    v.place_attachment_in_writing(&a.id, 4, 2).unwrap();
     let body = v.store().get(&memo.id).unwrap().unwrap().body;
     assert_eq!(body, "one\ntwo\n\n\nthree\n", "one room, not two");
 
@@ -1674,17 +1674,9 @@ fn a_label_left_as_a_text_object_reads_and_converts_on_the_next_save() {
     a.upsert_group(&g).unwrap();
 
     // Rewrite both labels in the shape that build left behind.
-    let memos = a.memos_obj().unwrap();
-    let memo_obj = match a.doc.get(&memos, &m.id).unwrap() {
-        Some((Value::Object(ObjType::Map), id)) => id,
-        other => panic!("no memo map: {other:?}"),
-    };
+    let memo_obj = find_entry(&a.doc, "memos", &m.id).unwrap().expect("no memo");
     put_text_if_changed(&mut a.doc, &memo_obj, "title", "Groceries").unwrap();
-    let groups = a.groups_obj().unwrap();
-    let group_obj = match a.doc.get(&groups, "g").unwrap() {
-        Some((Value::Object(ObjType::Map), id)) => id,
-        other => panic!("no group map: {other:?}"),
-    };
+    let group_obj = find_entry(&a.doc, "groups", "g").unwrap().expect("no group");
     put_text_if_changed(&mut a.doc, &group_obj, "name", "Work").unwrap();
     a.append_local_change().unwrap();
     a.rebuild().unwrap();
@@ -1775,5 +1767,178 @@ fn a_removed_photo_can_be_put_back_room_and_all() {
     // Something already gone is nothing to hand back.
     v.detach(&floating.id).unwrap();
     assert!(v.remove_attachment(&floating.id).unwrap().is_none());
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Two devices that both write before their first sync each create the maps the document
+/// keeps things in. Only one of the two maps wins, and the other must still be read.
+#[test]
+fn what_two_devices_wrote_before_ever_syncing_is_all_there() {
+    let dir = temp_dir();
+    let mut a = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut b = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+
+    let (mut from_a, mut from_b) = (Memo::new("a", "from a"), Memo::new("b", "from b"));
+    a.upsert(&from_a).unwrap();
+    b.upsert(&from_b).unwrap();
+    a.upsert_group(&Group::new("ga")).unwrap();
+    b.upsert_group(&Group::new("gb")).unwrap();
+    a.attach(&from_a.id, b"photo a", "a.jpg", "image/jpeg", 1, 1).unwrap();
+    b.attach(&from_b.id, b"photo b", "b.jpg", "image/jpeg", 1, 1).unwrap();
+    a.revoke_device("X").unwrap();
+    b.revoke_device("Y").unwrap();
+    for v in [&mut a, &mut b] {
+        v.rebuild().unwrap();
+        assert_eq!(v.store().list().unwrap().len(), 2);
+        assert_eq!(v.store().list_groups().unwrap().len(), 2);
+        assert_eq!(v.store().attachments_of(&from_a.id).unwrap().len(), 1);
+        assert_eq!(v.store().attachments_of(&from_b.id).unwrap().len(), 1);
+        assert_eq!(v.revoked_devices().unwrap().len(), 2);
+    }
+
+    // Each device can edit, trace and delete what the other one made, whichever map it is in.
+    from_a.body = "from a, edited on b".into();
+    b.upsert(&from_a).unwrap();
+    from_b.body = "from b, edited on a".into();
+    a.upsert(&from_b).unwrap();
+    a.rebuild().unwrap();
+    b.rebuild().unwrap();
+    for v in [&mut a, &mut b] {
+        assert_eq!(v.store().get(&from_a.id).unwrap().unwrap().body, from_a.body);
+        assert_eq!(v.store().get(&from_b.id).unwrap().unwrap().body, from_b.body);
+        assert_eq!(v.history(Entity::Memo, &from_a.id).unwrap().len(), 2);
+        assert_eq!(v.history(Entity::Memo, &from_b.id).unwrap().len(), 2);
+    }
+    a.delete(&from_a.id).unwrap();
+    a.delete(&from_b.id).unwrap();
+    a.unrevoke_device("X").unwrap();
+    a.unrevoke_device("Y").unwrap();
+    b.rebuild().unwrap();
+    assert!(b.store().list().unwrap().is_empty());
+    assert!(b.revoked_devices().unwrap().is_empty());
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// A write that did not reach the log is written before the next one: that one builds on it,
+/// and nothing written after a gap could be read back.
+#[test]
+fn a_failed_write_does_not_take_the_later_ones_with_it() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    v.upsert(&Memo::new("first", "")).unwrap();
+
+    // Something in the way of the log for the length of one write.
+    let log = dir.join(LOGS_DIR).join(format!("{}.{LOG_EXT}", v.device_id()));
+    let aside = dir.join("aside");
+    fs::rename(&log, &aside).unwrap();
+    fs::create_dir(&log).unwrap();
+    assert!(v.upsert(&Memo::new("late", "")).is_err());
+    fs::remove_dir(&log).unwrap();
+    fs::rename(&aside, &log).unwrap();
+
+    v.upsert(&Memo::new("second", "")).unwrap();
+    v.rebuild().unwrap();
+    assert_eq!(v.store().list().unwrap().len(), 3);
+    let after = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut titles = order(&after);
+    titles.sort();
+    assert_eq!(titles, ["first", "late", "second"]);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Another device's log that cannot be read for a moment keeps its memos on the screen, and
+/// is read again when it can be.
+#[test]
+fn a_log_that_cannot_be_read_just_now_is_tried_again() {
+    let dir = temp_dir();
+    let mut a = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut b = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    a.upsert(&Memo::new("from a", "")).unwrap();
+    b.upsert(&Memo::new("from b", "")).unwrap();
+    a.rebuild().unwrap();
+    assert_eq!(a.store().list().unwrap().len(), 2);
+
+    let log = dir.join(LOGS_DIR).join(format!("{}.{LOG_EXT}", b.device_id()));
+    let aside = dir.join("aside");
+    fs::rename(&log, &aside).unwrap();
+    fs::create_dir(&log).unwrap(); // reads as an I/O error, not as another key
+    a.rebuild().unwrap();
+    assert_eq!(a.store().list().unwrap().len(), 2, "b's memo left the screen");
+
+    fs::remove_dir(&log).unwrap();
+    fs::rename(&aside, &log).unwrap();
+    b.upsert(&Memo::new("another from b", "")).unwrap();
+    a.rebuild().unwrap();
+    assert_eq!(a.store().list().unwrap().len(), 3);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Moving one photo down the writing leaves the others beside the words they were beside,
+/// and puts it under the line that was asked for — counted with its old room still open.
+#[test]
+fn moving_a_photo_past_another_moves_only_the_one() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let memo = Memo::new("list", "one\ntwo\nthree\nfour\n");
+    v.upsert(&memo).unwrap();
+    let a = v.attach(&memo.id, b"a", "a.jpg", "image/jpeg", 4, 3).unwrap();
+    let b = v.attach(&memo.id, b"b", "b.jpg", "image/jpeg", 4, 3).unwrap();
+    v.place_attachment_in_writing(&b.id, 2, 2).unwrap();
+    v.place_attachment_in_writing(&a.id, 1, 3).unwrap();
+    let anchor = |v: &Vault, id: &str| v.store().get_attachment(id).unwrap().unwrap().anchor_line;
+    let body = |v: &Vault| v.store().get(&memo.id).unwrap().unwrap().body;
+    assert_eq!(body(&v), "one\n\n\n\ntwo\n\n\nthree\nfour\n");
+    assert_eq!((anchor(&v, &a.id), anchor(&v, &b.id)), (1, 5));
+
+    // Under "three", which is line 8 of the body as it stands.
+    v.place_attachment_in_writing(&a.id, 8, 3).unwrap();
+    assert_eq!(body(&v), "one\ntwo\n\n\nthree\n\n\n\nfour\n");
+    assert_eq!((anchor(&v, &a.id), anchor(&v, &b.id)), (5, 2));
+
+    // And back up again.
+    v.place_attachment_in_writing(&a.id, 1, 3).unwrap();
+    assert_eq!(body(&v), "one\n\n\n\ntwo\n\n\nthree\nfour\n");
+    assert_eq!((anchor(&v, &a.id), anchor(&v, &b.id)), (1, 5));
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// At the end of a note with no final line break, the photo stands where its room is.
+#[test]
+fn a_photo_at_the_very_end_is_anchored_to_its_own_room() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let memo = Memo::new("list", "one\ntwo");
+    v.upsert(&memo).unwrap();
+    let a = v.attach(&memo.id, b"a", "a.jpg", "image/jpeg", 4, 3).unwrap();
+    v.place_attachment_in_writing(&a.id, 2, 2).unwrap();
+    assert_eq!(v.store().get(&memo.id).unwrap().unwrap().body, "one\ntwo\n\n\n");
+    assert_eq!(v.store().get_attachment(&a.id).unwrap().unwrap().anchor_line, 2);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Taking a folder away, and putting it back, leaves its memos in the order they were in.
+#[test]
+fn lifting_memos_out_of_a_folder_keeps_their_order() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let folder = Group::new("folder");
+    v.upsert_group(&folder).unwrap();
+    for (i, title) in ["a", "b", "c", "d"].iter().enumerate() {
+        let mut m = Memo::new(*title, "");
+        m.group_id = folder.id.clone();
+        m.updated_at = 1_000 + i as i64;
+        v.upsert(&m).unwrap();
+    }
+    assert_eq!(order(&v), ["d", "c", "b", "a"]);
+    let deleted = v.delete_group(&folder.id).unwrap().unwrap();
+    assert_eq!(order(&v), ["d", "c", "b", "a"]);
+    v.undelete(&deleted).unwrap();
+    assert_eq!(order(&v), ["d", "c", "b", "a"]);
+
     fs::remove_dir_all(&dir).ok();
 }

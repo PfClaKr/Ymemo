@@ -1,11 +1,11 @@
 //! Photos on a memo: attaching them, laying them out, and the room one takes in the writing.
 
 use anyhow::{bail, Result};
-use automerge::{transaction::Transactable, ObjType, ReadDoc, Value};
 use ymemo_i18n::t;
 
 use crate::{clamp_permille, clamp_width_em_milli, Attachment};
 
+use super::doc::{delete_entry, entry_or_create, put_i64_if_changed, put_str_if_changed};
 use super::Vault;
 
 /// What [`Vault::remove_attachment`] took away: the photo as it was, and how many blank lines
@@ -15,7 +15,6 @@ pub struct RemovedPhoto {
     pub attachment: Attachment,
     pub rows: usize,
 }
-use super::doc::{put_i64_if_changed, put_str_if_changed};
 
 impl Vault {
     /// Attaches a photo: bytes go to the blob store, only the record is synced.
@@ -49,11 +48,7 @@ impl Vault {
 
     /// Inserts or updates an attachment; display-size changes go through here too.
     pub fn upsert_attachment(&mut self, a: &Attachment) -> Result<()> {
-        let attachments = self.attachments_obj()?;
-        let obj = match self.doc.get(&attachments, &a.id)? {
-            Some((Value::Object(ObjType::Map), id)) => id,
-            _ => self.doc.put_object(&attachments, &a.id, ObjType::Map)?,
-        };
+        let obj = entry_or_create(&mut self.doc, "attachments", &a.id)?;
         put_str_if_changed(&mut self.doc, &obj, "memo_id", &a.memo_id)?;
         put_str_if_changed(&mut self.doc, &obj, "hash", &a.hash)?;
         put_str_if_changed(&mut self.doc, &obj, "name", &a.name)?;
@@ -95,7 +90,8 @@ impl Vault {
     }
 
     /// Puts a photo **into** the writing after `after_line` lines of it, opening `rows` blank
-    /// lines to stand in.
+    /// lines to stand in. The line is counted in the body **as it is now**, the photo's own
+    /// room included when it is already in the writing.
     ///
     /// The room really is blank lines in the memo. A note is one text box and a text box
     /// cannot have a hole in it — but it can have empty lines, and they behave the way the
@@ -118,19 +114,29 @@ impl Vault {
         let Some(mut memo) = self.store.get(&a.memo_id)? else {
             bail!(t!("core.memo_not_found", id = a.memo_id));
         };
+        let mut after_line = after_line.max(0);
         // Moving one that is already in the writing: take its old room back first, or every
         // move leaves a hole behind it.
         if a.mode() == crate::PhotoMode::Inline {
-            memo.body = close_gap(&memo.body, a.anchor_line.max(0) as usize);
+            let from = a.anchor_line.max(0);
+            let closed = close_gap(&memo.body, from as usize);
+            let gone = memo.body.matches('\n').count() - closed.matches('\n').count();
+            if after_line > from {
+                after_line = (after_line - gone as i64).max(from);
+            }
+            self.reanchor_attachments(&memo.id, &memo.body, &closed, Some(id))?;
+            memo.body = closed;
         }
-        let after_line = after_line.clamp(0, line_count(&memo.body) as i64);
-        memo.body = open_gap(&memo.body, after_line as usize, rows);
+        // Closing and opening are followed one at a time: as a single edit they look like one
+        // changed stretch, and the other photos in it are moved by the difference.
+        let after_line = after_line.min(line_count(&memo.body) as i64);
+        let opened = open_gap(&memo.body, after_line as usize, rows);
+        self.reanchor_attachments(&memo.id, &memo.body, &opened, Some(id))?;
+        memo.body = opened;
         a.mode = crate::PHOTO_MODE_INLINE.to_string();
         a.anchor_line = after_line;
         self.upsert_attachment(&a)?;
-        // After the attachment, so the re-anchoring that `upsert` does walks over a photo
-        // that already knows where it is going.
-        self.upsert(&memo)
+        self.write_memo(&memo)
     }
 
     /// Takes a photo back out of the writing and closes the room it was standing in.
@@ -160,7 +166,15 @@ impl Vault {
     /// is compared end to end, the way [`splice_changed_span`] compares one: what is identical
     /// at the front is untouched, so only a change that starts **above** a photo can move it,
     /// and then only by however many lines it added or took away.
-    pub(super) fn reanchor_attachments(&mut self, memo_id: &str, old: &str, new: &str) -> Result<()> {
+    ///
+    /// `except` is a photo being placed by the same edit, whose anchor is set on its own.
+    pub(super) fn reanchor_attachments(
+        &mut self,
+        memo_id: &str,
+        old: &str,
+        new: &str,
+        except: Option<&str>,
+    ) -> Result<()> {
         if old == new {
             return Ok(());
         }
@@ -184,7 +198,10 @@ impl Vault {
             return Ok(());
         }
         for mut a in self.store.attachments_of(memo_id)? {
-            if a.mode() != crate::PhotoMode::Inline || a.anchor_line <= first_touched {
+            if a.mode() != crate::PhotoMode::Inline
+                || a.anchor_line <= first_touched
+                || except == Some(a.id.as_str())
+            {
                 continue;
             }
             a.anchor_line = (a.anchor_line + moved).max(first_touched);
@@ -242,9 +259,7 @@ impl Vault {
 
     /// Detaches a photo. **The blob file stays** — no GC, other devices may still show it.
     pub fn detach(&mut self, id: &str) -> Result<()> {
-        let attachments = self.attachments_obj()?;
-        if self.doc.get(&attachments, id)?.is_some() {
-            self.doc.delete(&attachments, id)?;
+        if delete_entry(&mut self.doc, "attachments", id)? {
             self.append_local_change()?;
         }
         self.store.delete_attachment(id)

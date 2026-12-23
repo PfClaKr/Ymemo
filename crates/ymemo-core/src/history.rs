@@ -50,7 +50,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use automerge::{AutoCommit, ChangeHash, ObjType, ReadDoc, ScalarValue, Value, ROOT};
+use automerge::{AutoCommit, ChangeHash, ObjType, ReadDoc, ScalarValue, Value};
 
 /// Which map in the document a history is being read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,18 +141,15 @@ pub(crate) fn revisions(doc: &mut AutoCommit, entity: Entity, id: &str) -> Resul
     let mut before: Vec<ChangeHash> = Vec::new();
     let mut after: Vec<ChangeHash> = Vec::new();
 
-    // The map the entity lives in, resolved once; `diff` from the document root costs a walk
-    // of the whole document per change, which is the thing being avoided.
-    let map = match doc.get(ROOT, entity.root_key()) {
-        Ok(Some((Value::Object(ObjType::Map), m))) => m,
-        _ => return Ok(out),
-    };
+    // The maps the entity can live in, resolved once; `diff` from the document root costs a
+    // walk of the whole document per change. More than one when two devices made it at once.
+    let maps = crate::vault::root_maps(doc, entity.root_key())?;
+    if maps.is_empty() {
+        return Ok(out);
+    }
     // The entity's own object, once it has been created. Not known before that, and gone
     // again after a delete.
-    let mut obj: Option<automerge::ObjId> = match doc.get(&map, id) {
-        Ok(Some((Value::Object(ObjType::Map), o))) => Some(o),
-        _ => None,
-    };
+    let mut obj = crate::vault::find_entry(doc, entity.root_key(), id)?;
 
     for step in changes {
         // The frontier after this change: everything seen so far, with the changes it
@@ -164,28 +161,36 @@ pub(crate) fn revisions(doc: &mut AutoCommit, entity: Entity, id: &str) -> Resul
         after.push(step.hash);
         // Is it there at this point? One key lookup — cheaper than diffing the map it lives
         // in, which costs a walk of every memo in the vault on every change.
-        let here = match doc.get_at(&map, id, &after) {
-            Ok(Some((Value::Object(ObjType::Map), o))) => Some(o),
+        let found = maps.iter().enumerate().find_map(|(i, map)| match doc.get_at(map, id, &after) {
+            Ok(Some((Value::Object(ObjType::Map), o))) => Some((i > 0, o)),
             _ => None,
-        };
+        });
+        let in_losing_map = matches!(found, Some((true, _)));
+        let here = found.map(|(_, o)| o);
         let touched = match (&obj, &here) {
             // Appeared, or was deleted: either way this change is one of ours.
             (None, Some(_)) | (Some(_), None) => true,
             // Still there: only a change inside it counts, and that diff is scoped to the
             // entity, so it costs its own handful of fields and not the whole document.
-            (Some(_), Some(o)) => doc
-                .diff_obj(o, &before, &after, true)
-                .map(|ps| !ps.is_empty())
-                .unwrap_or(false),
+            //
+            // In a map that lost to another, a diff always comes back empty; there the
+            // fields are read every time, and the comparison below decides.
+            (Some(_), Some(o)) => {
+                in_losing_map
+                    || doc
+                        .diff_obj(o, &before, &after, true)
+                        .map(|ps| !ps.is_empty())
+                        .unwrap_or(false)
+            }
             (None, None) => false,
         };
-        obj = here;
+        obj.clone_from(&here);
         before.clone_from(&after);
         if !touched {
             continue; // about some other memo, which is nearly all of them
         }
 
-        let current = snapshot_at(doc, entity, id, &before);
+        let current = here.map(|o| snapshot_at(doc, entity, &o, &before));
         let kind = match (&previous, &current) {
             (None, Some(_)) => RevisionKind::Created,
             (Some(before), Some(after)) if before != after => RevisionKind::Edited,
@@ -223,24 +228,16 @@ pub(crate) fn revisions(doc: &mut AutoCommit, entity: Entity, id: &str) -> Resul
     Ok(out)
 }
 
-/// The entity's fields as they stood at `heads`, or `None` when it was not there.
+/// The fields of the entity `obj` as they stood at `heads`.
 fn snapshot_at(
     doc: &AutoCommit,
     entity: Entity,
-    id: &str,
+    obj: &automerge::ObjId,
     heads: &[ChangeHash],
-) -> Option<BTreeMap<String, String>> {
-    let Ok(Some((Value::Object(ObjType::Map), map))) =
-        doc.get_at(ROOT, entity.root_key(), heads)
-    else {
-        return None;
-    };
-    let Ok(Some((Value::Object(ObjType::Map), obj))) = doc.get_at(&map, id, heads) else {
-        return None;
-    };
+) -> BTreeMap<String, String> {
     let mut fields = BTreeMap::new();
     for name in entity.fields() {
-        match doc.get_at(&obj, *name, heads) {
+        match doc.get_at(obj, *name, heads) {
             // What the user typed is a text object — see `put_text_if_changed` in `vault.rs`.
             // Reading only scalars here left every title and body **blank** in the history.
             Ok(Some((Value::Object(ObjType::Text), text))) => {
@@ -256,7 +253,7 @@ fn snapshot_at(
             _ => {}
         }
     }
-    Some(fields)
+    fields
 }
 
 /// How a field's value reads. Nothing but these appears in these maps today; anything else is

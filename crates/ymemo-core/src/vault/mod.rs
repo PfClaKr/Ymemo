@@ -59,6 +59,7 @@ use header::{
     heal_divergent_log, read_header, to_hex, unlock_header, verify_key, write_header, VaultHeader,
 };
 use doc::{get_str_or, non_empty};
+pub(crate) use doc::{find_entry, root_maps};
 
 const HEADER_FILE: &str = "vault.json";
 const LOGS_DIR: &str = "logs";
@@ -99,6 +100,10 @@ pub struct Vault {
     blobs: BlobStore,
     /// What the logs looked like when [`Vault::rebuild`] last read them; see [`LogState`].
     built_from: Option<LogState>,
+    /// Local changes a failed append left out of our log; see [`Vault::flush_unwritten`].
+    unwritten: Vec<Vec<u8>>,
+    /// Such a change never reached the cache either, so the next merge is not to be skipped.
+    cache_behind: bool,
 }
 
 /// A fingerprint of the log directory: every log's name, length and modified time.
@@ -196,6 +201,8 @@ impl Vault {
             blobs,
             // Nothing has been read yet, so the rebuild below is never the one that is skipped.
             built_from: None,
+            unwritten: Vec::new(),
+            cache_behind: false,
         };
         vault.rebuild()?;
         Ok(vault)
@@ -221,21 +228,38 @@ impl Vault {
     /// merge — pushing changes into open windows, redrawing a list, decoding photos — can
     /// skip it too. Nearly every tick has nothing in it.
     pub fn rebuild(&mut self) -> Result<bool> {
+        if let Err(e) = self.flush_unwritten() {
+            crate::diag!("still cannot write to our log: {e}");
+        }
         // Read *before* the logs are, not after: reading them is not one atomic act, and a
         // record that lands halfway through must leave the vault looking out of date rather
         // than be recorded as already merged. The cost of being wrong this way is one more
         // rebuild; the cost of being wrong the other way is a change that never arrives.
         let state = self.log_state();
-        if self.built_from.as_ref() == Some(&state) {
+        if !self.cache_behind && self.built_from.as_ref() == Some(&state) {
             return Ok(false); // nothing new to merge, and the cache already says so
         }
+        let (mut changes, complete) = self.read_all_changes()?;
+        for raw in &self.unwritten {
+            changes.push(Change::from_bytes(raw.clone())?);
+        }
+        if !complete && self.built_from.is_some() {
+            // A log that could not be read just now (a virus scanner holding it, say) must not
+            // take its memos off the screen. Add to what is here, and leave `built_from` as it
+            // was so the next tick reads again.
+            self.doc.apply_changes(changes)?;
+            self.materialize()?;
+            self.cache_behind = false;
+            return Ok(true);
+        }
         let mut doc = AutoCommit::new();
-        doc.apply_changes(self.read_all_changes()?)?;
+        doc.apply_changes(changes)?;
         // actor = device_id, so later local changes continue our own actor sequence.
         doc.set_actor(ActorId::from(self.device_id.as_bytes()));
         self.doc = doc;
         self.materialize()?;
-        self.built_from = Some(state);
+        self.cache_behind = false;
+        self.built_from = complete.then_some(state);
         Ok(true)
     }
 
@@ -399,12 +423,17 @@ impl Vault {
     /// written under a diverged key, or because Syncthing has only delivered part of it;
     /// letting that stop the healthy logs would look like sync had died altogether
     /// (especially in the console-less Windows build).
-    fn read_all_changes(&self) -> Result<Vec<Change>> {
+    ///
+    /// The flag is false when a log could not be **read** at all, which is worth trying again.
+    /// Our own is the exception: writing on without it would fork our change sequence.
+    fn read_all_changes(&self) -> Result<(Vec<Change>, bool)> {
         let logs_dir = self.dir.join(LOGS_DIR);
         let mut changes = Vec::new();
+        let mut complete = true;
         if !logs_dir.exists() {
-            return Ok(changes);
+            return Ok((changes, complete));
         }
+        let own = format!("{}.{LOG_EXT}", self.device_id);
         for entry in fs::read_dir(&logs_dir)? {
             let path = entry?.path();
             if path.extension().and_then(|e| e.to_str()) != Some(LOG_EXT) {
@@ -412,6 +441,14 @@ impl Vault {
             }
             let records = match ChangeLog::open(&path, self.key.clone()).read_all() {
                 Ok(r) => r,
+                Err(e) if e.is::<std::io::Error>() => {
+                    if path.file_name().is_some_and(|n| n == own.as_str()) {
+                        return Err(e);
+                    }
+                    crate::diag!("could not read log {}: {e}", path.display());
+                    complete = false;
+                    continue;
+                }
                 Err(e) => {
                     crate::diag!("skipping log (decrypt failed) {}: {e}", path.display());
                     continue;
@@ -424,7 +461,7 @@ impl Vault {
                 }
             }
         }
-        Ok(changes)
+        Ok((changes, complete))
     }
 
     /// Commits the pending local edit and appends it, encrypted, to our own log. Writes
@@ -441,7 +478,8 @@ impl Vault {
                 .doc
                 .get_last_local_change()
                 .context(t!("core.no_local_change"))?;
-            self.own_log.append(change.raw_bytes())?;
+            self.unwritten.push(change.raw_bytes().to_vec());
+            self.flush_unwritten()?;
             // This change is already in the document and in the cache — that is what a local
             // write *is* — so our own log growing by it is not news. Without this every
             // keystroke that reached the vault bought a full re-read on the next merge tick.
@@ -450,6 +488,21 @@ impl Vault {
             // device's changes as merged the moment we typed anything, and that change would
             // then never be read — which is exactly what the two merge tests caught.
             self.mark_own_log_merged();
+            return Ok(());
+        }
+        self.flush_unwritten()
+    }
+
+    /// Appends the changes that are in the document and not yet in our log: normally the one
+    /// just made. One that failed stays, because every later change builds on it and could
+    /// not be read back without it.
+    fn flush_unwritten(&mut self) -> Result<()> {
+        while let Some(raw) = self.unwritten.first() {
+            if let Err(e) = self.own_log.append(raw) {
+                self.cache_behind = true;
+                return Err(e);
+            }
+            self.unwritten.remove(0);
         }
         Ok(())
     }

@@ -1,9 +1,10 @@
 //! Removing a device from the vault, as a fact in the synced document.
 
 use anyhow::{bail, Result};
-use automerge::{transaction::Transactable, ObjType, ReadDoc};
+use automerge::transaction::Transactable;
 use ymemo_i18n::t;
 
+use super::doc::{delete_entry, entry_or_create, find_entry};
 use super::Vault;
 
 impl Vault {
@@ -15,11 +16,10 @@ impl Vault {
         if device_id == self.device_id {
             bail!(t!("core.cannot_unshare_self"));
         }
-        let revoked = self.revoked_obj()?;
-        if self.doc.get(&revoked, device_id)?.is_some() {
+        if find_entry(&self.doc, "revoked", device_id)?.is_some() {
             return Ok(());
         }
-        let obj = self.doc.put_object(&revoked, device_id, ObjType::Map)?;
+        let obj = entry_or_create(&mut self.doc, "revoked", device_id)?;
         self.doc.put(&obj, "at", crate::now_millis())?;
         self.doc.put(&obj, "by", self.device_id.clone())?;
         self.append_local_change()?;
@@ -31,11 +31,9 @@ impl Vault {
     /// Without this a mis-click would be permanent: the peers would go on refusing a device
     /// the user has since decided to keep, and no amount of re-pairing would stick.
     pub fn unrevoke_device(&mut self, device_id: &str) -> Result<()> {
-        let revoked = self.revoked_obj()?;
-        if self.doc.get(&revoked, device_id)?.is_none() {
+        if !delete_entry(&mut self.doc, "revoked", device_id)? {
             return Ok(());
         }
-        self.doc.delete(&revoked, device_id)?;
         self.append_local_change()?;
         self.materialize_revoked()
     }
