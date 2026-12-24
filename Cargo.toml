@@ -9,6 +9,13 @@ license = "GPL-3.0-only"
 repository = "https://github.com/PfClaKr/Ymemo"
 authors = ["PfClaKr"]
 
+# What ships. Measured: the desktop binary goes from 61 MB to 40 and the phone's library from
+# 10.7 to 8.0, for a longer release build. Unwinding stays: a panic must not lose the vault.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
 # Shared dependencies; crates pull them in with `xxx.workspace = true`.
 [workspace.dependencies]
 ymemo-core = { path = "crates/ymemo-core" }
