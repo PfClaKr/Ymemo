@@ -185,6 +185,10 @@ pub(crate) fn forget_all_photos() {
     PHOTOS.with(|c| *c.borrow_mut() = PhotoCache::default());
 }
 
+/// The longest side, in pixels, a photo is kept at for drawing. One from a phone at full size
+/// is 48 MB of pixels on a note a few hundred wide. Saving a photo writes the original.
+const LONGEST_SIDE: u32 = 2048;
+
 /// Decodes a picture the way up it was taken. Phones store the sensor's own rows and say in
 /// the EXIF how to turn them, so without this a portrait photo lies on its side.
 fn load_upright(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
@@ -199,7 +203,11 @@ fn load_upright(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
 
 /// Photo bytes to an RGBA8 Slint image; `None` for an unsupported format.
 pub(super) fn decode_image(bytes: &[u8]) -> Option<slint::Image> {
-    let decoded = load_upright(bytes).ok()?.into_rgba8();
+    let mut picture = load_upright(bytes).ok()?;
+    if picture.width().max(picture.height()) > LONGEST_SIDE {
+        picture = picture.thumbnail(LONGEST_SIDE, LONGEST_SIDE);
+    }
+    let decoded = picture.into_rgba8();
     let (w, h) = decoded.dimensions();
     let buffer =
         slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(decoded.as_raw(), w, h);
@@ -670,6 +678,16 @@ mod tests {
             let size = decode_image(bytes.get_ref()).expect("decoded").size();
             assert_eq!((size.width, size.height), (6, 4), "{format:?}");
         }
+    }
+
+    #[test]
+    fn a_large_picture_is_kept_no_larger_than_a_note_can_show() {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&vec![128; 4000 * 1000 * 3], 4000, 1000, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let size = decode_image(&jpeg).expect("decoded").size();
+        assert_eq!((size.width, size.height), (2048, 512));
     }
 
     /// Where a picture lands for a given caret: under what the caret sits after.
