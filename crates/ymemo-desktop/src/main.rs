@@ -201,11 +201,9 @@ fn main() -> Result<()> {
         *tray_handle.borrow_mut() = Some(tray);
     }
 
-    // Update check: once a day at most, and only if the user has left it on. Silent unless
-    // it finds something: an offline machine should not be told about its own network.
-    if ctx.settings.borrow().update_check_due() {
-        update::spawn_check(&ctx, false);
-    }
+    // Update check: once a day at most, and only if the user has left it on. `timers.rs` asks
+    // again while the app stays up.
+    update::check_if_due(&ctx);
 
     // Started by the session rather than by the user: come up in the tray and leave the
     // screen alone. **Only where a tray actually registered** — on a desktop with none

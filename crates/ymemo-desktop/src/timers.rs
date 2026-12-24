@@ -1,5 +1,5 @@
-//! The app's own clocks: idle lock, snapping, remembering where windows are, and the times
-//! in the list.
+//! The app's own clocks: idle lock, snapping, remembering where windows are, the times in the
+//! list and the daily update check.
 
 use slint::{ComponentHandle, TimerMode};
 use std::cell::Cell;
@@ -21,6 +21,7 @@ pub(crate) struct Timers {
     _snap: slint::Timer,
     _geometry: slint::Timer,
     _times: slint::Timer,
+    _updates: slint::Timer,
 }
 
 /// Starts every timer; see [`Timers`].
@@ -30,6 +31,7 @@ pub(crate) fn start(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> Timers {
         _snap: snapping(ctx),
         _geometry: geometry(ctx, ui),
         _times: row_times(ctx, ui),
+        _updates: updates(ctx),
     }
 }
 
@@ -133,6 +135,17 @@ fn row_times(ctx: &Ctx, ui: &Ui) -> slint::Timer {
                 refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
             }
         }
+    });
+    timer
+}
+
+/// Asks for updates while the app stays up. It lives in the tray for weeks, and only a restart
+/// used to ask.
+fn updates(ctx: &Ctx) -> slint::Timer {
+    let timer = slint::Timer::default();
+    let ctx = ctx.clone();
+    timer.start(TimerMode::Repeated, Duration::from_secs(60 * 60), move || {
+        crate::update::check_if_due(&ctx);
     });
     timer
 }

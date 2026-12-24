@@ -26,6 +26,15 @@ thread_local! {
     static PENDING: RefCell<Option<Release>> = const { RefCell::new(None) };
 }
 
+/// The automatic check: at most once a day, and silent unless it finds something — an offline
+/// machine should not be told about its own network.
+pub(crate) fn check_if_due(ctx: &Ctx) {
+    let due = ctx.settings.borrow().update_check_due();
+    if due {
+        spawn_check(ctx, false);
+    }
+}
+
 /// Asks in the background whether there is a newer release.
 ///
 /// `announce` is what the settings window shows while waiting; the automatic check at startup
