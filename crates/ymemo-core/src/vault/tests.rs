@@ -8,7 +8,7 @@ use crate::history::{Entity, RevisionKind};
 use crate::{Group, Memo, Store};
 
 use super::*;
-use super::doc::put_text_if_changed;
+use super::doc::{find_entry, put_text_if_changed};
 use super::header::{from_hex, read_header, to_hex, VaultHeader};
 use super::photos::{close_gap, open_gap};
 
@@ -2114,4 +2114,117 @@ fn a_log_that_forked_after_a_restored_backup_still_opens_everywhere() {
         assert_eq!(order(&v), all);
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Everything the cache shows, for comparing two vaults.
+fn shown(v: &Vault) -> String {
+    let memos = v.store().list().unwrap();
+    let photos: Vec<_> = memos.iter().map(|m| v.store().attachments_of(&m.id).unwrap()).collect();
+    format!("{:?} {memos:?} {:?} {photos:?}", v.name(), v.store().list_groups().unwrap())
+}
+
+/// Three devices writing apart, their logs reaching each other late, in pieces and out of
+/// order: reading on from where a merge left off shows what reading everything shows.
+#[test]
+fn reading_on_shows_what_reading_everything_shows() {
+    for seed in 1..=3u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut pick = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let dirs: Vec<PathBuf> = (0..3).map(|_| temp_dir()).collect();
+        let first = Vault::create(&dirs[0], b"pw", Store::open_in_memory().unwrap()).unwrap();
+        // With the key, not the password: deriving it is slow on purpose.
+        let read = |dir: &Path, store| Vault::open_with_key(dir, first.key.clone(), store).unwrap();
+        for dir in &dirs[1..] {
+            fs::copy(dirs[0].join(HEADER_FILE), dir.join(HEADER_FILE)).unwrap();
+        }
+        let caches: Vec<PathBuf> = dirs.iter().map(|d| d.join("cache.db")).collect();
+        let open = |i: usize| read(&dirs[i], Store::open(&caches[i]).unwrap());
+        let mut vaults: Vec<Vault> = (0..3).map(open).collect();
+
+        for step in 0..150 {
+            let i = pick(3);
+            let memos = vaults[i].store().list().unwrap();
+            let v = &mut vaults[i];
+            match pick(10) {
+                0 => v.upsert(&Memo::new("", format!("new {step}\ntwo"))).unwrap(),
+                1 => v.upsert_group(&Group::new(format!("g{step}"))).unwrap(),
+                2 if !memos.is_empty() => drop(v.delete(&memos[pick(memos.len())].id).unwrap()),
+                3..=5 if !memos.is_empty() => {
+                    let mut memo = memos[pick(memos.len())].clone();
+                    memo.body.push_str(&format!("\n{step}"));
+                    v.upsert(&memo).unwrap();
+                }
+                6 | 7 => {
+                    // One other log, or the start of it cut at any byte, as a delivery may be.
+                    let from = (i + 1 + pick(2)) % 3;
+                    let name = format!("{}.{LOG_EXT}", vaults[from].device_id());
+                    let Ok(log) = fs::read(dirs[from].join(LOGS_DIR).join(&name)) else { continue };
+                    let to = dirs[i].join(LOGS_DIR).join(&name);
+                    let had = fs::metadata(&to).map_or(0, |m| m.len() as usize);
+                    let end = if pick(3) == 0 { had + pick(log.len() - had + 1) } else { log.len() };
+                    fs::write(&to, &log[..end]).unwrap();
+                }
+                8 if pick(3) == 0 => {
+                    v.replayed = usize::MAX;
+                    v.save_snapshot_if_due();
+                    drop(vaults.remove(i));
+                    vaults.insert(i, open(i));
+                }
+                _ => {
+                    v.rebuild().unwrap();
+                    let whole = read(&dirs[i], Store::open_in_memory().unwrap());
+                    assert_eq!(shown(v), shown(&whole), "seed {seed} step {step}");
+                    assert_eq!(v.doc.get_heads(), { whole }.doc.get_heads());
+                }
+            }
+        }
+        drop(vaults);
+        for dir in dirs {
+            fs::remove_dir_all(dir).ok();
+        }
+    }
+}
+
+/// Opening starts from the document put aside, and a log that was replaced since then is read
+/// from the start instead of from the middle.
+#[test]
+fn opening_starts_from_the_snapshot_only_while_the_logs_go_on_from_it() {
+    let dir = temp_dir();
+    let cache = dir.join("cache.db");
+    let open = || Vault::open(&dir, b"pw", Store::open(&cache).unwrap()).unwrap();
+    let mut memo = Memo::new("", "0");
+    {
+        let mut v = Vault::create(&dir, b"pw", Store::open(&cache).unwrap()).unwrap();
+        for i in 1..=600 {
+            memo.body = i.to_string();
+            v.upsert(&memo).unwrap();
+        }
+    }
+    assert_eq!(open().replayed, 0, "600 records are worth putting the document aside");
+    {
+        let mut v = open();
+        assert_eq!(v.replayed, 0, "and then there is nothing left to replay");
+        memo.body = "after".into();
+        v.upsert(&memo).unwrap();
+    }
+    let v = open();
+    assert_eq!((v.replayed, v.store().get(&memo.id).unwrap().unwrap().body.as_str()), (1, "after"));
+
+    // The same records sealed anew, as healing a diverged key leaves them.
+    let path = dir.join(LOGS_DIR).join(format!("{}.{LOG_EXT}", v.device_id()));
+    let records = ChangeLog::open(&path, v.key.clone()).read_all().unwrap();
+    fs::remove_file(&path).unwrap();
+    let log = ChangeLog::open(&path, v.key.clone());
+    records.iter().for_each(|r| log.append(r).unwrap());
+    let device = v.device_id().to_string();
+    drop(v);
+    let v = open();
+    assert_eq!(v.store().get(&memo.id).unwrap().unwrap().body, "after");
+    assert_eq!(v.device_id(), device, "nothing is missing, so our log goes on");
+    fs::remove_dir_all(&dir).ok();
 }

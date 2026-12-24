@@ -21,26 +21,11 @@
 //! ## How it is read
 //!
 //! The way `git log -- one/file` reads: walk the changes in order, ask each one **whether it
-//! touched this memo**, and reconstruct only the ones that did. Nothing is replayed — the
-//! live document is read at each of those points with `get_at`, which takes a place in the
-//! history and reads the fields there.
+//! touched this memo**, and read the memo only at the ones that did, with `get_at`.
 //!
-//! What this replaces was a second copy of the whole vault: every change applied to a
-//! throwaway document one at a time, and after each one all six fields read back — 31,000
-//! reconstructions to answer a question about the thirty that concerned the memo. On a vault
-//! with a year in it that was three seconds of the UI thread on a single click. Measured.
-//!
-//! **Which diff you ask for is the whole difference**, and the obvious two are both traps:
-//!
-//! - `diff(before, after)` walks from the document root, so it costs the whole vault on every
-//!   change — 5.1 s where the replay it replaced took 0.27 s. Nineteen times *worse*.
-//! - `diff_obj` on the map the entity lives in costs every memo in the vault per change,
-//!   because that is how many keys the map has: 0.44 s.
-//!
-//! What works is asking about the entity and nothing else: one key lookup to see whether it
-//! is there at this point, and `diff_obj` scoped to its own object when it is. Both cost the
-//! entity's own handful of fields. 0.27 s -> 0.11 s on an ordinary vault, 3.2 s -> 1.6 s on
-//! a very large one. Measured, all of it — the numbers are why the shape is what it is.
+//! Every operation names the object it works on, so the decoded change alone answers that
+//! (`Trail`). Asking the document, one `diff_obj` per change, took 12.9 s on a vault with
+//! 20,000 changes; this takes 0.8 s. Measured.
 //!
 //! The point read at is the **causal frontier** after each change, not the change's own hash:
 //! two devices editing at once produce changes neither has seen, and reading one alone shows
@@ -50,7 +35,8 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use automerge::{AutoCommit, ChangeHash, ObjType, ReadDoc, ScalarValue, Value};
+use automerge::legacy::{Key, ObjectId, OpId, OpType};
+use automerge::{AutoCommit, Change, ChangeHash, ObjId, ObjType, ReadDoc, ScalarValue, Value};
 
 /// Which map in the document a history is being read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,79 +104,30 @@ impl Revision {
 /// Walks the document's changes in causal order and stops only at the ones that touched
 /// `id` — see the note at the top of this file for why that is the whole trick.
 pub(crate) fn revisions(doc: &mut AutoCommit, entity: Entity, id: &str) -> Result<Vec<Revision>> {
-    struct Step {
-        hash: ChangeHash,
-        deps: Vec<ChangeHash>,
-        /// Automerge timestamps are seconds; the rest of the model speaks millis.
-        at: i64,
-        device: String,
-    }
-    let changes: Vec<Step> = doc
-        .get_changes(&[])
-        .iter()
-        .map(|c| Step {
-            hash: c.hash(),
-            deps: c.deps().to_vec(),
-            at: c.timestamp().saturating_mul(1000),
-            device: String::from_utf8(c.actor_id().to_bytes().to_vec()).unwrap_or_default(),
-        })
-        .collect();
-
+    // The maps the entity can live in. More than one when two devices made it at once.
+    let maps = crate::vault::root_maps(doc, entity.root_key())?;
+    let mut trail = Trail::new(&maps, id);
     let mut previous: Option<BTreeMap<String, String>> = None;
     let mut out: Vec<Revision> = Vec::new();
-    let mut before: Vec<ChangeHash> = Vec::new();
     let mut after: Vec<ChangeHash> = Vec::new();
 
-    // The maps the entity can live in, resolved once; `diff` from the document root costs a
-    // walk of the whole document per change. More than one when two devices made it at once.
-    let maps = crate::vault::root_maps(doc, entity.root_key())?;
-    if maps.is_empty() {
-        return Ok(out);
-    }
-    // The entity's own object, once it has been created. Not known before that, and gone
-    // again after a delete.
-    let mut obj = crate::vault::find_entry(doc, entity.root_key(), id)?;
-
-    for step in changes {
+    for change in doc.get_changes(&[]) {
         // The frontier after this change: everything seen so far, with the changes it
         // supersedes dropped. **Not** the change's own hash on its own — that reads the
         // state on one branch, and on two devices editing at once the newest revision then
         // shows one device's work without the other's. Restoring it would quietly undo the
         // other edit, which is the one thing a history must never do.
-        after.retain(|h| !step.deps.contains(h));
-        after.push(step.hash);
-        // Is it there at this point? One key lookup — cheaper than diffing the map it lives
-        // in, which costs a walk of every memo in the vault on every change.
-        let found = maps.iter().enumerate().find_map(|(i, map)| match doc.get_at(map, id, &after) {
-            Ok(Some((Value::Object(ObjType::Map), o))) => Some((i > 0, o)),
-            _ => None,
-        });
-        let in_losing_map = matches!(found, Some((true, _)));
-        let here = found.map(|(_, o)| o);
-        let touched = match (&obj, &here) {
-            // Appeared, or was deleted: either way this change is one of ours.
-            (None, Some(_)) | (Some(_), None) => true,
-            // Still there: only a change inside it counts, and that diff is scoped to the
-            // entity, so it costs its own handful of fields and not the whole document.
-            //
-            // In a map that lost to another, a diff always comes back empty; there the
-            // fields are read every time, and the comparison below decides.
-            (Some(_), Some(o)) => {
-                in_losing_map
-                    || doc
-                        .diff_obj(o, &before, &after, true)
-                        .map(|ps| !ps.is_empty())
-                        .unwrap_or(false)
-            }
-            (None, None) => false,
-        };
-        obj.clone_from(&here);
-        before.clone_from(&after);
-        if !touched {
+        after.retain(|h| !change.deps().contains(h));
+        after.push(change.hash());
+        if !trail.touched_by(&change) {
             continue; // about some other memo, which is nearly all of them
         }
+        let here = maps.iter().find_map(|map| match doc.get_at(map, id, &after) {
+            Ok(Some((Value::Object(ObjType::Map), o))) => Some(o),
+            _ => None,
+        });
 
-        let current = here.map(|o| snapshot_at(doc, entity, &o, &before));
+        let current = here.map(|o| snapshot_at(doc, entity, &o, &after));
         let kind = match (&previous, &current) {
             (None, Some(_)) => RevisionKind::Created,
             (Some(before), Some(after)) if before != after => RevisionKind::Edited,
@@ -217,8 +154,9 @@ pub(crate) fn revisions(doc: &mut AutoCommit, entity: Entity, id: &str) -> Resul
         };
 
         out.push(Revision {
-            at: step.at,
-            device: step.device,
+            // Automerge timestamps are seconds; the rest of the model speaks millis.
+            at: change.timestamp().saturating_mul(1000),
+            device: String::from_utf8(change.actor_id().to_bytes().to_vec()).unwrap_or_default(),
             kind,
             fields: current.clone().unwrap_or_default(),
             changed,
@@ -226,6 +164,44 @@ pub(crate) fn revisions(doc: &mut AutoCommit, entity: Entity, id: &str) -> Resul
         previous = current;
     }
     Ok(out)
+}
+
+/// Follows one entity through the changes, in causal order, by the objects it is made of: its
+/// own map, made anew each time it comes back from a delete, and the texts inside.
+struct Trail<'a> {
+    id: &'a str,
+    maps: Vec<ObjectId>,
+    own: Vec<ObjectId>,
+}
+
+impl<'a> Trail<'a> {
+    fn new(maps: &[ObjId], id: &'a str) -> Self {
+        let maps = maps
+            .iter()
+            .filter_map(|map| match map {
+                ObjId::Id(counter, actor, _) => Some(ObjectId::Id(OpId::new(*counter, actor))),
+                ObjId::Root => None,
+            })
+            .collect();
+        Self { id, maps, own: Vec::new() }
+    }
+
+    /// Whether `change` wrote anything the entity is made of.
+    fn touched_by(&mut self, change: &Change) -> bool {
+        let start = change.start_op().get();
+        let mut touched = false;
+        for (i, op) in change.decode().operations.into_iter().enumerate() {
+            let placed = matches!(&op.key, Key::Map(key) if key == self.id) && self.maps.contains(&op.obj);
+            if !placed && !self.own.contains(&op.obj) {
+                continue;
+            }
+            touched = true;
+            if matches!(op.action, OpType::Make(_)) {
+                self.own.push(ObjectId::Id(OpId::new(start + i as u64, change.actor_id())));
+            }
+        }
+        touched
+    }
 }
 
 /// The fields of the entity `obj` as they stood at `heads`.

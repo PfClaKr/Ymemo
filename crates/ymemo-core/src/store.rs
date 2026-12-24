@@ -140,6 +140,11 @@ impl Store {
                 at        INTEGER NOT NULL,
                 by        TEXT NOT NULL DEFAULT ''
             );
+            -- The merged document as it last was, encrypted; see `vault/replay.rs`.
+            CREATE TABLE IF NOT EXISTS snapshot (
+                id   INTEGER PRIMARY KEY CHECK (id = 1),
+                data BLOB NOT NULL
+            );
             -- Device-local metadata (device_id, ...). Never synced.
             CREATE TABLE IF NOT EXISTS meta (
                 key   TEXT PRIMARY KEY,
@@ -216,6 +221,18 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value = ?2",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    /// The encrypted document [`Store::put_snapshot`] last kept.
+    pub(crate) fn snapshot(&self) -> Result<Option<Vec<u8>>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM snapshot")?;
+        let mut rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub(crate) fn put_snapshot(&self, data: &[u8]) -> Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO snapshot (id, data) VALUES (1, ?1)", [data])?;
         Ok(())
     }
 

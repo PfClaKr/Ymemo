@@ -51,6 +51,7 @@ mod header;
 mod materialize;
 mod memos;
 mod photos;
+mod replay;
 #[cfg(test)]
 mod tests;
 
@@ -60,7 +61,7 @@ use header::{
     heal_divergent_log, read_header, to_hex, unlock_header, verify_key, write_header, VaultHeader,
 };
 use doc::{get_str_or, non_empty};
-pub(crate) use doc::{find_entry, root_maps};
+pub(crate) use doc::root_maps;
 
 const HEADER_FILE: &str = "vault.json";
 const LOGS_DIR: &str = "logs";
@@ -101,6 +102,10 @@ pub struct Vault {
     blobs: BlobStore,
     /// What the logs looked like when [`Vault::rebuild`] last read them; see [`LogState`].
     built_from: Option<LogState>,
+    /// How far the logs have been read; `None` when they have to be read from the start.
+    position: Option<replay::Position>,
+    /// Records replayed since the document was last put aside.
+    replayed: usize,
     /// Local changes a failed append left out of our log; see [`Vault::flush_unwritten`].
     unwritten: Vec<Vec<u8>>,
     /// Such a change never reached the cache either, so the next merge is not to be skipped.
@@ -202,10 +207,14 @@ impl Vault {
             blobs,
             // Nothing has been read yet, so the rebuild below is never the one that is skipped.
             built_from: None,
+            position: None,
+            replayed: 0,
             unwritten: Vec::new(),
             cache_behind: false,
         };
+        vault.load_snapshot();
         vault.rebuild()?;
+        vault.save_snapshot_if_due();
         Ok(vault)
     }
 
@@ -223,11 +232,9 @@ impl Vault {
         }
     }
 
-    /// Merges every log in `logs/` into a fresh document and rebuilds the SQLite cache from
-    /// scratch. One call picks up whatever Syncthing has delivered.
-    /// Returns whether anything was actually re-read, so a caller with work to do **after** a
-    /// merge — pushing changes into open windows, redrawing a list, decoding photos — can
-    /// skip it too. Nearly every tick has nothing in it.
+    /// Merges what the logs gained since the last time and writes the SQLite cache again.
+    /// Returns whether there was anything, so the caller can skip redrawing: nearly every
+    /// tick has nothing in it.
     pub fn rebuild(&mut self) -> Result<bool> {
         if let Err(e) = self.flush_unwritten() {
             crate::diag!("still cannot write to our log: {e}");
@@ -240,7 +247,13 @@ impl Vault {
         if !self.cache_behind && self.built_from.as_ref() == Some(&state) {
             return Ok(false); // nothing new to merge, and the cache already says so
         }
-        let (mut changes, complete) = self.read_all_changes()?;
+        if self.catch_up(&state).unwrap_or(false) {
+            self.materialize()?;
+            self.cache_behind = false;
+            self.built_from = Some(state);
+            return Ok(true);
+        }
+        let (mut changes, complete, position) = self.read_all_changes(&state)?;
         for raw in &self.unwritten {
             changes.push(Change::from_bytes(raw.clone())?);
         }
@@ -259,12 +272,17 @@ impl Vault {
         let actor = ActorId::from(self.device_id.as_bytes());
         let ours: std::collections::HashSet<_> =
             changes.iter().filter(|c| *c.actor_id() == actor).map(Change::hash).collect();
+        let read = changes.len();
+        let changes = forks::without_forks(changes);
+        let position = position.filter(|_| changes.len() == read);
         let mut doc = AutoCommit::new();
-        doc.apply_changes(forks::without_forks(changes))?;
+        doc.apply_changes(changes)?;
         // actor = device_id, so later local changes continue our own actor sequence.
         doc.set_actor(actor);
         let applied = doc.get_last_local_change().map_or(0, |c| c.seq());
         self.doc = doc;
+        self.position = position;
+        self.replayed = read;
         if applied != ours.len() as u64 {
             self.start_new_log()?;
         }
@@ -294,6 +312,7 @@ impl Vault {
     /// really written, and whatever the panic left half-done in memory is not.
     pub fn reload(&mut self) -> Result<()> {
         self.built_from = None;
+        self.position = None;
         self.rebuild().map(|_| ())
     }
 
@@ -451,12 +470,16 @@ impl Vault {
     ///
     /// The flag is false when a log could not be **read** at all, which is worth trying again.
     /// Our own is the exception: writing on without it would fork our change sequence.
-    fn read_all_changes(&self) -> Result<(Vec<Change>, bool)> {
+    /// The position is there only when nothing at all was skipped.
+    fn read_all_changes(&self, state: &LogState) -> Result<(Vec<Change>, bool, Option<replay::Position>)> {
+        if let Ok(Some((changes, position))) = self.read_from(&replay::Position::new(), state) {
+            return Ok((changes, true, Some(position)));
+        }
         let logs_dir = self.dir.join(LOGS_DIR);
         let mut changes = Vec::new();
         let mut complete = true;
         if !logs_dir.exists() {
-            return Ok((changes, complete));
+            return Ok((changes, complete, None));
         }
         let own = format!("{}.{LOG_EXT}", self.device_id);
         for entry in fs::read_dir(&logs_dir)? {
@@ -486,7 +509,7 @@ impl Vault {
                 }
             }
         }
-        Ok((changes, complete))
+        Ok((changes, complete, None))
     }
 
     /// Commits the pending local edit and appends it, encrypted, to our own log. Writes

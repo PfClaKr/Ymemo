@@ -28,7 +28,18 @@ use crate::crypto::{MasterKey, NONCE_LEN};
 /// Android emulator killed mid-session — and zeros read as a record of length 0: a whole,
 /// well-framed record by the length alone, which then failed to decrypt and took every memo
 /// in the log down with it.
-const MIN_RECORD: u64 = NONCE_LEN as u64 + 16;
+const MIN_RECORD: u64 = NONCE_LEN as u64 + TAIL as u64;
+
+/// The length of the AEAD tag a record ends in.
+const TAIL: usize = 16;
+
+/// How far a log has been read: its length then, and the last bytes before that. Those are an
+/// AEAD tag, so a log that still has them there has the same record before them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReadTo {
+    len: u64,
+    tail: Vec<u8>,
+}
 
 /// An encrypted append-only record log file. Owns the key and en/decrypts on the fly.
 pub struct ChangeLog {
@@ -118,6 +129,35 @@ impl ChangeLog {
     /// its older records would be skipped for good instead of re-encrypted.
     pub fn read_all_strict(&self) -> Result<Vec<Vec<u8>>> {
         self.read(true)
+    }
+
+    /// The records added after `start`, and where they end. `None` when the log is not simply a
+    /// longer copy of the one read up to there, or holds anything but whole records that open:
+    /// then only reading all of it will do.
+    pub fn read_from(&self, start: &ReadTo) -> Result<Option<(Vec<Vec<u8>>, ReadTo)>> {
+        let mut f = File::open(&self.path)?;
+        let tail = start.tail.len() as u64;
+        if f.metadata()?.len() < start.len || start.len < tail {
+            return Ok(None);
+        }
+        f.seek(SeekFrom::Start(start.len - tail))?;
+        let mut data = Vec::new();
+        f.read_to_end(&mut data)?;
+        if !data.starts_with(&start.tail) {
+            return Ok(None);
+        }
+        let mut records = Vec::new();
+        let mut pos = start.tail.len();
+        while pos < data.len() {
+            let Some((len, plain)) = self.record_at(&data, pos) else { return Ok(None) };
+            records.push(plain);
+            pos += 4 + len;
+        }
+        let end = ReadTo {
+            len: start.len + (pos - start.tail.len()) as u64,
+            tail: data[pos - pos.min(TAIL)..].to_vec(),
+        };
+        Ok(Some((records, end)))
     }
 
     /// The record at `pos`, if one that opens is there: its length and what it says.
