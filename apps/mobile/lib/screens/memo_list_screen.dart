@@ -103,7 +103,10 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// Watches `vault/logs` so an arriving change is merged as it lands.
   StreamSubscription<FileSystemEvent>? _logWatch;
   Timer? _logSettle;
-  FfiRelease? _update;
+
+  /// The newer release, once found. Kept past this screen: a lock takes the screen down, and
+  /// the next check that could find it again is a day away.
+  static FfiRelease? _update;
 
   /// What the vault is called, empty until it is named. It comes out of the synced document,
   /// so renaming it here renames it on every paired device.
@@ -229,7 +232,9 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// be made faster.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _catchUpNow();
+    if (state != AppLifecycleState.resumed) return;
+    _catchUpNow();
+    if (_atRoot) _checkForUpdate(); // the app can stay up for days
   }
 
   /// Merges the moment another device's log lands, instead of waiting for the next tick.
