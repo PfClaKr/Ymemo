@@ -1684,6 +1684,29 @@ fn a_resized_photo_in_the_writing_takes_the_room_it_needs() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A memo whose folder another device deleted is shown at the top level, so a memo dropped
+/// beside it there lands beside it.
+#[test]
+fn a_memo_left_by_a_deleted_folder_is_arranged_with_the_top_level() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut memos: Vec<Memo> = ["a", "b", "left", "c"].iter().map(|t| Memo::new(*t, "")).collect();
+    memos[2].group_id = "gone".into();
+    for (i, m) in memos.iter_mut().enumerate() {
+        m.updated_at = 100 - i as i64;
+        v.upsert(m).unwrap();
+    }
+    let order = |v: &Vault| -> Vec<String> {
+        let mut all = v.store().list().unwrap();
+        all.sort_by(|a, b| a.order_key.cmp(&b.order_key).then(b.updated_at.cmp(&a.updated_at)));
+        all.into_iter().map(|m| m.title).collect()
+    };
+    v.move_memo(&memos[0].id, "", Some(&memos[2].id), Some(&memos[3].id)).unwrap();
+    assert_eq!(order(&v), ["b", "left", "a", "c"]);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// A label a build from the middle of this change wrote as a text object still reads, and
 /// turns back into a plain string the next time it is saved.
 ///

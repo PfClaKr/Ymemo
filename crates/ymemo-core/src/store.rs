@@ -447,17 +447,21 @@ impl Store {
     /// empty key is the absence of an answer, not an answer of "first".
     pub fn first_order_key(&self, group_id: &str) -> Result<Option<String>> {
         let mut stmt = self.conn.prepare(
-            "SELECT MIN(order_key) FROM memos WHERE group_id = ?1 AND order_key <> ''",
+            "SELECT MIN(order_key) FROM memos
+             WHERE order_key <> '' AND (group_id = ?1
+                OR (?1 = '' AND group_id NOT IN (SELECT id FROM groups)))",
         )?;
         let key: Option<String> = stmt.query_row([group_id], |row| row.get(0))?;
         Ok(key)
     }
 
-    /// Every memo in one folder, in the order it is drawn in.
+    /// Every memo in one folder, in the order it is drawn in. At the top level that includes
+    /// one whose folder is gone, deleted on another device as the memo went into it.
     pub fn in_group(&self, group_id: &str) -> Result<Vec<Memo>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, title, body, color, opacity, group_id, order_key, created_at, updated_at
-             FROM memos WHERE group_id = ?1
+             FROM memos
+             WHERE group_id = ?1 OR (?1 = '' AND group_id NOT IN (SELECT id FROM groups))
              ORDER BY order_key ASC, updated_at DESC, id ASC",
         )?;
         let rows = stmt.query_map([group_id], row_to_memo)?;
