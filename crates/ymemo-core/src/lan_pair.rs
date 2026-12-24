@@ -209,8 +209,33 @@ fn recv_loop(
 /// Joiner side: broadcast for the host that knows `code`. Returns its device id, or
 /// `Ok(None)` on timeout.
 pub fn join(code: &str, my_device_id: &str, timeout: Duration) -> Result<Option<String>> {
-    let targets: [SocketAddr; 1] = [(Ipv4Addr::BROADCAST, PAIR_PORT).into()];
-    join_to(code, my_device_id, timeout, &targets)
+    join_to(code, my_device_id, timeout, &broadcast_targets())
+}
+
+/// Where a HELLO goes: the general broadcast and each interface's own. The general one leaves
+/// through a single interface, so with a VPN or a virtual machine's adapter in front the
+/// device on the Wi-Fi was never asked.
+fn broadcast_targets() -> Vec<SocketAddr> {
+    let mut targets = vec![(Ipv4Addr::BROADCAST, PAIR_PORT).into()];
+    for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+        let if_addrs::IfAddr::V4(v4) = interface.addr else { continue };
+        if let Some(ip) = subnet_broadcast(v4.ip, v4.netmask) {
+            let target = (ip, PAIR_PORT).into();
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+    }
+    targets
+}
+
+/// The broadcast address of one interface's network; `None` where there is none to ask.
+fn subnet_broadcast(ip: Ipv4Addr, netmask: Ipv4Addr) -> Option<Ipv4Addr> {
+    // A /31 or /32 is a link to one other machine, not a network.
+    if ip.is_loopback() || u32::from(netmask).count_ones() > 30 || netmask.is_unspecified() {
+        return None;
+    }
+    Some(Ipv4Addr::from(u32::from(ip) | !u32::from(netmask)))
 }
 
 /// `join` with injectable targets, so tests can send straight to 127.0.0.1.
@@ -281,6 +306,17 @@ mod tests {
     fn join_rejects_bad_code() {
         assert!(join("12345", "id", Duration::from_millis(1)).is_err()); // too short
         assert!(join("abcdef", "id", Duration::from_millis(1)).is_err()); // not digits
+    }
+
+    #[test]
+    fn each_network_has_its_own_broadcast_address() {
+        let ask = |ip: [u8; 4], mask: [u8; 4]| subnet_broadcast(ip.into(), mask.into());
+        assert_eq!(ask([192, 168, 0, 7], [255, 255, 255, 0]), Some([192, 168, 0, 255].into()));
+        assert_eq!(ask([10, 1, 2, 3], [255, 255, 252, 0]), Some([10, 1, 3, 255].into()));
+        assert_eq!(ask([127, 0, 0, 1], [255, 0, 0, 0]), None);
+        assert_eq!(ask([10, 8, 0, 2], [255, 255, 255, 255]), None); // a VPN's own link
+        assert_eq!(ask([10, 8, 0, 2], [0, 0, 0, 0]), None);
+        assert_eq!(broadcast_targets()[0], (Ipv4Addr::BROADCAST, PAIR_PORT).into());
     }
 
     /// Real socket round-trip over 127.0.0.1: with a matching code both sides must end up

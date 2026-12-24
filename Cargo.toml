@@ -77,6 +77,8 @@ ureq = { version = "3", default-features = false, features = ["json", "rustls"] 
 #  - unix: prctl(PR_SET_PDEATHSIG) on the child, and flock for the single-instance lock
 #  - windows: a job object with KILL_ON_JOB_CLOSE, and a named mutex for that same lock
 libc = "0.2"
+# Every interface's address: a pairing request has to leave through all of them.
+if-addrs = "0.16"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     # The interface language, for "auto". See settings.rs.
