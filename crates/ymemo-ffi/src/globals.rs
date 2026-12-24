@@ -27,6 +27,11 @@ pub(crate) static LAST_DELETE: Mutex<Option<ymemo_core::vault::Deleted>> = Mutex
 pub(crate) static LAST_PHOTO_REMOVAL: Mutex<Option<ymemo_core::vault::RemovedPhoto>> =
     Mutex::new(None);
 
+/// The history a screen is showing, for [`crate::api::memo_restore`]: a merge can put versions
+/// in between. Holds memo text, so it is cleared when the vault closes.
+pub(crate) static LAST_HISTORY: Mutex<Option<(String, Vec<ymemo_core::history::Revision>)>> =
+    Mutex::new(None);
+
 /// Records what a delete removed, so [`memo_undelete`] can offer it back.
 pub(crate) fn remember_delete(removed: Option<ymemo_core::vault::Deleted>) {
     *relock(&LAST_DELETE) = removed;

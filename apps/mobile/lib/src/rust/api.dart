@@ -137,8 +137,8 @@ Future<List<FfiRevision>> memoHistory({required String id}) =>
 
 /// Writes one past version back as a new edit; `index` comes from [`FfiRevision::index`].
 ///
-/// The history is re-read rather than trusted from the caller: the list the phone is holding
-/// may be a merge old, and the index is into the core's ordering.
+/// It is looked up in the history last read for this memo, the one on the screen: a merge
+/// since then may have put other versions in between.
 Future<void> memoRestore({required String id, required int index}) =>
     RustLib.instance.api.crateApiMemoRestore(id: id, index: index);
 

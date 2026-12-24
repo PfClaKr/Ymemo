@@ -23,7 +23,7 @@ use ymemo_core::diag;
 
 use crate::globals::{
     lan_lock, rejected_lock, relock, remember_delete, sync_lock, vault_lock, with_sync, with_vault,
-    LAST_DELETE, LAST_PHOTO_REMOVAL,
+    LAST_DELETE, LAST_HISTORY, LAST_PHOTO_REMOVAL,
 };
 use ymemo_i18n::t;
 
@@ -630,6 +630,7 @@ pub fn vault_close() -> Result<()> {
     // vault the user has just shut.
     remember_delete(None);
     relock(&LAST_PHOTO_REMOVAL).take();
+    relock(&LAST_HISTORY).take();
     Ok(())
 }
 
@@ -826,7 +827,7 @@ pub fn memo_history(id: String) -> Result<Vec<FfiRevision>> {
     with_vault(|v| {
         let this_device = v.device_id().to_string();
         let revisions = v.history(ymemo_core::history::Entity::Memo, &id)?;
-        Ok(revisions
+        let rows = revisions
             .iter()
             .enumerate()
             .rev()
@@ -857,22 +858,23 @@ pub fn memo_history(id: String) -> Result<Vec<FfiRevision>> {
                 color: r.field("color").to_string(),
                 restorable: r.kind != RevisionKind::Deleted,
             })
-            .collect())
+            .collect();
+        *relock(&LAST_HISTORY) = Some((id, revisions));
+        Ok(rows)
     })
 }
 
 /// Writes one past version back as a new edit; `index` comes from [`FfiRevision::index`].
 ///
-/// The history is re-read rather than trusted from the caller: the list the phone is holding
-/// may be a merge old, and the index is into the core's ordering.
+/// It is looked up in the history last read for this memo, the one on the screen: a merge
+/// since then may have put other versions in between.
 pub fn memo_restore(id: String, index: i32) -> Result<()> {
     with_vault(|v| {
-        let revisions = v.history(ymemo_core::history::Entity::Memo, &id)?;
-        let revision = usize::try_from(index)
-            .ok()
-            .and_then(|i| revisions.get(i))
-            .ok_or_else(|| anyhow!(t!("msg.history_gone")))?
-            .clone();
+        let revision = relock(&LAST_HISTORY)
+            .as_ref()
+            .filter(|(of, _)| *of == id)
+            .and_then(|(_, revisions)| revisions.get(usize::try_from(index).ok()?).cloned())
+            .ok_or_else(|| anyhow!(t!("msg.history_gone")))?;
         v.restore(ymemo_core::history::Entity::Memo, &id, &revision)
     })
 }
@@ -1014,7 +1016,10 @@ fn body_of_attachment(v: &mut Vault, attachment_id: &str) -> Result<String> {
 /// photo into the writing.
 pub fn attachment_remove(id: String) -> Result<String> {
     with_vault(|v| {
-        let memo_id = v.store().get_attachment(&id)?.map(|a| a.memo_id).unwrap_or_default();
+        // Already gone is an error, not an empty body: the editor would take that for the memo.
+        let Some(memo_id) = v.store().get_attachment(&id)?.map(|a| a.memo_id) else {
+            return Err(anyhow!(t!("core.attachment_not_found", id = id)));
+        };
         let removed = v.remove_attachment(&id)?;
         *relock(&LAST_PHOTO_REMOVAL) = removed;
         Ok(v.store().get(&memo_id)?.map(|m| m.body).unwrap_or_default())
@@ -1616,8 +1621,48 @@ mod tests {
         assert_eq!((placed.x_permille, placed.y_permille), (250, 750));
         assert_eq!(placed.width_em_milli, 12_000);
 
-        attachment_remove(a.id).unwrap();
-        assert!(attachment_list(memo_id).unwrap().is_empty());
+        attachment_remove(a.id.clone()).unwrap();
+        assert!(attachment_list(memo_id.clone()).unwrap().is_empty());
+        // Twice, as a double tap does: no empty body to show, and the way back stays.
+        assert!(attachment_remove(a.id).is_err());
+        assert!(attachment_restore().unwrap().is_some());
+        assert_eq!(attachment_list(memo_id).unwrap().len(), 1);
+
+        vault_close().unwrap();
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// The version picked on the screen is the one put back, whatever a merge brought since.
+    #[test]
+    fn a_restore_takes_the_version_that_was_on_the_screen() {
+        let _guard = lock_vault_for_test();
+        let base = std::env::temp_dir().join(format!("ymemo-ffi-hist-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.join("vault");
+        vault_open(
+            dir.to_string_lossy().into(),
+            base.join("cache.db").to_string_lossy().into(),
+            "pw".into(),
+        )
+        .unwrap();
+        let id = memo_upsert(None, "".into(), "first".into()).unwrap();
+        let mut other = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+        memo_upsert(Some(id.clone()), "".into(), "second".into()).unwrap();
+        memo_upsert(Some(id.clone()), "".into(), "third".into()).unwrap();
+        let shown = memo_history(id.clone()).unwrap();
+
+        // Another device, which has not seen the last two, wrote as well.
+        for color in ["blue", "pink", "green"] {
+            let mut memo = other.store().get(&id).unwrap().unwrap();
+            memo.color = color.into();
+            other.upsert(&memo).unwrap();
+        }
+        sync_rebuild().unwrap();
+        for picked in shown {
+            memo_restore(id.clone(), picked.index).unwrap();
+            let now = memo_list().unwrap().into_iter().find(|m| m.id == id).unwrap();
+            assert_eq!((now.body, now.color), (picked.body, picked.color));
+        }
 
         vault_close().unwrap();
         std::fs::remove_dir_all(&base).ok();
