@@ -82,6 +82,8 @@ windows-sys = { version = "0.61", features = [
     # WS_EX_TOOLWINDOW on the sticky windows: the shell's own "not an application", and the
     # only way to keep it from handing one a taskbar button in the first place.
     "Win32_UI_WindowsAndMessaging",
+    # Opening a link or a folder (ShellExecuteW). See update.rs.
+    "Win32_UI_Shell",
     # The title bar's colour on the dark windows (DWMWA_CAPTION_COLOR). See window/windows_impl.rs.
     "Win32_Graphics_Dwm",
 ] }
