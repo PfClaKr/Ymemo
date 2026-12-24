@@ -2,12 +2,23 @@
 <!-- Android 12+ (API 31) reads this instead of android:allowBackup. Both paths have to say
      no: cloud backup would take the plaintext memo cache with it, and a device-to-device
      transfer would plant a stale vault next to a live one. Pairing is how a new device gets
-     the memos. -->
+     the memos.
+
+     Every domain by name: "root" leaves out only what is in none of the others, and the
+     widgets' copy of the memos (sharedpref) moved to the new phone in the clear. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
     </device-transfer>
 </data-extraction-rules>
