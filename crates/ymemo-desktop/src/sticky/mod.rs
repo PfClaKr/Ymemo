@@ -512,13 +512,20 @@ fn wire_close(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool>>
     let id = id.to_string();
     let dirty = dirty.clone();
     let weak = window.as_weak();
+    let refused = Cell::new(false);
     window.on_close_requested(move || {
         touch(&ctx);
         if let Some(w) = weak.upgrade() {
             // Where it was when it was closed, not where the last poll saw it.
             remember_one(&ctx, &id, w.window());
-            if dirty.get() && save_memo(&ctx, &id, w.get_memo_text().as_str()) {
-                dirty.set(false);
+            if dirty.get() {
+                if save_memo(&ctx, &id, w.get_memo_text().as_str()) {
+                    dirty.set(false);
+                } else if !refused.replace(true) {
+                    // What was typed exists nowhere but here: stay, saying why. A second
+                    // close is the user's answer to that.
+                    return;
+                }
             }
         }
         // A note that was opened and left blank is not a note. Closing one used to leave
