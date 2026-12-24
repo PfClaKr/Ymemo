@@ -262,7 +262,7 @@ pub(super) fn spawn_photo_picker(memo_id: String, title: String, picking: Arc<At
 /// (Worker thread) Picks a photo and reads it; `None` on cancel or a read error.
 pub(super) fn pick_photo(title: &str) -> Option<PhotoPick> {
     let path = rfd::FileDialog::new()
-        .add_filter("image", &["png", "jpg", "jpeg"])
+        .add_filter("image", &PHOTO_EXTENSIONS)
         .set_title(title)
         .pick_file()?; // cancelled
     read_photo(&path)
@@ -272,7 +272,7 @@ pub(super) fn pick_photo(title: &str) -> Option<PhotoPick> {
 ///
 /// The dialog filters by these and a drop is checked against them, so what a note can hold
 /// is decided in one place rather than two that can drift.
-pub(super) const PHOTO_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
+pub(super) const PHOTO_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 
 /// Whether a dropped file looks like a picture this app can read.
 ///
@@ -305,6 +305,8 @@ pub(super) fn read_photo(path: &Path) -> Option<PhotoPick> {
     let mime = match extension.as_deref() {
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
         _ => "",
     };
     Some(PhotoPick { bytes, name, mime, width, height })
@@ -629,6 +631,18 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert_eq!((pick.width, pick.height), (20, 40));
         assert_eq!(pick.mime, "image/jpeg");
+    }
+
+    /// What a phone's gallery hands over besides JPEG: each was "missing" on the desktop.
+    #[test]
+    fn pictures_saved_from_the_web_are_drawn() {
+        let picture = image::DynamicImage::ImageRgba8(image::RgbaImage::new(6, 4));
+        for format in [image::ImageFormat::WebP, image::ImageFormat::Gif, image::ImageFormat::Png] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            picture.write_to(&mut bytes, format).unwrap();
+            let size = decode_image(bytes.get_ref()).expect("decoded").size();
+            assert_eq!((size.width, size.height), (6, 4), "{format:?}");
+        }
     }
 
     /// Where a picture lands for a given caret: under what the caret sits after.

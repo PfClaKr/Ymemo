@@ -23,9 +23,9 @@ slint = { version = "1.19.1", features = ["renderer-software"] }
 slint-build = "1.19.1"
 i-slint-backend-winit = "1.19.1" # native drag_window for frameless windows
 qrcode = { version = "0.14", default-features = false } # pairing QR, rendered into a slint image
-# Decodes attached photos to RGBA for Slint. Only the two codecs phones and cameras
-# produce; the default feature set drags in formats we never use.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Decodes attached photos to RGBA for Slint: what cameras, screenshots and saved web pictures
+# come in. The default feature set drags in formats we never use.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 # File picker: xdg-desktop-portal on Linux (pure Rust, no system GTK) and the native
 # dialog on Windows, so CI needs no extra system packages.
 # It must be async-std: with tokio, rfd -> ashpd -> zbus pulls in the tokio backend, and
