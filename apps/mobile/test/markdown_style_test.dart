@@ -287,4 +287,39 @@ void main() {
       );
     });
   });
+
+  /// A phone keyboard composes the word being typed, and the styling stood down for it.
+  testWidgets('the styling stands while the keyboard is composing', (tester) async {
+    late BuildContext context;
+    await tester.pumpWidget(Builder(builder: (c) {
+      context = c;
+      return const SizedBox();
+    }));
+    final body = MarkdownEditingController(
+      marker: const Color(0xFF888888),
+      codeBackground: const Color(0x11000000),
+    );
+    addTearDown(body.dispose);
+    const text = '```\n# 회의\n**굵게** ~~지움~~';
+    for (final word in ['회의', '게** ~~지']) {
+      final at = text.indexOf(word);
+      body.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: at + word.length),
+        composing: TextRange(start: at, end: at + word.length),
+      );
+      final drawn = body
+          .buildTextSpan(context: context, style: _base, withComposing: true)
+          .children!
+          .cast<TextSpan>();
+      expect(drawn.map((s) => s.text).join(), text);
+      final under = drawn.where(
+          (s) => s.style!.decoration?.contains(TextDecoration.underline) ?? false);
+      expect(under.map((s) => s.text).join(), word);
+      final title = drawn.firstWhere((s) => s.text == '회의').style!;
+      expect(title.fontWeight, FontWeight.w700);
+      final gone = drawn.lastWhere((s) => s.text!.contains('지')).style!;
+      expect(gone.decoration!.contains(TextDecoration.lineThrough), isTrue);
+    }
+  });
 }

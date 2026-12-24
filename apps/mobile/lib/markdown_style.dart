@@ -393,24 +393,45 @@ class MarkdownEditingController extends TextEditingController {
     required bool withComposing,
   }) {
     final base = style ?? const TextStyle();
-    // While an IME is composing, the field must draw exactly what the framework asked for,
-    // underline and all — restyling mid-composition drops the Korean syllable being built.
-    if (withComposing && !value.composing.isCollapsed && value.isComposingRangeValid) {
-      return super.buildTextSpan(
-        context: context,
-        style: style,
-        withComposing: withComposing,
-      );
-    }
+    final spans = markdownSpans(
+      text,
+      base: base,
+      marker: marker,
+      codeBackground: codeBackground,
+      blockBackground: blockBackground,
+    );
+    // A phone keyboard composes nearly every word, so the styling has to stand while it
+    // does; only the framework's own underline goes on top.
+    final composing =
+        withComposing && !value.composing.isCollapsed && value.isComposingRangeValid;
     return TextSpan(
       style: base,
-      children: markdownSpans(
-        text,
-        base: base,
-        marker: marker,
-        codeBackground: codeBackground,
-        blockBackground: blockBackground,
-      ),
+      children: composing ? _underlined(spans, value.composing) : spans,
     );
   }
+}
+
+/// [spans] with what falls inside [range] underlined, the way a field marks what the
+/// keyboard is still composing.
+List<TextSpan> _underlined(List<TextSpan> spans, TextRange range) {
+  final out = <TextSpan>[];
+  var at = 0;
+  for (final span in spans) {
+    final text = span.text!, style = span.style;
+    final from = (range.start - at).clamp(0, text.length);
+    final to = (range.end - at).clamp(0, text.length);
+    at += text.length;
+    if (from >= to) {
+      out.add(span);
+      continue;
+    }
+    final had = style?.decoration;
+    final marked = (style ?? const TextStyle()).copyWith(
+      decoration: TextDecoration.combine([if (had != null) had, TextDecoration.underline]),
+    );
+    if (from > 0) out.add(TextSpan(text: text.substring(0, from), style: style));
+    out.add(TextSpan(text: text.substring(from, to), style: marked));
+    if (to < text.length) out.add(TextSpan(text: text.substring(to), style: style));
+  }
+  return out;
 }
