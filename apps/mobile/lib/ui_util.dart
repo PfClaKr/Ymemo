@@ -41,6 +41,16 @@ Future<bool> confirmAction(
   return answer ?? false;
 }
 
+/// A short menu from the bottom edge. It takes the height it needs and scrolls past that: a
+/// plain sheet stops at 9/16 of the screen, which on a phone held sideways cut "delete" off.
+Future<T?> showMenuSheet<T>(BuildContext context, WidgetBuilder builder) => showModalBottomSheet<T>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) =>
+          SafeArea(child: SingleChildScrollView(child: Builder(builder: builder))),
+    );
+
 /// Whether [bytes] are a HEIC or AVIF picture, by the box every such file opens with.
 bool isHeif(Uint8List bytes) =>
     bytes.length > 12 && String.fromCharCodes(bytes, 4, 8) == 'ftyp';

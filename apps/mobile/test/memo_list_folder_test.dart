@@ -54,42 +54,44 @@ class _Vault implements RustLibApi {
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
+Widget _app() => MaterialApp(
+  home: MemoListScreen(
+    strings: _Strings(),
+    sync:
+        SyncController(const SyncPaths(homeDir: '/nowhere', vaultDir: _dir)),
+    settings: SettingsStore(
+      path: '',
+      initial: const FfiSettings(
+        lang: 'auto',
+        unlockDays: 7,
+        lockOnBackground: true,
+        biometricUnlock: false,
+        updateCheck: false,
+        mergeSeconds: 15,
+        watchDelaySeconds: 1,
+        rescanSeconds: 60,
+        keepVersionsDays: 30,
+        wifiOnlySync: false,
+        lastUpdateCheck: 0,
+        defaultColor: '',
+      ),
+    ),
+    onLock: () async {},
+    onLanguageChanged: (_) async {},
+  ),
+);
+
 void main() {
+  final vault = _Vault();
+  RustLib.initMock(api: vault);
   setUp(() => Directory('$_dir/logs').createSync(recursive: true));
   tearDown(() => Directory(_dir).deleteSync(recursive: true));
 
   testWidgets('an open folder follows its rename, and closes when it is deleted elsewhere',
       (tester) async {
-    final vault = _Vault();
-    RustLib.initMock(api: vault);
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('dev.ymemo/native'), (call) async => null);
-    await tester.pumpWidget(MaterialApp(
-      home: MemoListScreen(
-        strings: _Strings(),
-        sync:
-            SyncController(const SyncPaths(homeDir: '/nowhere', vaultDir: _dir)),
-        settings: SettingsStore(
-          path: '',
-          initial: const FfiSettings(
-            lang: 'auto',
-            unlockDays: 7,
-            lockOnBackground: true,
-            biometricUnlock: false,
-            updateCheck: false,
-            mergeSeconds: 15,
-            watchDelaySeconds: 1,
-            rescanSeconds: 60,
-            keepVersionsDays: 30,
-            wifiOnlySync: false,
-            lastUpdateCheck: 0,
-            defaultColor: '',
-          ),
-        ),
-        onLock: () async {},
-        onLanguageChanged: (_) async {},
-      ),
-    ));
+    await tester.pumpWidget(_app());
     Future<void> settle([Duration by = const Duration(milliseconds: 100)]) async {
       await tester.pump(by);
       for (var i = 0; i < 6; i++) {
@@ -121,6 +123,29 @@ void main() {
       await settle(const Duration(seconds: 15));
     }
     expect(vault.reads, reads);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('every row of the long-press menu can be reached on a phone held sideways',
+      (tester) async {
+    tester.view.physicalSize = const Size(740, 340);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    vault.folders
+      ..clear()
+      ..['w'] = 'Work';
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('dev.ymemo/native'), (call) async => null);
+    await tester.pumpWidget(_app());
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.longPress(find.text('Work'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    final delete = find.byIcon(Icons.delete_outline);
+    await tester.ensureVisible(delete);
+    await tester.pump();
+    expect(delete.hitTestable(), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 }

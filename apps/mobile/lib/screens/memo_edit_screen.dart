@@ -87,6 +87,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// The writing's own scroll, so a photo standing in it travels with the words when the note
   /// is longer than the screen.
   final ScrollController _bodyScrollCtl = ScrollController();
+  final FocusNode _bodyFocus = FocusNode();
 
   /// Writes the note back shortly after typing stops, but **only** while a photo is standing
   /// in it. A photo in the writing is anchored to a line number, and `Vault::upsert` is what
@@ -153,24 +154,22 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   }
 
   Future<void> _pickColor() async {
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(widget.strings.color, style: Theme.of(context).textTheme.labelLarge),
-              const SizedBox(height: 4),
-              ColorSwatches(
-                strings: widget.strings,
-                selected: _color,
-                onPick: (key) => Navigator.of(context).pop(key),
-              ),
-            ],
-          ),
+    final chosen = await showMenuSheet<String>(
+      context,
+      (context) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.strings.color, style: Theme.of(context).textTheme.labelLarge),
+            const SizedBox(height: 4),
+            ColorSwatches(
+              strings: widget.strings,
+              selected: _color,
+              onPick: (key) => Navigator.of(context).pop(key),
+            ),
+          ],
         ),
       ),
     );
@@ -232,6 +231,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     vaultMerged.addListener(_onMerged);
     _title.addListener(_scheduleAutosave);
     _body.addListener(_scheduleAutosave);
+    _bodyFocus.addListener(() {
+      if (mounted) setState(() {});
+    });
     // A photo standing in the writing is drawn at a height measured from the top of the text,
     // so it has to be redrawn when the text scrolls under it — otherwise it stays where it is
     // while its words move away.
@@ -516,24 +518,22 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   }
 
   Future<void> _pickSource() async {
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_library),
-              title: Text(widget.strings.photoGallery),
-              onTap: () => Navigator.pop(context, ImageSource.gallery),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_camera),
-              title: Text(widget.strings.photoCamera),
-              onTap: () => Navigator.pop(context, ImageSource.camera),
-            ),
-          ],
-        ),
+    final source = await showMenuSheet<ImageSource>(
+      context,
+      (context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.photo_library),
+            title: Text(widget.strings.photoGallery),
+            onTap: () => Navigator.pop(context, ImageSource.gallery),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_camera),
+            title: Text(widget.strings.photoCamera),
+            onTap: () => Navigator.pop(context, ImageSource.camera),
+          ),
+        ],
       ),
     );
     if (source != null) await _addPhoto(source);
@@ -548,6 +548,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     _title.dispose();
     _body.dispose();
     _bodyScrollCtl.dispose();
+    _bodyFocus.dispose();
     super.dispose();
   }
 
@@ -616,6 +617,11 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     final ink = paletteInk(_color);
     // What the body is really set in, for the measuring above.
     _bodyStyle = base.textTheme.bodyLarge ?? const TextStyle(fontSize: 16);
+    // With the keyboard up on a phone held sideways the title took all the room there was and
+    // the body had none: what was being written could not be seen. It steps aside meanwhile.
+    final screen = MediaQuery.of(context);
+    final room = screen.size.height - screen.padding.top - kToolbarHeight - screen.viewInsets.bottom;
+    final hideTitle = _bodyFocus.hasFocus && screen.viewInsets.bottom > 0 && room < 200;
     // Focus underlines, labels and the caret all come from `colorScheme.primary`, which is
     // the app's yellow accent — the one thing left on a blue or purple sticky that does not
     // belong to it. Swapped for the palette's own ink, for this screen only.
@@ -721,33 +727,36 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
           ],
         ),
         body: Padding(
-          padding: EdgeInsets.fromLTRB(20, 4, 20, 16 + bottomInset(context)),
+          padding: EdgeInsets.fromLTRB(20, 4, 20, (hideTitle ? 4 : 16) + bottomInset(context)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // The title, written large on the paper — not a labelled, underlined field,
               // which made a note look like a form to fill in.
-              TextField(
-                controller: _title,
-                style: base.textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700, color: const Color(0xFF2B2B22)),
-                decoration: InputDecoration(
-                  hintText: widget.strings.titleHint,
-                  hintStyle: base.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w700, color: ink.withValues(alpha: 0.35)),
-                  filled: false,
-                  border: InputBorder.none,
-                  contentPadding: EdgeInsets.zero,
+              Offstage(
+                offstage: hideTitle,
+                child: TextField(
+                  controller: _title,
+                  style: base.textTheme.headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w700, color: const Color(0xFF2B2B22)),
+                  decoration: InputDecoration(
+                    hintText: widget.strings.titleHint,
+                    hintStyle: base.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700, color: ink.withValues(alpha: 0.35)),
+                    filled: false,
+                    border: InputBorder.none,
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                  textInputAction: TextInputAction.next,
+                  // A memo that has not been written yet opens ready to be written in — the
+                  // keyboard used to need a tap of its own before a new note could be started.
+                  // Only a new one: on an existing memo the keyboard would cover half of what
+                  // the user came back to read, and not when the photo picker is about to open
+                  // over the top of it.
+                  autofocus: widget.title.isEmpty && widget.body.isEmpty && !widget.pickPhotoOnOpen,
                 ),
-                textInputAction: TextInputAction.next,
-                // A memo that has not been written yet opens ready to be written in — the
-                // keyboard used to need a tap of its own before a new note could be started.
-                // Only a new one: on an existing memo the keyboard would cover half of what
-                // the user came back to read, and not when the photo picker is about to open
-                // over the top of it.
-                autofocus: widget.title.isEmpty && widget.body.isEmpty && !widget.pickPhotoOnOpen,
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: hideTitle ? 0 : 12),
               // The note itself: text underneath, photos lying on top of it wherever they
               // were dropped. One surface rather than a column of text followed by a column
               // of pictures — the same arrangement as the desktop sticky, and the position
@@ -799,6 +808,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                     child: TextField(
                                       controller: _body,
                                       scrollController: _bodyScrollCtl,
+                                      focusNode: _bodyFocus,
                                       style: _bodyStyle,
                                       decoration: InputDecoration(
                                         // No padding of its own: a photo standing in the

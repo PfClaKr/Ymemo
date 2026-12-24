@@ -510,30 +510,28 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// the memos".
   Future<void> _folderMenu(FfiGroup folder) async {
     final s = widget.strings;
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _sheetTitle(context, folder.name),
-            _colorSection(context, s, folder.color),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.drive_file_rename_outline),
-              title: Text(s.rename),
-              onTap: () => Navigator.of(context).pop('rename'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              iconColor: Theme.of(context).colorScheme.error,
-              textColor: Theme.of(context).colorScheme.error,
-              title: Text(s.delete),
-              subtitle: Text(s.deleteGroupHint),
-              onTap: () => Navigator.of(context).pop('delete'),
-            ),
-          ],
-        ),
+    final action = await showMenuSheet<String>(
+      context,
+      (context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _sheetTitle(context, folder.name),
+          _colorSection(context, s, folder.color),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.drive_file_rename_outline),
+            title: Text(s.rename),
+            onTap: () => Navigator.of(context).pop('rename'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline),
+            iconColor: Theme.of(context).colorScheme.error,
+            textColor: Theme.of(context).colorScheme.error,
+            title: Text(s.delete),
+            subtitle: Text(s.deleteGroupHint),
+            onTap: () => Navigator.of(context).pop('delete'),
+          ),
+        ],
       ),
     );
     if (!mounted || action == null) return;
@@ -741,34 +739,32 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// memo looked as if it could not be deleted at all.
   Future<void> _memoMenu(FfiMemo memo) async {
     final s = widget.strings;
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _sheetTitle(context, rowTitle(memo, s.newMemo)),
-            _colorSection(context, s, memo.color),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.drive_file_move_outline),
-              title: Text(s.moveTo),
-              onTap: () => Navigator.of(context).pop('move'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.history),
-              title: Text(s.history),
-              onTap: () => Navigator.of(context).pop('history'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              iconColor: Theme.of(context).colorScheme.error,
-              textColor: Theme.of(context).colorScheme.error,
-              title: Text(s.delete),
-              onTap: () => Navigator.of(context).pop('delete'),
-            ),
-          ],
-        ),
+    final action = await showMenuSheet<String>(
+      context,
+      (context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _sheetTitle(context, rowTitle(memo, s.newMemo)),
+          _colorSection(context, s, memo.color),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.drive_file_move_outline),
+            title: Text(s.moveTo),
+            onTap: () => Navigator.of(context).pop('move'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.history),
+            title: Text(s.history),
+            onTap: () => Navigator.of(context).pop('history'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline),
+            iconColor: Theme.of(context).colorScheme.error,
+            textColor: Theme.of(context).colorScheme.error,
+            title: Text(s.delete),
+            onTap: () => Navigator.of(context).pop('delete'),
+          ),
+        ],
       ),
     );
     if (!mounted || action == null) return;
