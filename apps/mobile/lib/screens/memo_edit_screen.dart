@@ -420,8 +420,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
 
   /// Picks one photo from the gallery or camera.
   ///
-  /// The original bytes go to the core untouched — resizing is deliberately not done — but
-  /// the **original pixel size is measured here**, because the core has no image decoder and
+  /// The original goes to the core (see [sharedPicture]) — resizing is deliberately not done —
+  /// but the **original pixel size is measured here**, because the core has no image decoder and
   /// that size sets the display aspect ratio.
   Future<void> _addPhoto(ImageSource source) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -438,13 +438,14 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     }
     if (picked == null) return;
     try {
-      final bytes = await picked.readAsBytes();
-      final size = await decodeImageSize(bytes);
+      final photo =
+          await sharedPicture(await picked.readAsBytes(), picked.name, picked.mimeType ?? '');
+      final size = await decodeImageSize(photo.bytes);
       await attachmentAdd(
         memoId: _id,
-        data: bytes,
-        name: picked.name,
-        mime: picked.mimeType ?? '',
+        data: photo.bytes,
+        name: photo.name,
+        mime: photo.mime,
         widthPx: size?.width.toInt() ?? 0,
         heightPx: size?.height.toInt() ?? 0,
       );

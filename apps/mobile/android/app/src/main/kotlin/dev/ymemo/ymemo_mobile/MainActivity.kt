@@ -2,11 +2,14 @@ package dev.ymemo.ymemo_mobile
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import dev.ymemo.ymemo_mobile.widget.Launch
@@ -15,7 +18,9 @@ import dev.ymemo.ymemo_mobile.widget.Widgets
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 import kotlin.concurrent.thread
 
 /**
@@ -118,6 +123,7 @@ class MainActivity : FlutterFragmentActivity() {
                         call.argument<ByteArray>("bytes") ?: ByteArray(0),
                         result,
                     )
+                    "toJpeg" -> toJpeg(call.arguments as? ByteArray ?: ByteArray(0), result)
                     "shareText" -> result.success(
                         shareText(call.argument<String>("title") ?: "", call.argument<String>("text") ?: ""),
                     )
@@ -168,6 +174,28 @@ class MainActivity : FlutterFragmentActivity() {
                 contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
             }.getOrDefault(false)
             runOnUiThread { finishSave(if (written) "saved" else "failed") }
+        }
+    }
+
+    /** Re-encodes a HEIC or AVIF picture, the right way up; null when it cannot be decoded. */
+    private fun toJpeg(bytes: ByteArray, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < 28) {
+            result.success(null)
+            return
+        }
+        thread {
+            // Throwable: a very large picture runs out of memory, and is then kept as it is.
+            val jpeg = try {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+                val bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                    .toByteArray()
+            } catch (e: Throwable) {
+                null
+            }
+            runOnUiThread { result.success(jpeg) }
         }
     }
 

@@ -2,10 +2,11 @@
 library;
 
 import 'dart:async';
-import 'dart:io' show Directory, File, FileSystemEvent;
+import 'dart:io' show Directory, File, FileSystemEvent, Platform;
 
 import 'package:flutter/foundation.dart' show Uint8List, listEquals, mapEquals;
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart' show ImagePicker;
 
 import '../errors.dart';
 import '../home_widgets.dart' as widgets;
@@ -135,7 +136,10 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       // a request that arrived while a folder was open is not about that folder.
       widgets.pendingWidgetRequest.addListener(_runWidgetRequest);
       // One may already be waiting — tapping a widget is often what opened the app.
-      WidgetsBinding.instance.addPostFrameCallback((_) => _runWidgetRequest());
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await _runWidgetRequest();
+        await _recoverPhoto();
+      });
     }
   }
 
@@ -170,6 +174,21 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       case widgets.WidgetAction.share:
         await _addShared(request);
         break;
+    }
+  }
+
+  /// A photo taken just as Android closed the app to make room for the camera. The memo it was
+  /// for is not known any more, so it opens as a new one rather than being lost.
+  Future<void> _recoverPhoto() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final file = (await ImagePicker().retrieveLostData()).files?.firstOrNull;
+      if (file == null) return;
+      final photo =
+          await sharedPicture(await file.readAsBytes(), file.name, file.mimeType ?? '');
+      await _add(photo: _SharedPhoto(photo.bytes, photo.name, photo.mime));
+    } catch (e) {
+      debugPrint('could not recover a photo: $e');
     }
   }
 
@@ -939,7 +958,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
           'image/webp' => 'webp',
           _ => 'jpg',
         };
-        photo = _SharedPhoto(bytes, 'shared.$ext', shared.mime);
+        final picture = await sharedPicture(bytes, 'shared.$ext', shared.mime);
+        photo = _SharedPhoto(picture.bytes, picture.name, picture.mime);
       } catch (e) {
         debugPrint('could not read the shared picture: $e');
       } finally {

@@ -67,6 +67,10 @@ Future<bool?> saveAs({
       return answer == 'cancelled' ? null : answer == 'saved';
     });
 
+/// A HEIC or AVIF picture as a JPEG, or null when this phone cannot decode it. The desktop has
+/// no decoder for either; see `sharedPicture` in `ui_util.dart`.
+Future<Uint8List?> toJpeg(Uint8List bytes) => _invoke<Uint8List>('toJpeg', bytes);
+
 /// Offers a memo's text to another app through the system share sheet. False when there is
 /// no sheet to show, or no host side to show it.
 Future<bool> shareText({required String title, required String text}) async =>

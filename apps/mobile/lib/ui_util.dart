@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'errors.dart';
+import 'host.dart' as host;
 
 /// Height of the system navigation bar (or gesture pill) at the bottom of the screen.
 ///
@@ -38,6 +39,24 @@ Future<bool> confirmAction(
     ),
   );
   return answer ?? false;
+}
+
+/// Whether [bytes] are a HEIC or AVIF picture, by the box every such file opens with.
+bool isHeif(Uint8List bytes) =>
+    bytes.length > 12 && String.fromCharCodes(bytes, 4, 8) == 'ftyp';
+
+/// A picture as it goes into the vault: untouched, except that HEIC and AVIF become JPEG.
+/// Phones take photos in them, and on the desktop such a photo was only ever "missing".
+Future<({Uint8List bytes, String name, String mime})> sharedPicture(
+    Uint8List bytes, String name, String mime) async {
+  final jpeg = isHeif(bytes) ? await host.toJpeg(bytes) : null;
+  if (jpeg == null) return (bytes: bytes, name: name, mime: mime);
+  final dot = name.lastIndexOf('.');
+  return (
+    bytes: jpeg,
+    name: '${dot > 0 ? name.substring(0, dot) : name}.jpg',
+    mime: 'image/jpeg',
+  );
 }
 
 /// A picture's pixel size, or null when it will not decode; the core then assumes 1:1.
