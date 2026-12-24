@@ -43,6 +43,10 @@ Future<void> setScreenshotBlock(bool secure) => _invoke<void>('setSecure', secur
 /// Hands the home-screen widgets a fresh snapshot to draw; see [home_widgets.dart].
 Future<void> widgetPublish(String snapshot) => _invoke<void>('widgetPublish', snapshot);
 
+/// The ids under `memos` and `folders` that widgets on the home screen are set to.
+Future<Map<Object?, Object?>?> widgetPinned() =>
+    _invoke<Map<Object?, Object?>>('widgetPinned');
+
 /// The widget tap that launched the app, if it was one. Consumed by the call: asking twice
 /// returns nothing the second time, which is what keeps a relaunch from repeating it.
 Future<Map<Object?, Object?>?> takeWidgetAction() =>

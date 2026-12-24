@@ -87,7 +87,8 @@ Future<void> startWidgetRequests() async {
 /// vault.
 const _previewLength = 400;
 
-/// How many memos are published. A home screen is not an archive.
+/// How many memos are published, besides the ones a widget is set to. A home screen is not an
+/// archive.
 const _memoLimit = 100;
 
 /// The last snapshot handed over, so the 15s merge timer does not redraw every widget on
@@ -121,6 +122,12 @@ Future<void> publishWidgets() async {
     final known = {for (final folder in all) folder.id};
     final memos = await memoList(); // already most recently updated first
     final name = await vaultName();
+    final pinned = await host.widgetPinned();
+    Set<Object?> ids(String kind) => {...?(pinned?[kind] as List<Object?>?)};
+    final picked = ids('memos'), folders = ids('folders');
+    // What the snapshot calls the memo's folder: one whose folder is gone is at the top level,
+    // which is where the app's own folder screen puts it. Anything else reads as data loss.
+    String parentOf(FfiMemo memo) => known.contains(memo.groupId) ? memo.groupId : '';
     if (serial != _serial) return; // a newer one is on its way, or the vault was closed
     await _publish(jsonEncode({
       'vault': name,
@@ -137,7 +144,8 @@ Future<void> publishWidgets() async {
           },
       ],
       'memos': [
-        for (final memo in memos.take(_memoLimit))
+        for (final (i, memo) in memos.indexed)
+          if (i < _memoLimit || picked.contains(memo.id) || folders.contains(parentOf(memo)))
           {
             'id': memo.id,
             // The same title fallback the list uses, so an untitled memo has a name here
@@ -151,9 +159,7 @@ Future<void> publishWidgets() async {
             'preview': _preview(memo.body),
             'line': _preview(rowPreview(memo)),
             'color': memo.color,
-            // A memo whose folder is gone belongs to the top level, which is where the app's
-            // own folder screen puts it (`memos_in_group`). Anything else reads as data loss.
-            'parent': known.contains(memo.groupId) ? memo.groupId : '',
+            'parent': parentOf(memo),
           },
       ],
     }));

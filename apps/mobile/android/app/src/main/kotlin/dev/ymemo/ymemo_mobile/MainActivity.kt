@@ -113,6 +113,7 @@ class MainActivity : FlutterFragmentActivity() {
                         publishToWidgets(call.arguments as? String)
                         result.success(null)
                     }
+                    "widgetPinned" -> result.success(Widgets.pinned(applicationContext))
                     "takeWidgetAction" -> {
                         result.success(pendingAction)
                         pendingAction = null
