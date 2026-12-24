@@ -33,7 +33,7 @@ private class MemoListFactory(
 
     /** Read once per `notifyAppWidgetViewDataChanged`, so a row cannot change mid-scroll. */
     private var rows: List<Pair<Boolean, Entry>> = emptyList()
-    private var chrome: Chrome = Chrome.of(context, WidgetStore.THEME_COLOR)
+    private var chrome = Chromes(context, WidgetStore.THEME_COLOR)
 
     override fun onCreate() = onDataSetChanged()
 
@@ -44,7 +44,7 @@ private class MemoListFactory(
         rows = if (snapshot.hidden) emptyList() else snapshot.rows(folder, picks)
         // Re-read with the rows: a color chosen from the gear arrives as a data-set change,
         // and rows drawn in the old ink would sit on the new paper until something else moved.
-        chrome = Chrome.of(context, WidgetStore.listColor(context, widgetId))
+        chrome = Chromes(context, WidgetStore.listColor(context, widgetId))
     }
 
     override fun onDestroy() {
@@ -59,7 +59,7 @@ private class MemoListFactory(
         // an exception in here takes the whole app down with the widget.
         val (isFolder, entry) = rows.getOrNull(position) ?: return views
 
-        views.setInt(R.id.row_card, "setColorFilter", wash(entry.color))
+        chrome.paint(views, R.id.row_card, "setColorFilter") { wash(entry.color, it.card) }
         // As see-through as the widget's own card, or the rows would float solid on a
         // translucent widget.
         views.setInt(R.id.row_card, "setImageAlpha", WidgetStore.listAlpha(context, widgetId) * 255 / 100)
@@ -69,8 +69,8 @@ private class MemoListFactory(
             R.id.row_icon,
             if (isFolder) R.drawable.ic_widget_folder else R.drawable.ic_widget_note,
         )
-        views.setTextColor(R.id.row_title, chrome.ink)
-        views.setTextColor(R.id.row_body, chrome.muted)
+        chrome.paint(views, R.id.row_title, "setTextColor") { it.ink }
+        chrome.paint(views, R.id.row_body, "setTextColor") { it.muted }
         views.setTextViewText(
             R.id.row_title,
             entry.title.ifEmpty { Locales.localized(context).getString(R.string.widget_untitled) },
@@ -97,9 +97,8 @@ private class MemoListFactory(
      * colour — too loud for a list you glance at; the stripe beside each title already says
      * which colour a memo is.
      */
-    private fun wash(color: String): Int {
+    private fun wash(color: String, under: Int): Int {
         val over = Palette.swatch(color)
-        val under = chrome.card
         fun mix(shift: Int) =
             (((over shr shift) and 0xFF) * WASH + ((under shr shift) and 0xFF) * (100 - WASH)) / 100
         return (0xFF shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
