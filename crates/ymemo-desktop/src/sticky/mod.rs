@@ -86,7 +86,11 @@ pub(crate) fn save_memo(ctx: &Ctx, id: &str, text: &str) -> bool {
     let mut memo = match v.store().get(id) {
         Ok(Some(m)) => m,
         // Deleted: the edits have nowhere to go and nothing is waiting to be written.
-        _ => return true,
+        Ok(None) => return true,
+        Err(e) => {
+            diag!("could not read the memo to save it: {e}");
+            return false;
+        }
     };
     let title = title_for(&memo, text);
     if memo.body == text && memo.title == title {
@@ -611,6 +615,12 @@ fn wire_zoom(ctx: &Ctx, window: &StickyWindow) {
         };
         next.save(&ctx.dir);
         apply_text_size(&ctx);
+        // Open beside the notes, the settings window would write its old size back.
+        APP.with(|a| {
+            if let Some(app) = a.borrow().as_ref() {
+                app.settings.set_note_text_percent(next.note_text_percent);
+            }
+        });
     });
 }
 

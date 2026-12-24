@@ -349,7 +349,7 @@ pub(super) fn save_photo(ctx: &Ctx, photo_id: &str, title: String, saving: Arc<A
     let picked = {
         ctx.vault_ref().and_then(|v| match v.store().get_attachment(photo_id) {
             Ok(Some(a)) => match v.attachment_bytes(&a.hash) {
-                Ok(bytes) => Some((a.name, bytes)),
+                Ok(bytes) => Some((a.memo_id, a.name, bytes)),
                 // Not on this device yet: there is nothing to write.
                 Err(e) => {
                     diag!("could not read the photo to save it: {e}");
@@ -359,7 +359,7 @@ pub(super) fn save_photo(ctx: &Ctx, photo_id: &str, title: String, saving: Arc<A
             _ => None,
         })
     };
-    let Some((name, bytes)) = picked else {
+    let Some((memo_id, name, bytes)) = picked else {
         saving.store(false, Ordering::SeqCst);
         return;
     };
@@ -368,12 +368,18 @@ pub(super) fn save_photo(ctx: &Ctx, photo_id: &str, title: String, saving: Arc<A
             .set_title(&title)
             .set_file_name(if name.is_empty() { "photo.png" } else { &name })
             .save_file();
-        if let Some(path) = chosen {
-            if let Err(e) = std::fs::write(&path, &bytes) {
-                diag!("could not save the photo: {e}");
+        let failed = chosen.and_then(|path| std::fs::write(&path, &bytes).err());
+        let _ = slint::invoke_from_event_loop(move || {
+            saving.store(false, Ordering::SeqCst);
+            let Some(e) = failed else { return };
+            diag!("could not save the photo: {e}");
+            let ctx = APP.with(|a| a.borrow().as_ref().map(|app| app.ctx.clone()));
+            let Some(ctx) = ctx else { return };
+            let stickies = ctx.stickies.borrow();
+            if let Some(entry) = stickies.get(&memo_id) {
+                entry.window.set_notice(t!("msg.write_failed", error = e).into());
             }
-        }
-        let _ = slint::invoke_from_event_loop(move || saving.store(false, Ordering::SeqCst));
+        });
     });
 }
 
