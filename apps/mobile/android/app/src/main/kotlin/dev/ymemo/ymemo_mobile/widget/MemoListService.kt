@@ -54,8 +54,10 @@ private class MemoListFactory(
     override fun getCount() = rows.size
 
     override fun getViewAt(position: Int): RemoteViews {
-        val (isFolder, entry) = rows[position]
         val views = RemoteViews(context.packageName, R.layout.widget_list_item)
+        // The launcher can still ask for a row of the longer list it had a moment ago, and
+        // an exception in here takes the whole app down with the widget.
+        val (isFolder, entry) = rows.getOrNull(position) ?: return views
 
         views.setInt(R.id.row_card, "setColorFilter", wash(entry.color))
         // As see-through as the widget's own card, or the rows would float solid on a
