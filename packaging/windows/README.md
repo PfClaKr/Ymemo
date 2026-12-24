@@ -40,7 +40,8 @@ a signed installer. Without them the build is unsigned and says so in the log.
 ### Signing a local build
 
 ```powershell
-$sign = '"C:\Path\To\signtool.exe" sign /fd sha256 /f mycert.pfx /p PASSWORD /tr http://timestamp.digicert.com /td sha256 $f'
+# $q is ISCC's own quote mark; a real one inside the argument does not survive.
+$sign = '$qC:\Path\To\signtool.exe$q sign /fd sha256 /f mycert.pfx /p PASSWORD /tr http://timestamp.digicert.com /td sha256 $f'
 ISCC /DAppVersion=0.1.0 /DSign "/Symemosign=$sign" ymemo.iss
 ```
 

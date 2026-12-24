@@ -156,15 +156,21 @@ jobs:
             & $signtool sign /fd sha256 /f "$PWD/cert.pfx" /p $env:WINDOWS_CERT_PASSWORD /tr $ts /td sha256 `
               packaging/windows/Ymemo.exe packaging/windows/ymemo-sync.exe
             if ($LASTEXITCODE -ne 0) { throw "signing the binaries failed" }
-            # ISCC signs the installer and uninstaller ($f is its file placeholder).
-            $signCmd = "`"$signtool`" sign /fd sha256 /f `"$PWD/cert.pfx`" /p $env:WINDOWS_CERT_PASSWORD /tr $ts /td sha256 `$f"
+            # ISCC signs the installer and uninstaller. $f is its file placeholder, $q its quote
+            # (it cannot read an escaped one, and did not compile at all), $$ a dollar sign.
+            $password = "$env:WINDOWS_CERT_PASSWORD".Replace('$', '$$')
+            $signCmd = "`$q$signtool`$q sign /fd sha256 /f `$q$PWD/cert.pfx`$q /p `$q$password`$q /tr $ts /td sha256 `$f"
             $signArgs = @("/DSign", "/Symemosign=$signCmd")
           } else {
             Write-Host "no certificate secrets, building unsigned (SmartScreen may warn)"
           }
 
           choco install innosetup --no-progress -y
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" @signArgs packaging/windows/ymemo.iss
+          # Its folder carries the major version, which moves on without us.
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" |
+            Sort-Object { [int]($_.Directory.Name -replace '\D') } | Select-Object -Last 1
+          if (-not $iscc) { throw "Inno Setup is not installed" }
+          & $iscc.FullName "/DAppVersion=$version" @signArgs packaging/windows/ymemo.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           Remove-Item -Force "$PWD/cert.pfx" -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path dist | Out-Null
