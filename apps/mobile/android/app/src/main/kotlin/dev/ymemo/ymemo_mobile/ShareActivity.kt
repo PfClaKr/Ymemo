@@ -61,13 +61,20 @@ class ShareActivity : Activity() {
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
 
-    /** The shared file in `cache/shared/`, or null if it could not be read. */
-    private fun copyToCache(uri: Uri): File? = runCatching {
+    /**
+     * The shared file in `cache/shared/`, or null if it could not be read. A copy nobody came
+     * for (the app was closed at its lock screen) goes after a day, not whenever Android asks.
+     */
+    private fun copyToCache(uri: Uri): File? {
         val dir = File(cacheDir, "shared").apply { mkdirs() }
+        val old = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        dir.listFiles()?.filter { it.lastModified() < old }?.forEach { it.delete() }
         val file = File(dir, UUID.randomUUID().toString())
-        contentResolver.openInputStream(uri)?.use { input ->
-            file.outputStream().use { input.copyTo(it) }
-        } ?: return null
-        file
-    }.getOrNull()
+        return runCatching {
+            contentResolver.openInputStream(uri)!!.use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            file
+        }.onFailure { file.delete() }.getOrNull()
+    }
 }

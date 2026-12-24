@@ -338,7 +338,7 @@ class MainActivity : FlutterFragmentActivity() {
             Launch.EXTRA_FILE to "file",
             Launch.EXTRA_MIME to "mime",
         )) {
-            intent.getStringExtra(extra)?.let { out[key] = it }
+            intent.getStringExtra(extra)?.takeIf { key != "file" || isSharedCopy(it) }?.let { out[key] = it }
             intent.removeExtra(extra)
         }
         intent.removeExtra(Launch.EXTRA_ACTION)
@@ -346,6 +346,14 @@ class MainActivity : FlutterFragmentActivity() {
         intent.action = Intent.ACTION_MAIN
         return out
     }
+
+    /**
+     * Whether [path] is a picture `ShareActivity` copied. Any app can start this activity, and
+     * Dart deletes the file it is handed: a path into the vault would have lost a piece of it.
+     */
+    private fun isSharedCopy(path: String): Boolean = runCatching {
+        File(path).canonicalFile.parentFile == File(cacheDir, "shared").canonicalFile
+    }.getOrDefault(false)
 
     /** Stores the snapshot Dart just built and redraws whatever is on the home screen. */
     private fun publishToWidgets(json: String?) {
