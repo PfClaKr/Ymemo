@@ -74,12 +74,27 @@ class WidgetRequest {
 /// being dropped, and the memo opens once there is a vault to open it from.
 final pendingWidgetRequest = ValueNotifier<WidgetRequest?>(null);
 
+/// Shares a later request came in on top of. Dropping one would lose what was shared.
+final _earlierShares = <WidgetRequest>[];
+
+List<WidgetRequest> takeEarlierShares() {
+  final shares = [..._earlierShares];
+  _earlierShares.clear();
+  return shares;
+}
+
+void _receive(WidgetRequest? request) {
+  if (request == null) return;
+  final waiting = pendingWidgetRequest.value;
+  if (waiting?.action == WidgetAction.share) _earlierShares.add(waiting!);
+  pendingWidgetRequest.value = request;
+}
+
 /// Starts listening for widget taps, and picks up the one that launched the app if there
 /// was one. Called once, before anything is drawn.
 Future<void> startWidgetRequests() async {
-  host.onWidgetAction((raw) => pendingWidgetRequest.value = WidgetRequest.parse(raw));
-  final launched = WidgetRequest.parse(await host.takeWidgetAction());
-  if (launched != null) pendingWidgetRequest.value = launched;
+  host.onWidgetAction((raw) => _receive(WidgetRequest.parse(raw)));
+  _receive(WidgetRequest.parse(await host.takeWidgetAction()));
 }
 
 /// How much of a body is published, in code points. Enough to fill a sticky widget at any

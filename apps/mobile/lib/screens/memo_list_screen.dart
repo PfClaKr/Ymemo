@@ -165,6 +165,9 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     await PendingEdits.flush(closing: true);
     if (!mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
+    for (final share in widgets.takeEarlierShares()) {
+      await _addShared(share, open: false);
+    }
     switch (request.action) {
       case widgets.WidgetAction.openList:
         break; // this screen, already on it
@@ -991,7 +994,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// What another app shared, as a new memo: the text (under its subject, when the text
   /// does not already say it) and the picture, if one came. The copy the host made of the
   /// picture is deleted once it is in the vault — or once it is known it will not be.
-  Future<void> _addShared(widgets.WidgetRequest shared) async {
+  Future<void> _addShared(widgets.WidgetRequest shared, {bool open = true}) async {
     final text = shared.text.trim();
     final subject = shared.subject.trim();
     final body = subject.isEmpty || text.contains(subject)
@@ -1014,6 +1017,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
         photo = _SharedPhoto(picture.bytes, picture.name, picture.mime);
       } catch (e) {
         debugPrint('could not read the shared picture: $e');
+        if (mounted) showError(context, widget.strings.photoSaveFailed);
       } finally {
         try {
           await file.delete();
@@ -1021,20 +1025,26 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       }
     }
     if (body.isEmpty && photo == null) return;
-    await _add(body: body, photo: photo);
+    await _add(body: body, photo: photo, open: open);
   }
 
   /// Creates an empty memo and opens the editor; fewer taps than asking for a title first.
   /// [withPhoto] goes straight on to the photo picker, for the quick-write widget's camera
-  /// button and the launcher shortcut of the same name.
-  Future<void> _add({bool withPhoto = false, String body = '', _SharedPhoto? photo}) async {
+  /// button and the launcher shortcut of the same name. Without [open] it is only written.
+  Future<void> _add({
+    bool withPhoto = false,
+    String body = '',
+    _SharedPhoto? photo,
+    bool open = true,
+  }) async {
     if (!mounted) return;
     _clearSearch();
     final messenger = ScaffoldMessenger.of(context);
     final color = widget.settings.value.defaultColor;
+    String? made;
     final String id;
     try {
-      id = await memoUpsert(title: '', body: body);
+      id = made = await memoUpsert(title: '', body: body);
       if (color != defaultColor) await memoSetColor(id: id, color: color);
       if (!_atRoot) await memoSetGroup(id: id, groupId: widget.groupId);
       if (photo != null) {
@@ -1052,9 +1062,15 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       // Without this the button simply did nothing, which reads as a broken app rather
       // than as storage the vault cannot be written to.
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
+      // It may have failed after the memo was made: a photo that could not be attached.
+      if (made != null) await _discardIfBlank(made);
       return;
     }
     if (!mounted) return;
+    if (!open) {
+      await _reload();
+      return;
+    }
     final result = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         builder: (_) => MemoEditScreen(
@@ -1070,8 +1086,13 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     );
     if (result == MemoEditScreen.deleteResult) return _deleteIdWithUndo(id);
     // Backing out without writing anything leaves the memo this created behind, and one
-    // "New memo" row for every time anyone tapped the button and changed their mind. The
-    // core decides — a photo counts as writing.
+    // "New memo" row for every time anyone tapped the button and changed their mind.
+    await _discardIfBlank(id);
+  }
+
+  /// Takes a memo nothing was written in back out, and redraws. The core decides which that
+  /// is — a photo counts as writing.
+  Future<void> _discardIfBlank(String id) async {
     try {
       await memoDiscardIfBlank(id: id);
     } catch (e) {

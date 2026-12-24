@@ -50,4 +50,7 @@
     <string name="widget_color_green">초록</string>
     <string name="widget_color_blue">파랑</string>
     <string name="widget_color_purple">보라</string>
+
+    <!-- When a shared picture or text file cannot be taken in. -->
+    <string name="share_failed">공유한 내용을 읽지 못했습니다</string>
 </resources>
