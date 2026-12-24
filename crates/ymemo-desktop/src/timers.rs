@@ -131,7 +131,12 @@ fn row_times(ctx: &Ctx, ui: &Ui) -> slint::Timer {
     let timer = slint::Timer::default();
     let ctx = ctx.clone();
     let list_weak = ui.list.as_weak();
+    let day = Cell::new(chrono::Local::now().date_naive());
     timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
+        let today = chrono::Local::now().date_naive();
+        if day.replace(today) != today {
+            sticky::refresh_dates(&ctx);
+        }
         if list_weak.upgrade().is_some_and(|l| l.window().is_visible()) {
             if let Some(v) = ctx.vault_ref() {
                 refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());

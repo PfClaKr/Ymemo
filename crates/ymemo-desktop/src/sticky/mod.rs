@@ -23,6 +23,7 @@ use geometry::remember_one;
 use title::title_for;
 
 mod appearance;
+mod caret;
 mod desk;
 mod geometry;
 mod photos;
@@ -263,6 +264,17 @@ pub(crate) fn note_date(millis: i64) -> String {
     }
 }
 
+/// Writes the date on every open note again: one made today says only the time, which is
+/// wrong from midnight on.
+pub(crate) fn refresh_dates(ctx: &Ctx) {
+    let Some(v) = ctx.vault_ref() else { return };
+    for (id, entry) in ctx.stickies.borrow().iter() {
+        if let Ok(Some(m)) = v.store().get(id) {
+            entry.window.set_created_at(note_date(m.created_at).into());
+        }
+    }
+}
+
 /// Sets a memo's title on its sticky, in both the places it appears.
 ///
 /// Two properties for one string: `memo-title` is drawn by Slint and goes through
@@ -280,7 +292,12 @@ pub(crate) fn set_title(window: &StickyWindow, title: &str) {
 /// read view is the same words, and showing yesterday's next to today's would be worse than
 /// showing none.
 pub(crate) fn set_body_text(window: &StickyWindow, text: &str) {
+    let old = window.get_memo_text();
     window.set_memo_text(SharedString::from(text));
+    if window.get_body_has_focus() && old != text {
+        let moved = |at: i32| caret::moved_caret(&old, text, at.max(0) as usize) as i32;
+        window.invoke_select_body(moved(window.get_anchor_byte()), moved(window.get_caret_byte()));
+    }
     window.set_blocks(slint::ModelRc::new(slint::VecModel::from(
         crate::markdown::blocks(text),
     )));

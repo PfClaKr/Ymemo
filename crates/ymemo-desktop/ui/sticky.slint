@@ -399,6 +399,7 @@ component NotePad {
     // so it may go in a later version. It will go **loudly**: the .slint stops compiling,
     // which is why it is preferred to guessing the line from the caret's y.
     out property <int> caret-byte: input.cursor-position-byte-offset;
+    out property <int> anchor-byte: input.anchor-position-byte-offset;
     // What the writing is laid out in, for the code that decides how much room a picture
     // needs and where in the note that room ended up.
     out property <length> line-height: one-line.preferred-height;
@@ -413,6 +414,7 @@ component NotePad {
     callback edited(string);
 
     public function focus-text() { input.focus(); }
+    public function select(anchor: int, caret: int) { input.set-selection-offsets(anchor, caret); }
     // Put the view back at the first line. Opening a note should show its beginning, and
     // the scroll offset outlives a text change on its own.
     public function to-top() { scroll.content-y = 0px; }
@@ -578,6 +580,8 @@ export component StickyWindow inherits Window {
     // Read by Rust when a photo is put into the writing: where the caret is, and what a line
     // of this note measures, which is how much room the picture needs.
     out property <int> caret-byte: body.caret-byte;
+    out property <int> anchor-byte: body.anchor-byte;
+    out property <bool> body-has-focus: body.has-focus;
     out property <length> body-line-height: body.line-height;
     // A photo was asked to be written out to a file the user picks.
     callback save-photo(string);
@@ -639,6 +643,8 @@ export component StickyWindow inherits Window {
     private property <bool> drag-manual: false;
 
     public function focus-body() { body.focus-text(); }
+    // Puts the caret back on its words after Rust replaced the text; see `caret.rs`.
+    public function select-body(anchor: int, caret: int) { body.select(anchor, caret); }
     // Show a note from its first line. Rust calls this when the window opens and after a
     // merge replaces the text, neither of which should land the reader mid-note.
     public function body-to-top() { body.to-top(); }
