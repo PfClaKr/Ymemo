@@ -231,9 +231,9 @@ impl Syncthing {
                 time: v["time"].as_str().unwrap_or_default().to_string(),
             })
             .collect();
-        // Oldest first, so a queue of requests keeps its order between polls. The timestamps
-        // are RFC 3339 in UTC, which sorts correctly as text.
+        // The timestamps are RFC 3339 in UTC, which sorts correctly as text.
         out.sort_by(|a, b| a.time.cmp(&b.time).then_with(|| a.id.cmp(&b.id)));
+        keep_order(&mut self.pending_seen.lock().unwrap_or_else(|e| e.into_inner()), &mut out);
         Ok(out)
     }
 
@@ -336,5 +336,47 @@ impl Syncthing {
             .header("X-API-Key", &self.api_key)
             .call();
         Ok(())
+    }
+}
+
+/// Puts `pending` in the order its devices were first seen. Its times will not do: each is the
+/// last attempt, so two waiting devices changed places every few seconds, and with them which
+/// one the "allow" button was for.
+fn keep_order(seen: &mut Vec<String>, pending: &mut [PendingDevice]) {
+    seen.retain(|id| pending.iter().any(|d| d.id == *id));
+    for d in pending.iter() {
+        if !seen.contains(&d.id) {
+            seen.push(d.id.clone());
+        }
+    }
+    pending.sort_by_key(|d| seen.iter().position(|id| *id == d.id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_devices_keep_their_places() {
+        let at = |id: &str, time: &str| PendingDevice {
+            id: id.into(),
+            name: String::new(),
+            address: String::new(),
+            time: time.into(),
+        };
+        let ids = |p: &[PendingDevice]| p.iter().map(|d| d.id.clone()).collect::<String>();
+        let mut seen = Vec::new();
+        let mut now = vec![at("b", "1"), at("a", "2")];
+        keep_order(&mut seen, &mut now);
+        assert_eq!(ids(&now), "ba");
+        // "b" tried again, and a third device came.
+        now = vec![at("a", "2"), at("b", "3"), at("c", "4")];
+        keep_order(&mut seen, &mut now);
+        assert_eq!(ids(&now), "bac");
+        // One that went away and came back waits behind the others.
+        keep_order(&mut seen, &mut [at("a", "5"), at("c", "4")]);
+        now = vec![at("b", "1"), at("c", "4"), at("a", "5")];
+        keep_order(&mut seen, &mut now);
+        assert_eq!(ids(&now), "acb");
     }
 }

@@ -50,6 +50,8 @@ pub struct Syncthing {
     /// answering froze the whole app for as long as it stayed stuck — ureq's own default
     /// has no timeout at all.
     agent: ureq::Agent,
+    /// The waiting devices in the order they were first seen; see `pending_devices`.
+    pending_seen: std::sync::Mutex<Vec<String>>,
     /// Windows: the job object that kills the daemon when this process goes away. Nothing
     /// reads it; it only has to stay open. See [`kill_with_parent`].
     #[cfg(windows)]
@@ -172,6 +174,7 @@ impl Syncthing {
             agent: ureq::Agent::new_with_config(
                 ureq::Agent::config_builder().timeout_global(Some(REST_TIMEOUT)).build(),
             ),
+            pending_seen: Default::default(),
         };
 
         // Wait for config.xml to appear with an <apikey>.
