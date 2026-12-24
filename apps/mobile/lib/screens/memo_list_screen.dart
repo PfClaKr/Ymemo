@@ -114,6 +114,9 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// so renaming it here renames it on every paired device.
   String _vaultName = '';
 
+  /// What the folder on screen is called now: another device may rename it.
+  late String _folderName = widget.groupName;
+
   /// The find box, and what is in it. While it has something in it `_reload` fills the two
   /// lists above with matches from the whole vault instead of this folder's contents.
   final TextEditingController _search = TextEditingController();
@@ -336,6 +339,9 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     // Re-read on every reload rather than once: a merge can bring a rename from another
     // device, and the heading is where that shows up.
     final name = _atRoot ? await vaultName() : '';
+    final folder = _atRoot
+        ? null
+        : (await groupList()).where((g) => g.id == widget.groupId).firstOrNull;
     var counts = const <String, int>{};
     if (folders.isNotEmpty) {
       final ids = {for (final f in folders) f.id};
@@ -353,7 +359,15 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     // notices as a change to this device's own file. Rebuilding the list for those would be
     // work with nothing to show for it.
     if (serial != _reloadSerial) return; // a newer reload has been asked for since
+    // Deleted on another device: what was in it is a level up now, and a memo made in here
+    // would be shown there only. Under an open memo it waits for the way back.
+    if (!_atRoot && folder == null) {
+      if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) Navigator.of(context).pop();
+      return;
+    }
+    final folderName = folder?.name ?? '';
     final same = listEquals(_folders, folders) &&
+        _folderName == folderName &&
         listEquals(_memos, memos) &&
         mapEquals(_counts, counts) &&
         _vaultName == name;
@@ -364,6 +378,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
         _memos = memos;
         _counts = counts;
         _vaultName = name;
+        _folderName = folderName;
       });
     }
     // Every change to a memo or a folder comes back through here, so this is the one place
@@ -1072,7 +1087,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
                   ),
                 ),
               )
-            : Text(widget.groupName),
+            : Text(_folderName),
         titleTextStyle: Theme.of(context)
             .textTheme
             .headlineSmall
