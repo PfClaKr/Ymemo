@@ -106,6 +106,23 @@ impl Vault {
             }
         }
 
+        // Two devices arranging apart can leave neighbours on one key, with no room between.
+        // The ones from `before` on that share it move down, each still under the last.
+        let at = |id: Option<&str>| id.and_then(|id| siblings.iter().position(|m| m.id == id));
+        if let (Some(above), Some(below)) = (at(after), at(before)) {
+            let tied = siblings[above].order_key.clone();
+            if above < below && siblings[below].order_key == tied {
+                let end = below + siblings[below..].iter().take_while(|m| m.order_key == tied).count();
+                let ceiling = siblings.get(end).map(|m| m.order_key.clone());
+                let mut last = tied;
+                for m in &mut siblings[below..end] {
+                    last = crate::order::between(Some(&last), ceiling.as_deref());
+                    self.put_order_key(&m.id, &last)?;
+                    m.order_key = last.clone();
+                }
+            }
+        }
+
         let key_of = |neighbour: Option<&str>| -> Option<String> {
             let id = neighbour?;
             siblings.iter().find(|m| m.id == id).map(|m| m.order_key.clone())

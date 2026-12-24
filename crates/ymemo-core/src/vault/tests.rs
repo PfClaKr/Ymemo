@@ -1526,29 +1526,29 @@ fn a_thousand_random_edits_land_on_the_text_they_were_given() {
 fn a_gap_opens_and_closes_where_it_was_asked_to() {
     // In the middle.
     assert_eq!(open_gap("a\nb\nc", 1, 2), "a\n\n\nb\nc");
-    assert_eq!(close_gap("a\n\n\nb\nc", 1), "a\nb\nc");
+    assert_eq!(close_gap("a\n\n\nb\nc", 1, usize::MAX), "a\nb\nc");
     // At the very top.
     assert_eq!(open_gap("a\nb", 0, 1), "\na\nb");
-    assert_eq!(close_gap("\na\nb", 0), "a\nb");
+    assert_eq!(close_gap("\na\nb", 0, usize::MAX), "a\nb");
     // At the end, where the body has no newline of its own to sit after.
     assert_eq!(open_gap("a\nb", 2, 2), "a\nb\n\n\n");
     assert_eq!(open_gap("a\nb\n", 2, 2), "a\nb\n\n\n");
     // An empty note.
     assert_eq!(open_gap("", 0, 2), "\n\n");
     // Closing takes only the blank run, never the writing under it.
-    assert_eq!(close_gap("a\n\n\nb", 1), "a\nb");
-    assert_eq!(close_gap("a\nb\nc", 1), "a\nb\nc", "nothing blank there to take");
+    assert_eq!(close_gap("a\n\n\nb", 1, usize::MAX), "a\nb");
+    assert_eq!(close_gap("a\nb\nc", 1, usize::MAX), "a\nb\nc", "nothing blank there to take");
     // Written in since: what was typed stays, the blank lines around it go.
-    assert_eq!(close_gap("a\n\nhello\n\nb", 1), "a\nhello\n\nb");
+    assert_eq!(close_gap("a\n\nhello\n\nb", 1, usize::MAX), "a\nhello\n\nb");
     // Round trip is exact anywhere inside the writing.
     let body = "one\ntwo\nthree";
     for at in 0..3 {
-        assert_eq!(close_gap(&open_gap(body, at, 3), at), body, "at line {at}");
+        assert_eq!(close_gap(&open_gap(body, at, 3), at, usize::MAX), body, "at line {at}");
     }
     // Past the last line it is exact but for the line break the gap needed to sit after,
     // which is left behind as an empty last line. Worth knowing rather than hiding: it is
     // one keystroke to the user and the alternative is guessing which newlines were ours.
-    assert_eq!(close_gap(&open_gap(body, 3, 3), 3), "one\ntwo\nthree\n");
+    assert_eq!(close_gap(&open_gap(body, 3, 3), 3, usize::MAX), "one\ntwo\nthree\n");
 }
 
 /// A photo standing in the writing stays next to the same words when the note is edited.
@@ -1941,4 +1941,55 @@ fn lifting_memos_out_of_a_folder_keeps_their_order() {
     assert_eq!(order(&v), ["d", "c", "b", "a"]);
 
     fs::remove_dir_all(&dir).ok();
+}
+
+/// Two photos put in with the caret left where it was: they were drawn over each other, and
+/// taking either out closed the room of both.
+#[test]
+fn two_photos_on_one_line_each_get_their_own_room() {
+    let mut v = Vault::create(temp_dir(), b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let memo = Memo::new("", "one\ntwo");
+    v.upsert(&memo).unwrap();
+    let a = v.attach(&memo.id, b"a", "a.png", "image/png", 10, 10).unwrap();
+    let b = v.attach(&memo.id, b"b", "b.png", "image/png", 10, 10).unwrap();
+    let at = |v: &Vault, id: &str| v.store().get_attachment(id).unwrap().unwrap().anchor_line;
+    let body = |v: &Vault| v.store().get(&memo.id).unwrap().unwrap().body;
+
+    v.place_attachment_in_writing(&a.id, 1, 2).unwrap();
+    v.place_attachment_in_writing(&b.id, 1, 3).unwrap();
+    assert_eq!((at(&v, &b.id), at(&v, &a.id)), (1, 4));
+    assert_eq!(body(&v), "one\n\n\n\n\n\ntwo");
+
+    // The upper one out: the lower keeps its two lines and moves up. And back again.
+    let removed = v.remove_attachment(&b.id).unwrap().unwrap();
+    assert_eq!((at(&v, &a.id), body(&v).as_str()), (1, "one\n\n\ntwo"));
+    v.restore_attachment(&removed).unwrap();
+    assert_eq!((at(&v, &b.id), at(&v, &a.id)), (1, 4));
+
+    // Put into the middle of the other's room, it goes under it.
+    v.take_attachment_out_of_writing(&a.id, crate::PhotoMode::Float).unwrap();
+    assert_eq!(body(&v), "one\n\n\n\ntwo");
+    v.place_attachment_in_writing(&a.id, 2, 2).unwrap();
+    assert_eq!((at(&v, &b.id), at(&v, &a.id)), (1, 4));
+    v.take_attachment_out_of_writing(&b.id, crate::PhotoMode::Float).unwrap();
+    v.take_attachment_out_of_writing(&a.id, crate::PhotoMode::Float).unwrap();
+    assert_eq!(body(&v), "one\ntwo");
+}
+
+/// Two devices that arrange apart can give two memos one key, and there is nothing between a
+/// key and itself: a memo dropped there landed under both.
+#[test]
+fn a_memo_dropped_between_two_with_one_key_lands_between_them() {
+    let mut v = Vault::create(temp_dir(), b"pw", Store::open_in_memory().unwrap()).unwrap();
+    for (title, key, at) in [("a", "F", 5), ("b", "V", 4), ("c", "V", 3), ("d", "V", 2), ("e", "k", 1)] {
+        let mut m = Memo::new(title, "");
+        m.order_key = key.into();
+        m.updated_at = at;
+        v.upsert(&m).unwrap();
+    }
+    assert_eq!(order(&v), ["a", "b", "c", "d", "e"]);
+    let id = |v: &Vault, t: &str| v.store().list().unwrap().into_iter().find(|m| m.title == t).unwrap().id;
+    let (b, c, e) = (id(&v, "b"), id(&v, "c"), id(&v, "e"));
+    v.move_memo(&e, "", Some(&b), Some(&c)).unwrap();
+    assert_eq!(order(&v), ["a", "b", "e", "c", "d"]);
 }
