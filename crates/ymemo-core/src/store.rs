@@ -316,7 +316,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, memo_id, hash, name, mime, width_px, height_px, width_em_milli,
                     x_permille, y_permille, mode, anchor_line, created_at
-             FROM attachments WHERE memo_id = ?1 ORDER BY created_at",
+             FROM attachments WHERE memo_id = ?1 ORDER BY created_at, id",
         )?;
         let rows = stmt.query_map([memo_id], row_to_attachment)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

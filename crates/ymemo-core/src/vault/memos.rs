@@ -1,6 +1,7 @@
 //! Writing memos and folders into the document: edits, moves, deletes and undeletes.
 
 use anyhow::Result;
+use ymemo_i18n::t;
 
 use crate::{Group, Memo};
 
@@ -90,7 +91,7 @@ impl Vault {
         before: Option<&str>,
     ) -> Result<()> {
         let Some(mut memo) = self.store.get(id)? else {
-            anyhow::bail!("no memo {id} to move");
+            anyhow::bail!(t!("core.memo_not_found", id = id));
         };
 
         // Stamp the destination folder if it has never been arranged. The memo being moved is
