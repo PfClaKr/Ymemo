@@ -25,7 +25,8 @@ void main() {
     expect(
         mergeEdits(base: 'a\nb\nc\nd\n', theirs: 'A\nb\nc\nx\nd!\n', mine: 'a\nb\nc typed\nd\n'),
         'A\nb\nc typed\nx\nd!\n');
-    expect(mergeEdits(base: 'a\nb\nc\n', theirs: 'A\nB\nC\n', mine: 'a\nb2\nc\n'), 'A\nb2\nC\n');
+    expect(mergeEdits(base: 'a\nb\nc\n', theirs: 'A\nB\nC\n', mine: 'a\nb2\nc\n'), 'A\nB2\nC\n');
+    expect(mergeEdits(base: 'a\nb\nc\n', theirs: 'A\nB\nC\n', mine: 'a\nx\nc\n'), 'A\nx\nC\n');
     expect(movedCaret(3, from: 'a\nb\nc\n', to: 'new\na\nb\nc!\n'), 7);
   });
 
