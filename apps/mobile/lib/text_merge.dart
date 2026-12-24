@@ -121,3 +121,15 @@ class _Edit {
   final int end;
   final String text;
 }
+
+/// How many blank lines follow the first [after] lines of [body], [most] at most: the room a
+/// photo in the writing stands in. Counted as the core's `close_gap` counts them.
+int blankLinesAt(String body, int after, [int? most]) {
+  final lines = body.split('\n');
+  if (after >= lines.length) return 0;
+  final rest = lines.sublist(after);
+  var blanks = rest.takeWhile((l) => l.trim().isEmpty).length;
+  // The piece after the last newline is not a line of its own.
+  if (blanks > rest.length - 1) blanks = rest.length - 1;
+  return most != null && blanks > most ? most : blanks;
+}

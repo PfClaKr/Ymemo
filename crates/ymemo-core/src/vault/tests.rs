@@ -1655,6 +1655,35 @@ fn moving_a_photo_within_the_writing_takes_its_room_with_it() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A photo made larger in the writing pushes the words under it down instead of covering them,
+/// and gives the lines back when it is made smaller — its own, not the user's.
+#[test]
+fn a_resized_photo_in_the_writing_takes_the_room_it_needs() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let memo = Memo::new("list", "one\n\ntwo\nthree");
+    v.upsert(&memo).unwrap();
+    let a = v.attach(&memo.id, b"pretend-jpeg", "p.jpg", "image/jpeg", 4, 3).unwrap();
+    let b = v.attach(&memo.id, b"pretend-png", "q.png", "image/png", 4, 3).unwrap();
+    v.place_attachment_in_writing(&a.id, 1, 2).unwrap();
+    v.place_attachment_in_writing(&b.id, 5, 1).unwrap();
+    let now = |v: &Vault| {
+        let line = |id: &str| v.store().get_attachment(id).unwrap().unwrap().anchor_line;
+        (v.store().get(&memo.id).unwrap().unwrap().body, line(&a.id), line(&b.id))
+    };
+    let before = now(&v);
+    assert_eq!(before, ("one\n\n\n\ntwo\n\nthree".to_string(), 1, 5));
+
+    v.resize_room(&a.id, 2, 4).unwrap();
+    assert_eq!(now(&v), ("one\n\n\n\n\n\ntwo\n\nthree".to_string(), 1, 7));
+    v.resize_room(&a.id, 4, 2).unwrap();
+    assert_eq!(now(&v), before);
+    v.resize_room(&b.id, 1, 3).unwrap();
+    assert_eq!(now(&v), ("one\n\n\n\ntwo\n\n\n\nthree".to_string(), 1, 5));
+
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// A label a build from the middle of this change wrote as a text object still reads, and
 /// turns back into a plain string the next time it is saved.
 ///

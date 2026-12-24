@@ -450,22 +450,33 @@ fn wire_attach(ctx: &Ctx, window: &StickyWindow, id: &str) {
 fn wire_place(ctx: &Ctx, window: &StickyWindow, id: &str) {
     let ctx = ctx.clone();
     let id = id.to_string();
+    let weak = window.as_weak();
     window.on_place_photo(move |photo_id, x_frac, y_frac, width_px| {
         touch(&ctx);
+        let Some(w) = weak.upgrade() else { return };
+        // The room of one in the writing changes in what is stored; see `wire_flow`.
+        if !saved_first(&ctx, &w, &id) {
+            return;
+        }
         {
             let Some(mut guard) = ctx.vault_mut() else { return };
             let v = &mut *guard;
             let em_milli = (width_px as f64 / BODY_FONT_PX * 1000.0).round() as i64;
-            if let Err(e) = v.set_attachment_layout(
+            let line = w.get_body_line_height();
+            let was = rows_for_photo(v, photo_id.as_str(), line);
+            let placed = v.set_attachment_layout(
                 photo_id.as_str(),
                 (x_frac as f64 * 1000.0).round() as i64,
                 (y_frac as f64 * 1000.0).round() as i64,
                 em_milli,
-            ) {
+            );
+            let now = rows_for_photo(v, photo_id.as_str(), line);
+            if let Err(e) = placed.and_then(|()| v.resize_room(photo_id.as_str(), was, now)) {
                 diag!("could not move the photo: {e}");
                 crate::list::report_write_failure(&e);
             }
         }
+        reload_body(&ctx, &w, &id);
         refresh_photos(&ctx, &id);
     });
 }
@@ -487,7 +498,9 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
             let Some(w) = weak.upgrade() else { return };
             // A photo in the writing takes its room with it, and the room is closed in what
             // is **stored**: save what is on screen first, as moving one in or out does.
-            save_memo(&ctx, &id, w.get_memo_text().as_str());
+            if !saved_first(&ctx, &w, &id) {
+                return;
+            }
             let removed = {
                 let Some(mut guard) = ctx.vault_mut() else { return };
                 match guard.remove_attachment(photo_id.as_str()) {
@@ -523,7 +536,9 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
         w.set_photo_undo(false);
         expiry.stop();
         let Some(removed) = last.borrow_mut().take() else { return };
-        save_memo(&ctx, &id, w.get_memo_text().as_str());
+        if !saved_first(&ctx, &w, &id) {
+            return;
+        }
         {
             let Some(mut guard) = ctx.vault_mut() else { return };
             if let Err(e) = guard.restore_attachment(&removed) {
@@ -539,6 +554,16 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
 /// How long a removed photo is offered back. Shorter than the list's undo: this bar sits over
 /// the bottom of the note, where the writing is.
 const PHOTO_UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Saves what is on the note before the core changes the body underneath. False when that
+/// failed: showing the stored body then would lose what was typed, so nothing is changed.
+fn saved_first(ctx: &Ctx, w: &StickyWindow, id: &str) -> bool {
+    let saved = save_memo(ctx, id, w.get_memo_text().as_str());
+    if !saved {
+        refresh_photos(ctx, id);
+    }
+    saved
+}
 
 /// Puts the stored body back into the note after the core changed it underneath — a room
 /// opened or closed. `refresh_photos` only carries the pictures.
@@ -577,7 +602,9 @@ fn wire_flow(ctx: &Ctx, window: &StickyWindow, id: &str) {
         // an older version of the writing and the pending save then closes it again,
         // leaving the photo anchored to a line nobody made room for. A save with nothing
         // to save costs nothing.
-        save_memo(&ctx, &id, w.get_memo_text().as_str());
+        if !saved_first(&ctx, &w, &id) {
+            return;
+        }
         {
             let Some(mut guard) = ctx.vault_mut() else { return };
             let v = &mut *guard;

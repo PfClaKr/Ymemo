@@ -273,14 +273,23 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// it, and the room is closed in what the core has stored.
   Future<void> _removePhoto(FfiAttachment photo) async {
     final messenger = ScaffoldMessenger.of(context);
+    var removed = false;
     try {
-      await _changeBody(() => attachmentRemove(id: photo.id));
+      await _changeBody(() async {
+        // Tapped twice, or removed on another device: there is nothing left to take.
+        final all = await attachmentList(memoId: _id);
+        if (all.every((p) => p.id != photo.id)) return null;
+        final body = await attachmentRemove(id: photo.id);
+        removed = true;
+        return body;
+      });
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return;
     }
     if (_selectedPhoto == photo.id) _selectedPhoto = null;
     await _reloadPhotos();
+    if (!removed) return;
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(SnackBar(
       content: Text(widget.strings.photoRemoved),
@@ -397,6 +406,39 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     await _reloadPhotos();
   }
 
+  /// Makes a photo in the writing [width] wide, and its room as tall as it is then: a larger
+  /// one would otherwise cover the words under it.
+  Future<void> _resizePhoto(FfiAttachment photo, int width) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final was = _rowsFor(photo);
+      final now = _rowsFor(photo, width);
+      await _changeBody(() async {
+        final all = await attachmentList(memoId: _id);
+        final at = all.where((p) => p.id == photo.id).firstOrNull;
+        if (at == null) return null;
+        await attachmentSetLayout(
+            id: at.id, xPermille: at.xPermille, yPermille: at.yPermille, widthEmMilli: width);
+        final others = [
+          for (final p in all)
+            if (p.id != at.id && p.mode == FfiPhotoMode.inWriting) p.anchorLine
+        ];
+        // Two on one line: whose blank lines they are cannot be told.
+        if (now == was || others.contains(at.anchorLine)) return null;
+        final next = others.where((line) => line > at.anchorLine).fold<int?>(
+            null, (least, line) => least == null || line < least ? line : least);
+        final have = blankLinesAt(_savedBody, at.anchorLine,
+            next == null ? null : next - at.anchorLine);
+        final rows = max(have + now - was, now);
+        if (rows == have) return null;
+        return attachmentPlaceInWriting(id: at.id, afterLine: at.anchorLine, rows: rows);
+      });
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
+    }
+    await _reloadPhotos();
+  }
+
   /// Which line a picture goes on: **its own line, under whatever the caret sits after.**
   ///
   /// With the caret at the end of a line that is the line below it — somebody who has just
@@ -417,9 +459,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// How many blank lines a photo needs to stand in, at this screen's line height. Rounded up:
   /// a line of writing peeping out from under a picture reads as a bug where a sliver of blank
   /// paper reads as spacing.
-  int _rowsFor(FfiAttachment photo) {
+  int _rowsFor(FfiAttachment photo, [int? widthEmMilli]) {
     final line = _writingHeight('X', double.infinity);
-    final width = photo.widthEmMilli / 1000.0 * (_bodyStyle.fontSize ?? 14.0);
+    final width = (widthEmMilli ?? photo.widthEmMilli) / 1000.0 * (_bodyStyle.fontSize ?? 14.0);
     final ratio = (photo.widthPx > 0 && photo.heightPx > 0)
         ? photo.heightPx / photo.widthPx
         : 1.0;
@@ -807,6 +849,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                       onRemove: () => _removePhoto(photo),
                                       onMove: (into) =>
                                           _movePhoto(photo, intoWriting: into),
+                                      onResize: (width) => _resizePhoto(photo, width),
                                     ),
                                   for (final photo in floating)
                                     NotePhoto(

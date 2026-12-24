@@ -134,6 +134,31 @@ impl Vault {
         self.write_memo(&memo)
     }
 
+    /// Fits the room of a photo in the writing to a new size: `was` and `now` are the rows it
+    /// needs before and after. Blank lines the user left under it stay.
+    pub fn resize_room(&mut self, id: &str, was: usize, now: usize) -> Result<()> {
+        let Some(a) = self.store.get_attachment(id)? else {
+            bail!(t!("core.attachment_not_found", id = id));
+        };
+        let Some(memo) = self.store.get(&a.memo_id)? else { return Ok(()) };
+        if a.mode() != crate::PhotoMode::Inline || was == now {
+            return Ok(());
+        }
+        let from = a.anchor_line.max(0);
+        let others = self.others_in_writing(&memo.id, id)?;
+        if others.iter().any(|o| o.anchor_line.max(0) == from) {
+            return Ok(()); // whose lines they are cannot be told; see `close_room`
+        }
+        let below = others.iter().map(|o| o.anchor_line - from).filter(|n| *n > 0).min();
+        let closed = close_gap(&memo.body, from as usize, below.map_or(usize::MAX, |n| n as usize));
+        let have = memo.body.matches('\n').count() - closed.matches('\n').count();
+        let rows = (have + now).saturating_sub(was).max(now);
+        if rows == have {
+            return Ok(());
+        }
+        self.place_attachment_in_writing(id, from, rows)
+    }
+
     /// Takes a photo back out of the writing and closes the room it was standing in.
     pub fn take_attachment_out_of_writing(
         &mut self,

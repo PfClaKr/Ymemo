@@ -38,6 +38,7 @@ class NotePhoto extends StatefulWidget {
     this.inWriting = false,
     this.placeAt,
     this.onMove,
+    this.onResize,
   });
 
   final FfiStrings strings;
@@ -56,6 +57,10 @@ class NotePhoto extends StatefulWidget {
   /// the photo: the room is opened at the caret and in the text the editor is holding, and
   /// neither of those is anything a photo knows about.
   final Future<void> Function(bool intoWriting)? onMove;
+
+  /// Stores a new width for one standing in the writing, whose room changes with it: the
+  /// editor's to do, like [onMove].
+  final Future<void> Function(int widthEmMilli)? onResize;
 
   /// Size of the note the photo lies on; positions are a fraction of it.
   final Size canvas;
@@ -165,6 +170,13 @@ class _NotePhotoState extends State<NotePhoto> {
   /// Stores where the photo ended up. The clamped geometry is what is read back, so what is
   /// saved is where the photo actually is and not where the finger went.
   Future<void> _commit() async {
+    final width = (_w / widget.baseFont * 1000).round();
+    if (widget.inWriting && widget.onResize != null) {
+      if (_dw != 0) await widget.onResize!(width);
+      _dw = 0;
+      if (mounted) setState(() {});
+      return;
+    }
     try {
       await attachmentSetLayout(
         id: widget.attachment.id,
@@ -180,7 +192,7 @@ class _NotePhotoState extends State<NotePhoto> {
         // than it is, and storing that shrank it on every device.
         widthEmMilli: _dw == 0
             ? widget.attachment.widthEmMilli
-            : (_w / widget.baseFont * 1000).round(),
+            : width,
       );
     } catch (e) {
       if (mounted) showError(context, e); // and it goes back to where it is stored
