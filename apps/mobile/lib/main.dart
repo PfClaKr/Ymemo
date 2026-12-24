@@ -193,6 +193,7 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
           key: Uint8List.fromList(session.key),
         );
         if (mounted) setState(() => _unlocked = true);
+        await _lockIfAway();
       } catch (e) {
         debugPrint('stored key did not open the vault, asking for the password: $e');
       }
@@ -225,6 +226,16 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
       debugPrint('could not store the session key: $e');
     }
     if (mounted) setState(() => _unlocked = true);
+    await _lockIfAway();
+  }
+
+  /// The app was left while the vault was still opening, when there was nothing to close yet:
+  /// it stayed open in the background until the app was left once more.
+  Future<void> _lockIfAway() async {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      await _lockIfLeft();
+    }
   }
 
   /// The user asked to lock: close the vault **and** forget the key, or the lock button would
