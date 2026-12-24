@@ -273,6 +273,12 @@ impl Syncthing {
             .ok_or_else(|| anyhow!(t!("core.syncthing_no_my_id")))
     }
 
+    /// Whether the daemon is gone: a crash, or something that killed it. Nothing else says so,
+    /// and it does not come back by itself (`--no-restart`).
+    pub fn has_exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
     /// Shuts the daemon down. `Drop` does this too, but calling it surfaces errors.
     pub fn shutdown(mut self) -> Result<()> {
         self.shutdown_inner()

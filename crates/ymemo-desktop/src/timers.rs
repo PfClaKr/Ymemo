@@ -1,5 +1,5 @@
 //! The app's own clocks: idle lock, snapping, remembering where windows are, the times in the
-//! list and the daily update check.
+//! list, the daily update check and a sync daemon that has died.
 
 use slint::{ComponentHandle, TimerMode};
 use std::cell::Cell;
@@ -22,6 +22,7 @@ pub(crate) struct Timers {
     _geometry: slint::Timer,
     _times: slint::Timer,
     _updates: slint::Timer,
+    _daemon: slint::Timer,
 }
 
 /// Starts every timer; see [`Timers`].
@@ -32,6 +33,7 @@ pub(crate) fn start(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> Timers {
         _geometry: geometry(ctx, ui),
         _times: row_times(ctx, ui),
         _updates: updates(ctx),
+        _daemon: daemon(ctx),
     }
 }
 
@@ -146,6 +148,16 @@ fn updates(ctx: &Ctx) -> slint::Timer {
     let ctx = ctx.clone();
     timer.start(TimerMode::Repeated, Duration::from_secs(60 * 60), move || {
         crate::update::check_if_due(&ctx);
+    });
+    timer
+}
+
+/// Notices a sync daemon that has died and starts it again.
+fn daemon(ctx: &Ctx) -> slint::Timer {
+    let timer = slint::Timer::default();
+    let ctx = ctx.clone();
+    timer.start(TimerMode::Repeated, Duration::from_secs(30), move || {
+        crate::sync::keep_running(&ctx);
     });
     timer
 }

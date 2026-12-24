@@ -102,6 +102,9 @@ fn main() -> Result<()> {
     let vault_dir = dir.join("vault");
     let _ = std::fs::create_dir_all(&vault_dir);
     let st = start_syncthing(&dir, &vault_dir);
+    if st.is_none() && Syncthing::find_binary().is_some() {
+        sync::start_again_later();
+    }
     let my_device_id = st.as_ref().and_then(|st| pairing::show_own_code(st, &ui.lock, &ui.list));
     // Dropping this on exit shuts the daemon down.
     let syncthing: Rc<RefCell<Option<Syncthing>>> = Rc::new(RefCell::new(st));

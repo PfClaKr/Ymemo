@@ -4,7 +4,7 @@
 //! spawn the daemon at startup, then periodically merge other devices' logs into the UI.
 
 use ymemo_core::diag;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use ymemo_core::sync::{SharedDevice, Syncthing};
 
 use crate::list::refresh_list;
 use crate::settings::Settings;
-use crate::state::Ctx;
+use crate::state::{Ctx, APP};
 use crate::sticky::sticky_text;
 use crate::{ListWindow, SharedDeviceRow};
 
@@ -180,6 +180,69 @@ pub(crate) fn start_syncthing(data_dir: &std::path::Path, vault_dir: &std::path:
             None
         }
     }
+}
+
+/// Where a daemon that died, or never came up, is on its way back.
+#[derive(Clone, Copy, PartialEq)]
+enum Restart {
+    NotNeeded,
+    Due,
+    Starting,
+}
+
+thread_local! {
+    static RESTART: Cell<Restart> = const { Cell::new(Restart::NotNeeded) };
+}
+
+/// Says the daemon did not come up at startup, though there is one to run.
+pub(crate) fn start_again_later() {
+    RESTART.set(Restart::Due);
+}
+
+/// Brings the daemon back when it is gone. The app sits in the tray for weeks, and until it
+/// was next started nothing synced and nothing said so.
+pub(crate) fn keep_running(ctx: &Ctx) {
+    {
+        let Ok(mut slot) = ctx.syncthing.try_borrow_mut() else { return };
+        if slot.as_mut().is_some_and(Syncthing::has_exited) {
+            diag!("syncthing is gone; starting it again");
+            *slot = None;
+            RESTART.set(Restart::Due);
+        }
+    }
+    if RESTART.get() != Restart::Due {
+        return;
+    }
+    RESTART.set(Restart::Starting);
+    let dir = ctx.dir.to_path_buf();
+    std::thread::spawn(move || {
+        let started = start_syncthing(&dir, &dir.join("vault"));
+        let stay = started.is_some() && cfg!(target_os = "linux");
+        let _ = slint::invoke_from_event_loop(move || restarted(started));
+        // Linux signals the daemon when the thread that started it ends, not the process
+        // (`PR_SET_PDEATHSIG`), so this one stays for as long as the app does.
+        if stay {
+            loop {
+                std::thread::park();
+            }
+        }
+    });
+}
+
+/// The end of [`keep_running`], back on the UI thread. A failed start is tried again.
+fn restarted(started: Option<Syncthing>) {
+    let Some(st) = started else { return RESTART.set(Restart::Due) };
+    RESTART.set(Restart::NotNeeded);
+    APP.with(|a| {
+        let app = a.borrow();
+        let Some(app) = app.as_ref() else { return };
+        crate::pairing::show_own_code(&st, &app.lock, &app.list);
+        *app.ctx.syncthing.borrow_mut() = Some(st);
+        apply_folder_settings(&app.ctx.syncthing, &app.ctx.settings.borrow());
+        if let Some(v) = app.ctx.vault_ref() {
+            apply_revocations(&app.ctx, &v);
+        };
+    });
 }
 
 /// Pushes the folder settings that live in Syncthing's config rather than ours: the watch
