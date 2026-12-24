@@ -110,7 +110,9 @@ int _serial = 0;
 /// folder it is in — so a list widget can be set to one folder instead
 /// (`ListConfigureActivity`). The default view still draws the top level, by filtering on
 /// `parent` over there; publishing the whole tree only makes the choice available.
-Future<void> publishWidgets() async {
+///
+/// [memos] is every memo, for a caller that has just read them.
+Future<void> publishWidgets([List<FfiMemo>? memos]) async {
   final serial = ++_serial;
   try {
     // Two calls, not one per folder: `groupList` is every folder, and `groupChildren('')` is
@@ -120,7 +122,7 @@ Future<void> publishWidgets() async {
     final all = await groupList();
     final atRoot = {for (final folder in await groupChildren(parentId: '')) folder.id};
     final known = {for (final folder in all) folder.id};
-    final memos = await memoList(); // already most recently updated first
+    memos ??= await memoList(); // already most recently updated first
     final name = await vaultName();
     final pinned = await host.widgetPinned();
     Set<Object?> ids(String kind) => {...?(pinned?[kind] as List<Object?>?)};
@@ -163,11 +165,21 @@ Future<void> publishWidgets() async {
           },
       ],
     }));
+    _publishedPins = jsonEncode(pinned);
   } catch (e) {
     // The vault closing under a reload is the ordinary way here; a home screen that keeps
     // showing what it showed a second ago is not worth interrupting anyone over.
     debugPrint('could not publish the widget snapshot: $e');
   }
+}
+
+/// What the widgets were set to at the last publish that went through.
+String? _publishedPins;
+
+/// For when nothing in the vault moved: publishes only if a widget was set to another memo or
+/// folder, or the last publish failed.
+Future<void> publishIfPinsChanged() async {
+  if (jsonEncode(await host.widgetPinned()) != _publishedPins) await publishWidgets();
 }
 
 /// Empties the widgets, because the vault has been closed.
@@ -178,6 +190,7 @@ Future<void> publishWidgets() async {
 /// app being left with "lock when the app is left" on.
 Future<void> hideWidgets() {
   _serial++;
+  _publishedPins = null;
   return _publish(jsonEncode({'hidden': true, 'lang': widgetLang}));
 }
 

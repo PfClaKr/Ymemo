@@ -39,12 +39,13 @@ void main() {
   test('memos a widget is set to are published however old they are', () async {
     RustLib.initMock(api: _Vault());
     String? sent;
+    var memo = 'm120';
     TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('dev.ymemo/native'), (call) async {
       if (call.method == 'widgetPublish') sent = call.arguments as String;
       if (call.method == 'widgetPinned') {
         return {
-          'memos': ['m120'],
+          'memos': [memo],
           'folders': ['f'],
         };
       }
@@ -53,5 +54,13 @@ void main() {
     await publishWidgets();
     final memos = [for (final m in jsonDecode(sent!)['memos'] as List) (m as Map)['id']];
     expect(memos, [for (var i = 0; i < 100; i++) 'm$i', 'm120', 'm140']);
+
+    // With the vault as it was, only a widget set to something else publishes again.
+    sent = null;
+    await publishIfPinsChanged();
+    expect(sent, isNull);
+    memo = 'm130';
+    await publishIfPinsChanged();
+    expect(sent, contains('"m130"'));
   });
 }

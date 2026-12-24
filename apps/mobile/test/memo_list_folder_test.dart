@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,9 +14,18 @@ class _Strings implements FfiStrings {
   dynamic noSuchMethod(Invocation i) => i.memberName.toString();
 }
 
+const _dir = '/tmp/ymemo-folder-test';
+
 /// A vault with folders and nothing else, changed by "another device".
 class _Vault implements RustLibApi {
   final folders = <String, String>{'w': 'Work'};
+  int reads = 0;
+
+  /// Every change to a real vault is a record in a log, which is what the list goes by.
+  void change(void Function() how) {
+    how();
+    File('$_dir/logs/other.ymlog').writeAsStringSync('x', mode: FileMode.append);
+  }
 
   List<FfiGroup> get _all => [
         for (final e in folders.entries)
@@ -27,7 +38,11 @@ class _Vault implements RustLibApi {
   @override
   Future<void> crateApiSyncRebuild() async {}
   @override
-  Future<List<FfiMemo>> crateApiMemoList() async => [];
+  Future<List<FfiMemo>> crateApiMemoList() async {
+    reads++;
+    return [];
+  }
+
   @override
   Future<List<FfiMemo>> crateApiMemosInGroup({required String groupId}) async => [];
   @override
@@ -40,6 +55,9 @@ class _Vault implements RustLibApi {
 }
 
 void main() {
+  setUp(() => Directory('$_dir/logs').createSync(recursive: true));
+  tearDown(() => Directory(_dir).deleteSync(recursive: true));
+
   testWidgets('an open folder follows its rename, and closes when it is deleted elsewhere',
       (tester) async {
     final vault = _Vault();
@@ -50,7 +68,7 @@ void main() {
       home: MemoListScreen(
         strings: _Strings(),
         sync:
-            SyncController(const SyncPaths(homeDir: '/nowhere', vaultDir: '/tmp/ymemo-folder-test')),
+            SyncController(const SyncPaths(homeDir: '/nowhere', vaultDir: _dir)),
         settings: SettingsStore(
           path: '',
           initial: const FfiSettings(
@@ -85,14 +103,24 @@ void main() {
     await settle();
     expect(inFolder, findsOneWidget);
 
-    vault.folders['w'] = 'Office';
+    vault.change(() => vault.folders['w'] = 'Office');
     await settle(const Duration(seconds: 15));
     expect(find.text('Office'), findsOneWidget);
 
-    vault.folders.clear();
+    vault.change(vault.folders.clear);
     await settle(const Duration(seconds: 15));
     expect(inFolder, findsNothing);
     expect(find.text('Office'), findsNothing);
+
+    vault.change(() => vault.folders['n'] = 'New');
+    await settle(const Duration(seconds: 15));
+    expect(find.text('New'), findsOneWidget);
+    // Nothing moves from here on, so no tick reads the memos again.
+    final reads = vault.reads;
+    for (var i = 0; i < 4; i++) {
+      await settle(const Duration(seconds: 15));
+    }
+    expect(vault.reads, reads);
     await tester.pumpWidget(const SizedBox());
   });
 }

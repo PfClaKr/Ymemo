@@ -78,8 +78,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// seconds late. The daemon needs a moment to start and connect, which is why this is a
   /// short burst and not a single try.
   ///
-  /// Cheap to be wrong about: a merge with nothing new to read costs nothing now — the core
-  /// fingerprints the logs and returns without re-reading them.
+  /// Cheap to be wrong about: with nothing new in the logs neither the core nor [_mergeNow]
+  /// reads anything.
   static const _catchUpAfterResume = [
     Duration.zero,
     Duration(seconds: 3),
@@ -318,8 +318,13 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// "br" left on screen under "bre" until something reloaded again.
   int _reloadSerial = 0;
 
-  Future<void> _reload() async {
+  /// Reads the lists again. False when they are not up to date after it: a newer reload took
+  /// over, or this folder is gone and waits to be closed.
+  Future<bool> _reload() async {
     final serial = ++_reloadSerial;
+    // Every memo with its text, so read once however many of the steps below want it.
+    List<FfiMemo>? all;
+    Future<List<FfiMemo>> everyMemo() async => all ??= await memoList();
     final needle = _query.trim().toLowerCase();
     // Searching looks through the whole vault, not this folder: a memo's folder is exactly
     // what someone searching has forgotten. Matches are on the body as well as the title,
@@ -331,7 +336,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
             .toList();
     final memos = needle.isEmpty
         ? await memosInGroup(groupId: widget.groupId)
-        : (await memoList())
+        : (await everyMemo())
             .where((m) =>
                 m.title.toLowerCase().contains(needle) ||
                 m.body.toLowerCase().contains(needle))
@@ -349,7 +354,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       for (final g in await groupList()) {
         if (ids.contains(g.parentId)) tally[g.parentId] = (tally[g.parentId] ?? 0) + 1;
       }
-      for (final m in await memoList()) {
+      for (final m in await everyMemo()) {
         if (ids.contains(m.groupId)) tally[m.groupId] = (tally[m.groupId] ?? 0) + 1;
       }
       counts = tally;
@@ -358,12 +363,12 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     // find nothing — the merge timer's, and now every save of your own, which the log watch
     // notices as a change to this device's own file. Rebuilding the list for those would be
     // work with nothing to show for it.
-    if (serial != _reloadSerial) return; // a newer reload has been asked for since
+    if (serial != _reloadSerial) return false; // a newer reload has been asked for since
     // Deleted on another device: what was in it is a level up now, and a memo made in here
     // would be shown there only. Under an open memo it waits for the way back.
     if (!_atRoot && folder == null) {
       if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) Navigator.of(context).pop();
-      return;
+      return false;
     }
     final folderName = folder?.name ?? '';
     final same = listEquals(_folders, folders) &&
@@ -384,7 +389,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     // Every change to a memo or a folder comes back through here, so this is the one place
     // the home screen has to be told about. It skips the write when nothing moved, which is
     // what most of the merge timer's reloads are.
-    unawaited(widgets.publishWidgets());
+    unawaited(widgets.publishWidgets(all));
+    return true;
   }
 
   /// Places a dragged memo where it was let go, and syncs the arrangement.
@@ -938,6 +944,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
 
   /// Folds in whatever the other devices have delivered, then redraws.
   Future<void> _mergeNow() async {
+    // Taken before the merge: what lands during it is still new to the next one.
+    final logs = _logState();
     try {
       await syncRebuild();
     } catch (e) {
@@ -945,8 +953,31 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       debugPrint('merge failed: $e');
       return;
     }
+    // Everything on screen comes out of the logs, so while they stand still there is nothing
+    // to read again. On 2,000 memos that was 60 ms of a fast PC at every tick. Measured.
+    if (logs != null && logs == _shownLogs) return widgets.publishIfPinsChanged();
     vaultMerged.value++;
-    await _reload();
+    if (await _reload()) _shownLogs = logs;
+  }
+
+  /// The logs as [_mergeNow] last put them on screen.
+  String? _shownLogs;
+
+  /// Each log's name, size and time, or null when they cannot be read. Every change to the
+  /// vault, from here or from another device, is written to one of them.
+  String? _logState() {
+    try {
+      final logs = [
+        for (final f in Directory('${widget.sync.paths.vaultDir}/logs').listSync())
+          if (f.path.endsWith('.ymlog')) (f.path, f.statSync()),
+      ]..sort((a, b) => a.$1.compareTo(b.$1));
+      return [
+        for (final (path, s) in logs) '$path ${s.size} ${s.modified.microsecondsSinceEpoch}',
+      ].join('\n');
+    } catch (e) {
+      debugPrint('cannot look at the logs: $e');
+      return null;
+    }
   }
 
   /// Drops the find box's filter, on both sides: the text in the field and the query the
