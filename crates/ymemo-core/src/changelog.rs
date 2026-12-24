@@ -87,6 +87,12 @@ impl ChangeLog {
         if good == total {
             return Ok(false);
         }
+        // A length garbled in place looks the same, with whole records after it. Those are the
+        // user's writing, and the reader steps over what is before them.
+        let data = std::fs::read(&self.path)?;
+        if self.next_record(&data, good as usize + 1).is_some() {
+            return Ok(false);
+        }
         f.set_len(good)?;
         crate::diag!(
             "cut a torn record off our log: {} of {total} bytes kept",
@@ -114,6 +120,17 @@ impl ChangeLog {
         self.read(true)
     }
 
+    /// The record at `pos`, if one that opens is there: its length and what it says.
+    fn record_at(&self, data: &[u8], pos: usize) -> Option<(usize, Vec<u8>)> {
+        let len = frame_at(data, pos)?;
+        self.key.decrypt(&data[pos + 4..pos + 4 + len]).ok().map(|plain| (len, plain))
+    }
+
+    /// Where the next record that opens begins, from `from` on.
+    fn next_record(&self, data: &[u8], from: usize) -> Option<usize> {
+        (from..=data.len().saturating_sub(4)).find(|&p| self.record_at(data, p).is_some())
+    }
+
     fn read(&self, strict: bool) -> Result<Vec<Vec<u8>>> {
         let data = match std::fs::read(&self.path) {
             Ok(d) => d,
@@ -124,14 +141,10 @@ impl ChangeLog {
         let mut damaged = 0usize;
         let mut skipped_bytes = 0usize;
         let mut unopened = 0usize;
-        let opens = |p: usize| -> Option<(usize, Vec<u8>)> {
-            let len = frame_at(&data, p)?;
-            self.key.decrypt(&data[p + 4..p + 4 + len]).ok().map(|plain| (len, plain))
-        };
 
         let mut pos = 0usize;
         while pos + 4 <= data.len() {
-            if let Some((len, plain)) = opens(pos) {
+            if let Some((len, plain)) = self.record_at(&data, pos) {
                 records.push(plain);
                 pos += 4 + len;
                 continue;
@@ -150,7 +163,7 @@ impl ChangeLog {
             // wrote on past, with real records after it. So look for the next place a record
             // really begins, and trust only one that decrypts: AEAD makes a false start
             // effectively impossible, and a garbled length is never followed blindly.
-            let next = (pos + 1..=data.len() - 4).find(|&p| opens(p).is_some());
+            let next = self.next_record(&data, pos + 1);
             // Strict wants every byte accounted for, except a torn tail: a record the file
             // simply ends in the middle of was never written, so it is no sign of a wrong key.
             // (A well-framed record that did not open has already failed it, above.)
@@ -298,6 +311,28 @@ mod tests {
         assert_eq!(log.read_all().unwrap(), vec![b"kept".to_vec()]);
         assert!(log.repair_tail().unwrap());
         assert!(!log.repair_tail().unwrap());
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_garbled_length_does_not_take_the_records_after_it() {
+        let key = MasterKey::derive(b"pw", &generate_salt()).unwrap();
+        let path = temp_path();
+        let log = ChangeLog::open(&path, key);
+        log.append(b"first").unwrap();
+        let second = std::fs::metadata(&path).unwrap().len() as usize;
+        log.append(b"second").unwrap();
+        log.append(b"third").unwrap();
+        let mut raw = std::fs::read(&path).unwrap();
+        raw[second + 2] ^= 0x55;
+        std::fs::write(&path, &raw).unwrap();
+
+        assert!(!log.repair_tail().unwrap());
+        log.append(b"after").unwrap();
+        assert_eq!(
+            log.read_all().unwrap(),
+            vec![b"first".to_vec(), b"third".to_vec(), b"after".to_vec()]
+        );
         std::fs::remove_file(&path).ok();
     }
 
