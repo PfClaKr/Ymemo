@@ -17,8 +17,21 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens (and creates if needed) a store at `path`.
+    /// Opens (and creates if needed) a store at `path`. A damaged one is started over: the
+    /// memos are in the logs, and opening the vault writes them in again.
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        let path = path.as_ref();
+        match Self::open_sound(path) {
+            Err(e) if is_damaged(&e) => {
+                crate::diag!("the cache is damaged, starting it over: {e}");
+                Self::delete_file(path)?;
+                Self::open_sound(path)
+            }
+            opened => opened,
+        }
+    }
+
+    fn open_sound(path: &std::path::Path) -> Result<Self> {
         let store = Self {
             conn: Connection::open(path)?,
         };
@@ -34,6 +47,14 @@ impl Store {
              PRAGMA synchronous = NORMAL;",
         )?;
         store.init()?;
+        // Damage past the first page only shows once it is read, which was mid-rebuild.
+        store.conn.query_row("PRAGMA quick_check(1)", [], |row| match row.get::<_, String>(0)? {
+            ok if ok == "ok" => Ok(()),
+            found => Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(found),
+            )),
+        })?;
         Ok(store)
     }
 
@@ -173,6 +194,11 @@ impl Store {
         if let Some(id) = self.meta_get("device_id")? {
             return Ok(id);
         }
+        self.renew_device_id()
+    }
+
+    /// Gives this device a new id, for when the log under the old one cannot be continued.
+    pub fn renew_device_id(&self) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         self.meta_set("device_id", &id)?;
         Ok(id)
@@ -363,10 +389,11 @@ impl Store {
         Ok(())
     }
 
-    /// All groups, sorted by name.
+    /// All groups, sorted by name; two of one name keep their places across a rebuild.
     pub fn list_groups(&self) -> Result<Vec<Group>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, parent_id, color, created_at, updated_at FROM groups ORDER BY name",
+            "SELECT id, name, parent_id, color, created_at, updated_at FROM groups
+             ORDER BY name, created_at, id",
         )?;
         let rows = stmt.query_map([], row_to_group)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -453,6 +480,14 @@ impl Store {
         self.conn.execute("DELETE FROM memos WHERE id = ?1", [id])?;
         Ok(())
     }
+}
+
+/// Whether opening failed on what is in the file, rather than on reaching it or on a lock.
+fn is_damaged(e: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    e.downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code)
+        .is_some_and(|code| matches!(code, DatabaseCorrupt | NotADatabase))
 }
 
 /// One `memos` row to a [`Memo`].
@@ -632,5 +667,34 @@ mod tests {
         assert_eq!(store.get("old1").unwrap().unwrap().color, "blue");
 
         std::fs::remove_file(&path).ok();
+    }
+
+    // A cache a power cut had scrambled failed every unlock, with the memos safe in the logs.
+    #[test]
+    fn a_damaged_cache_is_thrown_away_rather_than_refused() {
+        let dir = std::env::temp_dir().join(format!("ymemo-cache-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ymemo.db");
+        let fill = || {
+            let store = Store::open(&path).unwrap();
+            store.begin().unwrap();
+            for _ in 0..200 {
+                store.upsert(&Memo::new("t", "body ".repeat(50))).unwrap();
+            }
+            store.commit().unwrap();
+        };
+        fill();
+        assert_eq!(Store::open(&path).unwrap().list().unwrap().len(), 200, "a sound one stays");
+
+        std::fs::write(&path, b"not a database at all, but long enough to look at").unwrap();
+        assert!(Store::open(&path).unwrap().list().unwrap().is_empty());
+
+        // The first page is sound here, so only reading further finds the damage.
+        fill();
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[8192..].fill(0x5a);
+        std::fs::write(&path, bytes).unwrap();
+        assert!(Store::open(&path).unwrap().list().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

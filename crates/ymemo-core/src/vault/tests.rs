@@ -1993,3 +1993,73 @@ fn a_memo_dropped_between_two_with_one_key_lands_between_them() {
     v.move_memo(&e, "", Some(&b), Some(&c)).unwrap();
     assert_eq!(order(&v), ["a", "b", "e", "c", "d"]);
 }
+
+/// A record of our own log damaged in place: what was written after it cannot be applied, and
+/// writing on must neither fork the sequence nor stop another device from merging.
+#[test]
+fn a_damaged_record_in_our_own_log_does_not_stop_later_writing() {
+    let dir = temp_dir();
+    let (db, db2) = (dir.join("a.db"), dir.join("b.db"));
+    {
+        let mut v = Vault::create(&dir, b"pw", Store::open(&db).unwrap()).unwrap();
+        for n in 0..4 {
+            v.upsert(&Memo::new(format!("m{n}"), "x")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    let log = fs::read_dir(dir.join("logs")).unwrap().next().unwrap().unwrap().path();
+    let mut raw = fs::read(&log).unwrap();
+    let mut pos = 0;
+    for _ in 0..2 {
+        pos += 4 + u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
+    }
+    raw[pos + 40] ^= 0xff;
+    fs::write(&log, raw).unwrap();
+
+    {
+        let mut v = Vault::open(&dir, b"pw", Store::open(&db).unwrap()).unwrap();
+        v.upsert(&Memo::new("late", "x")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        v.upsert(&Memo::new("later", "x")).unwrap();
+    }
+    for db in [&db, &db2] {
+        let v = Vault::open(&dir, b"pw", Store::open(db).unwrap()).unwrap();
+        assert_eq!(order(&v), ["later", "late", "m1", "m0"]);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A machine put back from a backup writes on from an older copy of its log, and Syncthing
+/// keeps both. The vault opens on every device with the longer one, and writing goes on.
+#[test]
+fn a_log_that_forked_after_a_restored_backup_still_opens_everywhere() {
+    let dir = temp_dir();
+    let (db, backup) = (dir.join("a.db"), dir.join("backup.db"));
+    let write = |db: &Path, titles: &[&str]| {
+        let mut v = Vault::open(&dir, b"pw", Store::open(db).unwrap()).unwrap();
+        for t in titles {
+            v.upsert(&Memo::new(*t, "x")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        v.device_id().to_string()
+    };
+    drop(Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap());
+    let id = write(&db, &["before"]);
+    let log = dir.join(LOGS_DIR).join(format!("{id}.{LOG_EXT}"));
+    let old = fs::read(&log).unwrap();
+    fs::copy(&db, &backup).unwrap();
+
+    write(&db, &["kept 1", "kept 2", "kept 3"]);
+    let long = fs::read(&log).unwrap();
+    fs::write(&log, old).unwrap();
+    assert_eq!(write(&backup, &["lost"]), id, "nothing tells the restored machine yet");
+    fs::write(dir.join(LOGS_DIR).join(format!("{id}.sync-conflict-1.{LOG_EXT}")), long).unwrap();
+
+    assert_ne!(write(&backup, &["after"]), id, "it goes on in a log of its own");
+    let all = ["after", "kept 3", "kept 2", "kept 1", "before"];
+    for db in [&backup, &db, &dir.join("another.db")] {
+        let v = Vault::open(&dir, b"pw", Store::open(db).unwrap()).unwrap();
+        assert_eq!(order(&v), all);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

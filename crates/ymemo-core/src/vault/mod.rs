@@ -46,6 +46,7 @@ use crate::{Group, Memo, Store};
 
 mod devices;
 mod doc;
+mod forks;
 mod header;
 mod materialize;
 mod memos;
@@ -247,20 +248,44 @@ impl Vault {
             // A log that could not be read just now (a virus scanner holding it, say) must not
             // take its memos off the screen. Add to what is here, and leave `built_from` as it
             // was so the next tick reads again.
-            self.doc.apply_changes(changes)?;
+            if let Err(e) = self.doc.apply_changes(forks::without_forks(changes)) {
+                crate::diag!("could not merge what was readable, waiting for the rest: {e}");
+                return Ok(false);
+            }
             self.materialize()?;
             self.cache_behind = false;
             return Ok(true);
         }
+        let actor = ActorId::from(self.device_id.as_bytes());
+        let ours: std::collections::HashSet<_> =
+            changes.iter().filter(|c| *c.actor_id() == actor).map(Change::hash).collect();
         let mut doc = AutoCommit::new();
-        doc.apply_changes(changes)?;
+        doc.apply_changes(forks::without_forks(changes))?;
         // actor = device_id, so later local changes continue our own actor sequence.
-        doc.set_actor(ActorId::from(self.device_id.as_bytes()));
+        doc.set_actor(actor);
+        let applied = doc.get_last_local_change().map_or(0, |c| c.seq());
         self.doc = doc;
+        if applied != ours.len() as u64 {
+            self.start_new_log()?;
+        }
         self.materialize()?;
         self.cache_behind = false;
         self.built_from = complete.then_some(state);
         Ok(true)
+    }
+
+    /// Goes on under a new device id. Some of what we wrote is not in the document (a damaged
+    /// record, a log put back from a backup), so the next change would reuse its number.
+    fn start_new_log(&mut self) -> Result<()> {
+        let id = self.store.renew_device_id()?;
+        crate::diag!("our log cannot be continued: {} goes on as {id}", self.device_id);
+        self.own_log = ChangeLog::open(
+            self.dir.join(LOGS_DIR).join(format!("{id}.{LOG_EXT}")),
+            self.key.clone(),
+        );
+        self.doc.set_actor(ActorId::from(id.as_bytes()));
+        self.device_id = id;
+        Ok(())
     }
 
     /// Throws away the document in memory, uncommitted edits included, and reads it back
