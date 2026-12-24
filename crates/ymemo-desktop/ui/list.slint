@@ -291,7 +291,8 @@ export component ListWindow inherits Window {
         key-pressed(ev) => {
             // Starting a note without reaching for the mouse. The same key works on a
             // sticky, so it means the same thing wherever the app has the focus.
-            if (ev.modifiers.control && ev.text == "n") {
+            // Lowercased: with Caps Lock on the key arrives as "N".
+            if (ev.modifiers.control && ev.text.to-lowercase() == "n") {
                 root.new-memo();
                 return accept;
             }
@@ -299,7 +300,7 @@ export component ListWindow inherits Window {
             // inside an `if`, and an id declared there cannot be reached from out here — so
             // this raises a flag the box itself watches (see `want-find`), and closes the
             // device panel first, since the box is not on screen while that is open.
-            if (ev.modifiers.control && ev.text == "f") {
+            if (ev.modifiers.control && ev.text.to-lowercase() == "f") {
                 root.show-sync = false;
                 root.want-find = true;
                 return accept;
@@ -335,7 +336,7 @@ export component ListWindow inherits Window {
             // Take the delete back. Only while the bar is up — this is that bar's button, not
             // an undo history, and a Ctrl+Z that silently did nothing would suggest there was
             // one.
-            if (ev.modifiers.control && ev.text == "z" && root.undo-message != "") {
+            if (ev.modifiers.control && ev.text.to-lowercase() == "z" && root.undo-message != "") {
                 root.undo-delete();
                 return accept;
             }

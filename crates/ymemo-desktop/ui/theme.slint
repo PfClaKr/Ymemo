@@ -301,7 +301,7 @@ export component Field inherits Rectangle {
             // Undo in a password field closes the app: Slint 1.19.1 cuts the masked text at
             // where the caret used to be. Type, select all, type again, Ctrl+Z twice.
             if (root.input-type == InputType.password && ev.modifiers.control
-                    && (ev.text == "z" || ev.text == "Z" || ev.text == "y")) {
+                    && (ev.text.to-lowercase() == "z" || ev.text.to-lowercase() == "y")) {
                 return accept;
             }
             return root.key-pressed(ev);

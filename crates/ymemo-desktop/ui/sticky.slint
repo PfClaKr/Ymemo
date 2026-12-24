@@ -676,7 +676,7 @@ export component StickyWindow inherits Window {
             // The one shortcut every window has. A note saves as it is typed, so closing one
             // loses nothing — and reaching for the mouse to put a note away is most of what
             // makes a deskful of them tiring.
-            if (ev.modifiers.control && ev.text == "w") {
+            if (ev.modifiers.control && ev.text.to-lowercase() == "w") {
                 root.close-requested();
                 return accept;
             }
@@ -695,7 +695,7 @@ export component StickyWindow inherits Window {
                 return accept;
             }
             // The same key the list uses, so it means one thing everywhere.
-            if (ev.modifiers.control && ev.text == "n") {
+            if (ev.modifiers.control && ev.text.to-lowercase() == "n") {
                 root.new-memo();
                 return accept;
             }
