@@ -22,8 +22,8 @@ use ymemo_core::{
 use ymemo_core::diag;
 
 use crate::globals::{
-    lan_lock, rejected_lock, relock, remember_delete, sync_lock, vault_lock, with_sync, with_vault,
-    LAST_DELETE, LAST_HISTORY, LAST_PHOTO_REMOVAL,
+    decide_device, lan_lock, rejected_lock, relock, remember_delete, settle_decided, sync_lock,
+    vault_lock, with_sync, with_vault, DECIDED, LAST_DELETE, LAST_HISTORY, LAST_PHOTO_REMOVAL,
 };
 use ymemo_i18n::t;
 
@@ -710,8 +710,8 @@ pub fn vault_reset(vault_dir: String, cache_db_path: String) -> Result<()> {
     // The cache is a plaintext copy of everything the vault held, so it goes with it — and so
     // do the sidecars WAL mode keeps beside it, or a reset hands the memos back.
     Store::delete_file(&cache_db_path)?;
-    *vault_lock() = None;
-    Ok(())
+    relock(&DECIDED).clear();
+    vault_close()
 }
 
 /// Memos, most recently updated first.
@@ -1151,7 +1151,10 @@ pub fn group_delete(id: String) -> Result<()> {
 /// Merges the other devices' logs into the local state; call it after the transport has
 /// delivered new logs.
 pub fn sync_rebuild() -> Result<()> {
-    with_vault(|v| v.rebuild())?;
+    with_vault(|v| {
+        settle_decided(v);
+        v.rebuild()
+    })?;
     apply_revocations();
     Ok(())
 }
@@ -1325,7 +1328,7 @@ pub fn sync_pair_with(code: String) -> Result<String> {
     with_sync(|st| st.share_folder_with(VAULT_FOLDER_ID, &peer))?;
     // Deliberately pairing with a device again lifts an earlier removal, or the other devices
     // would go on dropping it.
-    let _ = with_vault(|v| v.unrevoke_device(&peer));
+    let _ = decide_device(&peer, true);
     Ok(peer)
 }
 
@@ -1347,11 +1350,8 @@ pub fn sync_devices() -> Result<Vec<FfiSharedDevice>> {
 /// device being removed keeps the memos it already has — this is not a remote wipe, and not
 /// a lock either; see `RevokedDevice`.
 pub fn sync_unpair(device_id: String) -> Result<()> {
-    // Also reachable from the lock screen, where no vault is open to write to: this device
-    // still lets go of the peer, and doing it again once unlocked makes it stick.
-    if vault_lock().is_some() {
-        with_vault(|v| v.revoke_device(&device_id))?;
-    }
+    // Also reachable from the lock screen, where it is written down once the vault opens.
+    decide_device(&device_id, false)?;
     with_sync(|st| st.unshare_folder_with(VAULT_FOLDER_ID, &device_id))?;
     // Straight away, rather than on the next merge: the peer's entry is parked so a
     // re-introduction in the meantime lands on nothing live.
@@ -1410,7 +1410,7 @@ pub fn sync_approve_device(device_id: String) -> Result<()> {
     with_sync(|st| st.share_folder_with(VAULT_FOLDER_ID, &device_id))?;
     // Allowing a device that had been removed lifts the removal, or the next merge would
     // apply the list and park it again.
-    let _ = with_vault(|v| v.unrevoke_device(&device_id));
+    let _ = decide_device(&device_id, true);
     Ok(())
 }
 
@@ -1453,7 +1453,7 @@ pub fn sync_verification_code(peer_device_id: String) -> Result<String> {
 fn share_with_peer(peer_id: &str) -> Result<()> {
     with_sync(|st| st.share_folder_with(VAULT_FOLDER_ID, peer_id))?;
     // As with a scanned code: pairing again on purpose lifts an earlier removal.
-    let _ = with_vault(|v| v.unrevoke_device(peer_id));
+    let _ = decide_device(peer_id, true);
     Ok(())
 }
 
@@ -1901,6 +1901,38 @@ mod tests {
         // it filtered out of the list forever.
         let _ = sync_approve_device(id.clone());
         assert!(!rejected_lock().as_ref().is_some_and(|s| s.contains(&id)));
+    }
+
+    /// Removed or let in again on the lock screen, the vault is told once it opens.
+    #[test]
+    fn a_device_decided_on_while_locked_is_written_down_later() {
+        let _guard = lock_vault_for_test();
+        let base = std::env::temp_dir().join(format!("ymemo-ffi-dev-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        let open = || {
+            vault_open(
+                base.join("vault").to_string_lossy().into(),
+                base.join("cache.db").to_string_lossy().into(),
+                "pw".into(),
+            )
+            .unwrap();
+            sync_rebuild().unwrap();
+        };
+        let removed = || with_vault(|v| v.revoked_devices()).unwrap().len();
+
+        open();
+        vault_close().unwrap();
+        // No daemon here to drop the peer from, but the decision stands.
+        assert!(sync_unpair("PEER".into()).is_err());
+        open();
+        assert_eq!(removed(), 1);
+        vault_close().unwrap();
+        decide_device("PEER", true).unwrap();
+        open();
+        assert_eq!(removed(), 0);
+
+        vault_close().unwrap();
+        std::fs::remove_dir_all(&base).ok();
     }
 
     fn uuid_like() -> String {

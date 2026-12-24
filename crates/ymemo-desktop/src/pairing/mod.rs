@@ -24,7 +24,7 @@ mod approve;
 mod devices;
 mod lan;
 
-use crate::state::APP;
+use crate::state::{Ctx, APP};
 use crate::sync::SYNC_FOLDER_ID;
 use crate::{ApproveWindow, ListWindow, LockWindow};
 
@@ -124,15 +124,46 @@ fn pairing_handler(
 /// again means. Without this the other devices would go on dropping it, and no amount of
 /// re-pairing would take.
 fn lift_revocation(peer_id: &str) {
+    decide_device(peer_id, true);
+}
+
+/// Records in the vault that a device was let in or removed: now, or when it opens. The
+/// pairing panel works on the lock screen too, where there is no vault to write to.
+fn decide_device(device_id: &str, allowed: bool) {
+    DECIDED.with_borrow_mut(|decided| {
+        decided.retain(|(id, _)| id != device_id);
+        decided.push((device_id.to_string(), allowed));
+    });
     APP.with(|a| {
-        let borrow = a.borrow();
-        let Some(app) = borrow.as_ref() else { return };
-        let Some(mut guard) = app.ctx.vault_mut() else { return };
-        let v = &mut *guard;
-        if let Err(e) = v.unrevoke_device(peer_id) {
-            diag!("could not clear the removed device in the vault: {e}");
+        if let Some(app) = a.borrow().as_ref() {
+            settle_decided(&app.ctx);
         }
     });
+}
+
+/// Writes down what [`decide_device`] kept, if the vault is open. A removal is applied
+/// straight away, so that a re-introduction in the meantime lands on nothing live.
+pub(crate) fn settle_decided(ctx: &Ctx) {
+    let Some(mut v) = ctx.vault_mut() else { return };
+    let written = DECIDED.with_borrow_mut(|decided| {
+        decided.retain(|(id, allowed)| match v.decide_device(id, *allowed) {
+            Ok(()) => false,
+            Err(e) => {
+                diag!("could not record a device in the vault: {e}");
+                true
+            }
+        });
+        decided.is_empty()
+    });
+    // What the vault still says of a device it could not be told about is out of date.
+    if written {
+        crate::sync::apply_revocations(ctx, &v);
+    }
+}
+
+/// Drops what was decided for a vault that is being wiped.
+pub(crate) fn forget_decided() {
+    DECIDED.take();
 }
 
 /// Registers a paired device id with the shared folder; shared by both LAN paths.
@@ -318,6 +349,8 @@ impl Panel {
 }
 
 thread_local! {
+    /// Devices let in (`true`) or removed that the vault has not been told of yet.
+    static DECIDED: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
     /// This device's id, once a daemon has said it: one that came up late counts too.
     static MY_ID: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Reads the shared devices again; see [`refresh_devices`].

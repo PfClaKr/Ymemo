@@ -38,6 +38,11 @@ impl Vault {
         self.materialize_revoked()
     }
 
+    /// Writes down what was decided about a device: let in again, or removed.
+    pub fn decide_device(&mut self, device_id: &str, allowed: bool) -> Result<()> {
+        if allowed { self.unrevoke_device(device_id) } else { self.revoke_device(device_id) }
+    }
+
     /// Every device the vault says has been removed, oldest first.
     pub fn revoked_devices(&self) -> Result<Vec<crate::RevokedDevice>> {
         self.store.list_revoked()

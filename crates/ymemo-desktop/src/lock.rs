@@ -126,6 +126,7 @@ pub(crate) fn reset_vault(ctx: &Ctx, syncthing: &Rc<RefCell<Option<Syncthing>>>)
     session::clear_session(&ctx.dir);
 
     *ctx.vault.borrow_mut() = None;
+    crate::pairing::forget_decided();
     ctx.model.set_vec(Vec::new());
     ctx.collapsed.borrow_mut().clear();
 
@@ -198,6 +199,8 @@ pub(crate) fn apply_opened_vault(
     refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
     let name = v.name();
     *ctx.vault.borrow_mut() = Some(v);
+    // Decided here or merged in while locked, the removed devices are only known now.
+    crate::pairing::settle_decided(ctx);
     unlocked.set(true);
     let _ = lock.hide();
     if let Some(list) = list_weak.upgrade() {

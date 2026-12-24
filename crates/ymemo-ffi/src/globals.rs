@@ -99,6 +99,32 @@ pub(crate) fn rejected_lock() -> MutexGuard<'static, Option<HashSet<String>>> {
     relock(&REJECTED)
 }
 
+/// Devices let in (`true`) or removed while the vault was locked, to be written down once it
+/// opens. Without it the vault's older word on a device undid the pairing at the next merge.
+pub(crate) static DECIDED: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+/// Records in the vault, now or when it opens, that a device was let in or removed.
+pub(crate) fn decide_device(device_id: &str, allowed: bool) -> Result<()> {
+    if let Some(v) = vault_lock().as_mut() {
+        return v.decide_device(device_id, allowed);
+    }
+    let mut decided = relock(&DECIDED);
+    decided.retain(|(id, _)| id != device_id);
+    decided.push((device_id.to_string(), allowed));
+    Ok(())
+}
+
+/// Writes down what [`decide_device`] kept. What cannot be written waits for the next merge.
+pub(crate) fn settle_decided(v: &mut Vault) {
+    relock(&DECIDED).retain(|(id, allowed)| match v.decide_device(id, *allowed) {
+        Ok(()) => false,
+        Err(e) => {
+            diag!("could not record a device decided on while locked: {e}");
+            true
+        }
+    });
+}
+
 /// The pairing-mode listener, alive only while the screen is open.
 pub(crate) static LAN: Mutex<Option<lan_pair::PairListener>> = Mutex::new(None);
 
