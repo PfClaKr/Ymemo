@@ -954,7 +954,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       return;
     }
     // Everything on screen comes out of the logs, so while they stand still there is nothing
-    // to read again. On 2,000 memos that was 60 ms of a fast PC at every tick. Measured.
+    // to read again. On 2,000 memos that was 50 ms of a PC at every tick. Measured.
     if (logs != null && logs == _shownLogs) return widgets.publishIfPinsChanged();
     vaultMerged.value++;
     if (await _reload()) _shownLogs = logs;
