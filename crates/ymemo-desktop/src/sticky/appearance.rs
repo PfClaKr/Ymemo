@@ -106,6 +106,10 @@ fn wire_palette(window: &StickyWindow) {
     let weak = window.as_weak();
     window.on_palette_toggled(move |open| {
         let Some(w) = weak.upgrade() else { return };
+        // Folding shut the panel, and has already said how tall the window is to be.
+        if w.get_collapsed() {
+            return;
+        }
         let sw = w.window();
         let scale = sw.scale_factor();
         let size = sw.size();
@@ -129,10 +133,14 @@ fn wire_fold(ctx: &Ctx, window: &StickyWindow, id: &str, expanded_height: &Rc<Ce
         let logical_w = size.width as f32 / scale;
         if w.get_collapsed() {
             w.set_collapsed(false);
-            let h = expanded_height.get().max(DEFAULT_SIZE.1);
+            // Zero is a note put back folded with no size on record.
+            let h = Some(expanded_height.get()).filter(|h| *h > 0.0).unwrap_or(DEFAULT_SIZE.1);
             sw.set_size(LogicalSize::new(logical_w, h));
         } else {
-            expanded_height.set(size.height as f32 / scale);
+            // Folded, the kept height is the last one written down: it has to be this one.
+            super::geometry::remember_one(&ctx, &id, sw);
+            let panel = if w.get_show_palette() { PALETTE_HEIGHT } else { 0.0 };
+            expanded_height.set(size.height as f32 / scale - panel);
             w.set_collapsed(true);
             sw.set_size(LogicalSize::new(logical_w, BAR_HEIGHT));
         }
