@@ -149,7 +149,14 @@ class _LockScreenState extends State<LockScreen> {
         title: widget.strings.biometricPrompt,
         cancel: widget.strings.cancel,
       );
-      if (key == null) return;
+      if (key == null) {
+        // Refused, or the keystore no longer gives the key up and it was dropped.
+        if (!await const BiometricStore().enrolled) {
+          await widget.settings.biometricOff();
+          if (mounted) setState(() => _biometricReady = false);
+        }
+        return;
+      }
       await vaultOpenWithKey(
         vaultDir: widget.sync.paths.vaultDir,
         cacheDbPath: widget.cacheDbPath,
@@ -321,6 +328,7 @@ class _LockScreenState extends State<LockScreen> {
       );
       await const SessionStore().clear();
       await const BiometricStore().disable();
+      if (widget.settings.value.biometricUnlock) await widget.settings.biometricOff();
       if (mounted) setState(() => _biometricReady = false);
       _leaveRecovery();
       // Empty and shared with nobody, for the "link to another device" that may come next.

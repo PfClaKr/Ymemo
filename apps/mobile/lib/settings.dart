@@ -124,20 +124,26 @@ class SettingsStore {
   }
 
   /// Records that an update check just happened, without touching anything else.
-  Future<void> markUpdateChecked() async {
+  Future<void> markUpdateChecked() =>
+      _saveWith(lastUpdateCheck: DateTime.now().millisecondsSinceEpoch);
+
+  /// Turns the fingerprint switch off, for a stored key that is gone: on, it did nothing.
+  Future<void> biometricOff() => _saveWith(biometricUnlock: false);
+
+  Future<void> _saveWith({int? lastUpdateCheck, bool? biometricUnlock}) async {
     final s = _current;
     await save(ffi.FfiSettings(
       lang: s.lang,
       unlockDays: s.unlockDays,
       lockOnBackground: s.lockOnBackground,
-      biometricUnlock: s.biometricUnlock,
+      biometricUnlock: biometricUnlock ?? s.biometricUnlock,
       updateCheck: s.updateCheck,
       mergeSeconds: s.mergeSeconds,
       watchDelaySeconds: s.watchDelaySeconds,
       rescanSeconds: s.rescanSeconds,
       keepVersionsDays: s.keepVersionsDays,
       wifiOnlySync: s.wifiOnlySync,
-      lastUpdateCheck: DateTime.now().millisecondsSinceEpoch,
+      lastUpdateCheck: lastUpdateCheck ?? s.lastUpdateCheck.toInt(),
       defaultColor: s.defaultColor,
     ));
   }
