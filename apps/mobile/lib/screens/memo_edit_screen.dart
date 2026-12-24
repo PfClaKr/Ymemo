@@ -82,6 +82,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// so comparing against them would call a real edit "nothing to save".
   late String _savedTitle = widget.title;
   late String _savedBody = widget.body;
+  late String _savedColor = widget.color;
 
   /// The writing's own scroll, so a photo standing in it travels with the words when the note
   /// is longer than the screen.
@@ -130,19 +131,22 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// a photo has to be tapped before its controls appear; tapping the text puts them away.
   String? _selectedPhoto;
 
+  void _showColor(String color) => setState(() {
+        _color = color;
+        // The markdown is drawn in the note's own ink, so it follows the paper.
+        _body.marker = paletteInk(color).withValues(alpha: 0.45);
+        _body.codeBackground = paletteInk(color).withValues(alpha: 0.10);
+      });
+
   /// Writes the new palette key straight through and repaints.
   ///
   /// Not batched into `_save` with the text: the color *is* what the screen looks like, and a
   /// swatch that did nothing until you left would read as a broken button.
   Future<void> _setColor(String color) async {
-    setState(() {
-      _color = color;
-      // The markdown is drawn in the note's own ink, so it follows the paper.
-      _body.marker = paletteInk(color).withValues(alpha: 0.45);
-      _body.codeBackground = paletteInk(color).withValues(alpha: 0.10);
-    });
+    _showColor(color);
     try {
       await memoSetColor(id: _id, color: color);
+      _savedColor = color;
     } catch (e) {
       if (mounted) showError(context, e);
     }
@@ -209,7 +213,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     _savedBody = memo.body;
     _title.text = memo.title;
     _body.text = memo.body;
-    setState(() => _color = memo.color);
+    _savedColor = memo.color;
+    _showColor(memo.color);
     await _reloadPhotos();
   }
 
@@ -345,6 +350,10 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       _savedTitle = memo.title;
     }
     if (memo.body != _savedBody) _takeBody(memo.body);
+    if (memo.color != _savedColor) {
+      if (mounted && _color == _savedColor) _showColor(memo.color);
+      _savedColor = memo.color;
+    }
     return true;
   }
 

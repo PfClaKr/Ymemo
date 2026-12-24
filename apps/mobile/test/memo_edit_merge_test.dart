@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ymemo_mobile/palette.dart';
 import 'package:ymemo_mobile/pending_edits.dart';
 import 'package:ymemo_mobile/screens/memo_edit_screen.dart';
 import 'package:ymemo_mobile/src/rust/api.dart';
@@ -15,11 +16,11 @@ class _Strings implements FfiStrings {
 class _Vault implements RustLibApi {
   final memos = <String, FfiMemo>{};
 
-  void put(String id, String title, String body) => memos[id] = FfiMemo(
+  void put(String id, String title, String body, {String color = 'yellow'}) => memos[id] = FfiMemo(
         id: id,
         title: title,
         body: body,
-        color: 'yellow',
+        color: color,
         opacity: 100,
         groupId: '',
         hasPhoto: false,
@@ -101,5 +102,16 @@ void main() {
     vault.memos.clear();
     await PendingEdits.flush(closing: true);
     expect(vault.memos, isEmpty);
+  });
+
+  testWidgets('the color another device gave the memo shows at once', (tester) async {
+    await open(tester);
+    Color? paper() => tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor;
+    expect(paper(), paletteBg('yellow'));
+    vault.put('a', 'list', 'milk\nbread', color: 'blue');
+    vaultMerged.value++;
+    await tester.pump();
+    await tester.pump();
+    expect(paper(), paletteBg('blue'));
   });
 }
