@@ -9,6 +9,11 @@ use super::{is_not_found, PendingDevice, SharedDevice, Syncthing};
 impl Syncthing {
     /// Adds a peer and shares the folder with it — half of pairing; the peer must do the same.
     pub fn share_folder_with(&self, folder_id: &str, peer_device_id: &str) -> Result<()> {
+        // This device's own code is on the same screen as the field for the other one's, and
+        // entering it reported a link, or waited for one, that could never come.
+        if self.device_id()? == peer_device_id {
+            bail!(t!("core.pair_with_self"));
+        }
         // 1. Register the device, as an introducer.
         self.upsert_peer(peer_device_id)?;
 

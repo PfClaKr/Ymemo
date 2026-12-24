@@ -304,3 +304,14 @@ fn a_removed_device_can_be_connected_again() {
     wait_for("A and B to connect again", || connected(&a, &b.id) && connected(&b, &a.id));
     assert!(listed(&a, &b.id), "B should be back in A's list");
 }
+
+#[test]
+#[ignore = "spawns a syncthing daemon; needs YMEMO_SYNCTHING_BIN"]
+fn a_device_is_not_linked_to_itself() {
+    let Some(binary) = std::env::var_os("YMEMO_SYNCTHING_BIN").map(PathBuf::from) else {
+        eprintln!("YMEMO_SYNCTHING_BIN not set; skipping");
+        return;
+    };
+    let only = start(&binary, "only");
+    assert!(only.st.share_folder_with(VAULT_FOLDER_ID, &only.st.device_id().unwrap()).is_err());
+}
