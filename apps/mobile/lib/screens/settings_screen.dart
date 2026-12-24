@@ -151,7 +151,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// old one, or the setting would be a suggestion rather than a rule.
   Future<void> _setUnlockDays(int days) async {
     await _save(unlockDays: days);
-    await const SessionStore().clear();
+    try {
+      await const SessionStore().clear();
+    } catch (e) {
+      if (mounted) _say(errorMessage(e));
+    }
   }
 
   /// Turns biometric unlock on or off.
@@ -165,7 +169,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _setBiometric(bool on) async {
     const store = BiometricStore();
     if (!on) {
-      await store.disable();
+      try {
+        await store.disable();
+      } catch (e) {
+        // Still on, and it says so: the key is there for a fingerprint to release.
+        if (mounted) _say(errorMessage(e));
+        return;
+      }
       await _save(biometricUnlock: false);
       return;
     }

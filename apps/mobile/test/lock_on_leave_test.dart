@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -10,6 +12,22 @@ import 'package:ymemo_mobile/settings.dart';
 import 'package:ymemo_mobile/src/rust/api.dart';
 import 'package:ymemo_mobile/src/rust/frb_generated.dart';
 import 'package:ymemo_mobile/sync.dart';
+
+/// What the plugin keeps its values in, for a keystore that no longer gives anything up.
+class _BrokenKeystore extends MapBase<String, String> {
+  Never _broken() => throw PlatformException(code: 'Exception encountered');
+
+  @override
+  String? operator [](Object? key) => _broken();
+  @override
+  void operator []=(String key, String value) => _broken();
+  @override
+  Iterable<String> get keys => _broken();
+  @override
+  void clear() => _broken();
+  @override
+  String? remove(Object? key) => _broken();
+}
 
 class _Strings implements FfiStrings {
   @override
@@ -180,6 +198,18 @@ void main() {
     await settle(tester);
     expect(vault.open, isFalse);
     expect(find.byType(LockScreen), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('a broken keystore keeps neither the lock button nor the start', (tester) async {
+    await start(tester);
+    FlutterSecureStorage.setMockInitialValues(_BrokenKeystore());
+    tester.widget<MemoListScreen>(find.byType(MemoListScreen)).onLock();
+    await settle(tester);
+    expect(vault.open, isFalse);
+    expect(find.byType(LockScreen), findsOneWidget);
+    // Not "opening" for good either.
+    expect(await const SessionStore().read(), isNull);
     await finish(tester);
   });
 

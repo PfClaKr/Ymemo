@@ -61,7 +61,7 @@ class SessionStore {
 
       final millis = int.tryParse(expiry);
       if (millis == null) {
-        await clear();
+        await forget();
         return null;
       }
       final session = Session(
@@ -69,14 +69,14 @@ class SessionStore {
         expiresAt: DateTime.fromMillisecondsSinceEpoch(millis),
       );
       if (session.expired) {
-        await clear();
+        await forget();
         return null;
       }
       return session;
     } catch (_) {
       // A keystore that refuses to decrypt (restored backup, changed lock screen) is not an
       // error worth surfacing: it just means typing the password again.
-      await clear();
+      await forget();
       return null;
     }
   }
@@ -95,9 +95,23 @@ class SessionStore {
     );
   }
 
+  /// Deletes the key. Both halves are tried, since either one missing ends the session.
   Future<void> clear() async {
-    await _storage.delete(key: _keyName);
-    await _storage.delete(key: _expiryName);
+    try {
+      await _storage.delete(key: _keyName);
+    } finally {
+      await _storage.delete(key: _expiryName);
+    }
+  }
+
+  /// [clear] where there is more to do after it: a keystore too broken to decrypt can refuse
+  /// a delete as well, and that must not keep the vault open or the app from starting.
+  Future<void> forget() async {
+    try {
+      await clear();
+    } catch (e) {
+      debugPrint('could not delete the stored key: $e');
+    }
   }
 }
 
@@ -233,6 +247,15 @@ class BiometricStore {
 
   Future<void> disable() => _storage.delete(key: _keyName);
 
+  /// [disable] where there is more to do after it; see [SessionStore.forget].
+  Future<void> forget() async {
+    try {
+      await disable();
+    } catch (e) {
+      debugPrint('could not delete the biometric key: $e');
+    }
+  }
+
   /// The stored key after a successful prompt, or null: nothing stored, a refused prompt, or
   /// an entry the keystore will not decrypt (a restored backup, a changed screen lock). That
   /// last one is dropped on the way out rather than left to fail again every time.
@@ -244,7 +267,7 @@ class BiometricStore {
       return encoded == null ? null : base64Decode(encoded);
     } catch (e) {
       debugPrint('stored biometric key is unreadable: $e');
-      await disable();
+      await forget();
       return null;
     }
   }

@@ -267,7 +267,7 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
   /// The user asked to lock: close the vault **and** forget the key, or the lock button would
   /// mean nothing on the next start.
   Future<void> _lockNow() async {
-    await _session.clear();
+    await _session.forget();
     await _closeVault();
   }
 

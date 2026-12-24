@@ -326,8 +326,8 @@ class _LockScreenState extends State<LockScreen> {
         vaultDir: widget.sync.paths.vaultDir,
         cacheDbPath: widget.cacheDbPath,
       );
-      await const SessionStore().clear();
-      await const BiometricStore().disable();
+      await const SessionStore().forget();
+      await const BiometricStore().forget();
       if (widget.settings.value.biometricUnlock) await widget.settings.biometricOff();
       if (mounted) setState(() => _biometricReady = false);
       _leaveRecovery();
