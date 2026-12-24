@@ -973,9 +973,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   }
 
   /// Creates an empty memo and opens the editor; fewer taps than asking for a title first.
-  ///
-  /// [withPhoto] goes straight on to the photo picker, which is what the camera button on
-  /// the quick-write widget and the launcher shortcut of the same name are for.
+  /// [withPhoto] goes straight on to the photo picker, for the quick-write widget's camera
+  /// button and the launcher shortcut of the same name.
   Future<void> _add({bool withPhoto = false, String body = '', _SharedPhoto? photo}) async {
     if (!mounted) return;
     _clearSearch();
