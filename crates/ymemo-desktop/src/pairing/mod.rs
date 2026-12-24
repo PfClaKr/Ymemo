@@ -91,7 +91,10 @@ fn pairing_handler(
 ) -> impl Fn(SharedString) + Clone + 'static {
     move |code| {
         let guard = syncthing.borrow();
-        let Some(st) = guard.as_ref() else { return };
+        let Some(st) = guard.as_ref() else {
+            let why = t!("msg.sync_off_cannot_register");
+            return set_state(SharedString::from(why), SharedString::new());
+        };
         let peer = match PairingCode::decode(&code) {
             Ok(p) => p.syncthing_device_id,
             Err(e) => return set_state(SharedString::from(format!("{e}")), SharedString::new()),

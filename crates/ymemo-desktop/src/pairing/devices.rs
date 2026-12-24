@@ -1,6 +1,6 @@
 //! The devices this vault is shared with: the list both windows show, and removing one.
 
-use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -68,7 +68,11 @@ pub(super) fn wire(
                 w.set_linked_devices(devices.len() as i32);
                 w.set_online_devices(online);
             }
-            devices_model.set_vec(devices.into_iter().map(to_shared_row).collect::<Vec<_>>());
+            // Only when it changed: new rows under a click in progress lose it.
+            let rows: Vec<_> = devices.into_iter().map(to_shared_row).collect();
+            if devices_model.iter().ne(rows.iter().cloned()) {
+                devices_model.set_vec(rows);
+            }
         }
     };
 

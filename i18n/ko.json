@@ -361,6 +361,7 @@
   "ui.pair_remote_hint": "다른 네트워크라면 QR 또는 아래 코드를 상대에게 전달하고,\n상대의 코드를 입력해 등록하세요.",
   "ui.pair_remote_placeholder": "상대 기기의 코드",
   "ui.pair_remote_register": "등록",
+  "ui.pair_starting": "동기화를 시작하고 있습니다…",
   "ui.pair_tab_lan": "같은 네트워크",
   "ui.pair_tab_remote": "다른 네트워크",
   "ui.pair_title": "기기 연결",

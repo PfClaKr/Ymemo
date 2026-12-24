@@ -361,6 +361,7 @@
   "ui.pair_remote_hint": "On a different network? Share the QR or the code below,\nthen enter their code to register.",
   "ui.pair_remote_placeholder": "The other device's code",
   "ui.pair_remote_register": "Register",
+  "ui.pair_starting": "Starting sync…",
   "ui.pair_tab_lan": "Same network",
   "ui.pair_tab_remote": "Other network",
   "ui.pair_title": "Connect a device",

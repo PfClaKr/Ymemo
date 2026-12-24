@@ -88,7 +88,11 @@ pub(super) fn wire(
             let Some(win) = approve_w.upgrade() else { return };
             let id = win.get_device_id().to_string();
             let guard = syncthing.borrow();
-            let Some(st) = guard.as_ref() else { return };
+            let Some(st) = guard.as_ref() else {
+                win.set_status_is_error(true);
+                win.set_status(SharedString::from(t!("msg.sync_off_cannot_register")));
+                return;
+            };
             // Sharing the folder back is the whole of the approval; Syncthing drops the
             // pending entry itself once the device is in the config.
             match st.share_folder_with(SYNC_FOLDER_ID, &id) {
