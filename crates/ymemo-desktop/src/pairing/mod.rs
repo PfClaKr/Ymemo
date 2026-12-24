@@ -198,6 +198,7 @@ pub(crate) fn wire(
     let vault_watch = watch_for_vault(lock, vault_dir, created_here);
     let (devices, refresh_devices) = devices::wire(lock, list, syncthing, &waiting);
     let pending = approve::wire(approve, syncthing, &refresh_devices);
+    REFRESH_DEVICES.set(Some(refresh_devices));
     wire_panel_resize(list);
 
     PairingTimers { _pair: pair, _vault_watch: vault_watch, _devices: devices, _pending: pending }
@@ -316,6 +317,15 @@ impl Panel {
 thread_local! {
     /// This device's id, once a daemon has said it: one that came up late counts too.
     static MY_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Reads the shared devices again; see [`refresh_devices`].
+    static REFRESH_DEVICES: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Shows the linked devices now instead of on the next poll, for a daemon that just came up.
+pub(crate) fn refresh_devices() {
+    if let Some(refresh) = REFRESH_DEVICES.with_borrow(Clone::clone) {
+        refresh();
+    }
 }
 
 /// Puts this device's pairing code, and its QR, on the lock and list windows, and keeps the

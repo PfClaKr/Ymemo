@@ -50,7 +50,7 @@ mod update;
 mod window;
 
 use state::{AppUi, Ctx, Ui, APP};
-use sync::{start_merge_timer, start_syncthing};
+use sync::start_merge_timer;
 
 fn main() -> Result<()> {
     startup::prefer_x11();
@@ -97,21 +97,18 @@ fn main() -> Result<()> {
     ui.lock.set_min_password(min_password);
     ui.security.set_min_password(min_password);
 
-    // Syncthing starts before unlocking (it needs no key), so a new device can pair first,
-    // receive vault.json and the logs, and only then be asked for the password.
+    // Syncthing needs no key, so a new device can pair first, receive vault.json and the logs,
+    // and only then be asked for the password. It starts beside the windows, further down:
+    // waiting for it to answer kept every window away for more than a second.
     let vault_dir = dir.join("vault");
     let _ = std::fs::create_dir_all(&vault_dir);
-    let st = start_syncthing(&dir, &vault_dir);
-    if st.is_none() && Syncthing::find_binary().is_some() {
-        sync::start_again_later();
-    }
-    if let Some(st) = &st {
-        pairing::show_own_code(st, &ui.lock, &ui.list);
-    }
+    let can_sync = Syncthing::find_binary().is_some();
+    ui.lock.set_sync_available(can_sync);
+    ui.list.set_sync_available(can_sync);
     // Dropping this on exit shuts the daemon down.
-    let syncthing: Rc<RefCell<Option<Syncthing>>> = Rc::new(RefCell::new(st));
+    let syncthing: Rc<RefCell<Option<Syncthing>>> = Rc::new(RefCell::new(None));
 
-    let ctx = Ctx::new(dir.clone(), startup::load_settings(&dir, &syncthing), syncthing.clone());
+    let ctx = Ctx::new(dir.clone(), startup::load_settings(&dir), syncthing.clone());
     ui.list.set_rows(ModelRc::from(ctx.model.clone()));
     ui.list.set_folder_choices(list::folder_choices());
     let unlocked = Rc::new(Cell::new(false));
@@ -184,6 +181,9 @@ fn main() -> Result<()> {
             ctx: ctx.clone(),
         })
     });
+    if can_sync {
+        sync::start(&ctx);
+    }
     // The tray lives as long as this handle, which lives to the end of main.
     {
         let tray = tray::start();

@@ -1,6 +1,6 @@
 //! Lock and unlock flow, plus applying language and settings across every window.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use slint::{ComponentHandle, SharedString};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -108,8 +108,12 @@ fn close_other_windows(ctx: &Ctx) {
 ///
 /// **Unsharing comes first and is not optional.** Syncthing propagates deletions, so
 /// emptying a folder it still carries would delete the memos on every paired device too.
-/// If the folder cannot be released, nothing is deleted at all.
+/// If the folder cannot be released, nothing is deleted at all — nor while a daemon is still
+/// starting, which may be carrying the folder already.
 pub(crate) fn reset_vault(ctx: &Ctx, syncthing: &Rc<RefCell<Option<Syncthing>>>) -> Result<()> {
+    if crate::sync::is_starting() {
+        bail!(t!("msg.unshare_before_reset"));
+    }
     if let Some(st) = syncthing.borrow().as_ref() {
         st.remove_folder(SYNC_FOLDER_ID)
             .context(t!("msg.unshare_before_reset"))?;

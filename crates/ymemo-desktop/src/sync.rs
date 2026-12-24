@@ -182,7 +182,7 @@ pub(crate) fn start_syncthing(data_dir: &std::path::Path, vault_dir: &std::path:
     }
 }
 
-/// Where a daemon that died, or never came up, is on its way back.
+/// Where a daemon that is not up yet, or has died, is on its way.
 #[derive(Clone, Copy, PartialEq)]
 enum Restart {
     NotNeeded,
@@ -194,9 +194,15 @@ thread_local! {
     static RESTART: Cell<Restart> = const { Cell::new(Restart::NotNeeded) };
 }
 
-/// Says the daemon did not come up at startup, though there is one to run.
-pub(crate) fn start_again_later() {
+/// Starts the daemon beside the windows; [`keep_running`] tries again if it does not come up.
+pub(crate) fn start(ctx: &Ctx) {
     RESTART.set(Restart::Due);
+    keep_running(ctx);
+}
+
+/// Whether a daemon is on its way up: running perhaps, and not yet ours to talk to.
+pub(crate) fn is_starting() -> bool {
+    RESTART.get() == Restart::Starting
 }
 
 /// Brings the daemon back when it is gone. The app sits in the tray for weeks, and until it
@@ -231,17 +237,22 @@ pub(crate) fn keep_running(ctx: &Ctx) {
 
 /// The end of [`keep_running`], back on the UI thread. A failed start is tried again.
 fn restarted(started: Option<Syncthing>) {
-    let Some(st) = started else { return RESTART.set(Restart::Due) };
-    RESTART.set(Restart::NotNeeded);
+    RESTART.set(if started.is_some() { Restart::NotNeeded } else { Restart::Due });
     APP.with(|a| {
         let app = a.borrow();
         let Some(app) = app.as_ref() else { return };
+        let Some(st) = started else {
+            app.lock.set_sync_available(false);
+            app.list.set_sync_available(false);
+            return;
+        };
         crate::pairing::show_own_code(&st, &app.lock, &app.list);
         *app.ctx.syncthing.borrow_mut() = Some(st);
         apply_folder_settings(&app.ctx.syncthing, &app.ctx.settings.borrow());
         if let Some(v) = app.ctx.vault_ref() {
             apply_revocations(&app.ctx, &v);
         };
+        crate::pairing::refresh_devices();
     });
 }
 

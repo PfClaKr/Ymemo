@@ -2,15 +2,11 @@
 //! commands that run instead of a session, and the settings a session starts from.
 
 use anyhow::Result;
-use std::cell::RefCell;
 use std::path::Path;
-use std::rc::Rc;
 use ymemo_core::diag;
-use ymemo_core::sync::Syncthing;
 
 use crate::instance;
 use crate::settings::Settings;
-use crate::sync::apply_folder_settings;
 
 /// Whether the kernel is offering a device that GL could be accelerated on.
 ///
@@ -144,10 +140,9 @@ pub(crate) fn run_command(dir: &Path) -> Option<Result<()>> {
     None
 }
 
-/// The stored settings, sanitized, with the sync timings pushed to the daemon.
-pub(crate) fn load_settings(dir: &Path, syncthing: &Rc<RefCell<Option<Syncthing>>>) -> Settings {
+/// The stored settings, sanitized. The daemon is told its share once it is up.
+pub(crate) fn load_settings(dir: &Path) -> Settings {
     let mut loaded = Settings::load(dir);
     loaded.sanitize();
-    apply_folder_settings(syncthing, &loaded);
     loaded
 }
