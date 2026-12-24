@@ -1181,6 +1181,8 @@ fn apply_revocations() {
             return;
         }
     };
+    // The daemon can take seconds to answer, and saving a memo needs this lock.
+    drop(vault_guard);
     if let Err(e) = st.apply_revocations(VAULT_FOLDER_ID, &ids) {
         diag!("could not apply the removed devices: {e}");
     }
