@@ -650,6 +650,7 @@ fn wipe_empties_a_vault_but_refuses_anything_else() {
     wipe(&dir).unwrap();
     assert!(!dir.join(HEADER_FILE).exists());
     assert!(!dir.join(LOGS_DIR).exists());
+    assert!(dir.join(RELEASED).exists(), "for the daemon that was not there to be asked");
     // A wiped directory is a first run again.
     Vault::create(&dir, b"fresh", Store::open_in_memory().unwrap()).unwrap();
 

@@ -295,6 +295,10 @@ pub fn reset_password_with_recovery(
     rewrap_password(dir, &data_key, new_password)
 }
 
+/// Left in a wiped vault directory until a daemon has let go of the old folder. One that was
+/// down for the wipe would go on with that folder, stopped for good by the missing marker.
+pub(crate) const RELEASED: &str = ".released";
+
 /// Deletes a vault directory outright: header, logs and blobs.
 ///
 /// For "I forgot the password and want to start over", which is the only way out when
@@ -302,7 +306,8 @@ pub fn reset_password_with_recovery(
 ///
 /// **Stop sharing the directory before calling this.** Syncthing propagates deletions, so
 /// wiping a folder it still carries wipes the other devices too
-/// ([`crate::sync::Syncthing::remove_folder`]).
+/// ([`crate::sync::Syncthing::remove_folder`]). When no daemon is up to ask, `RELEASED` is
+/// what makes the next one do it.
 pub fn wipe(dir: impl AsRef<Path>) -> Result<()> {
     let dir = dir.as_ref();
     if !dir.exists() {
@@ -316,7 +321,20 @@ pub fn wipe(dir: impl AsRef<Path>) -> Result<()> {
     if !looks_like_vault {
         bail!(t!("core.not_a_vault", path = dir.display()));
     }
-    fs::remove_dir_all(dir)?;
-    fs::create_dir_all(dir)?;
+    fs::write(dir.join(RELEASED), b"")?;
+    // Syncthing's own marker goes first: without it a daemon leaves the folder alone, so a
+    // wipe that stops halfway is not sent on as deletions.
+    let marker = dir.join(".stfolder");
+    if marker.is_dir() {
+        fs::remove_dir_all(marker)?;
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else if entry.file_name() != RELEASED {
+            fs::remove_file(entry.path())?;
+        }
+    }
     Ok(())
 }

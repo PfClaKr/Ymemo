@@ -10,6 +10,11 @@ impl Syncthing {
     /// Registers the vault directory as a shared folder. An existing folder is left alone,
     /// so its peer list is not overwritten.
     pub fn ensure_folder(&self, folder_id: &str, label: &str, path: &Path) -> Result<()> {
+        let released = path.join(crate::vault::RELEASED);
+        if released.exists() {
+            self.remove_folder(folder_id)?;
+            std::fs::remove_file(released)?;
+        }
         let url = format!("{}/rest/config/folders/{folder_id}", self.base_url);
         match self.agent.get(&url).header("X-API-Key", &self.api_key).call() {
             Ok(_) => return Ok(()), // already registered

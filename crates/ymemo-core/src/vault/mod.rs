@@ -56,6 +56,7 @@ mod replay;
 mod tests;
 
 pub use header::{recovery_code_exists, reset_password_with_recovery, wipe};
+pub(crate) use header::RELEASED;
 pub use photos::RemovedPhoto;
 use header::{
     heal_divergent_log, read_header, to_hex, unlock_header, verify_key, write_header, VaultHeader,
