@@ -347,9 +347,10 @@ class ListConfigureActivity : Activity() {
             findViewById(R.id.configure_colors), colorKeys, WidgetStore.THEME_COLOR,
         )
         val alpha = findViewById<SeekBar>(R.id.configure_opacity).progress
-        // Kept even when the answer is a folder, so switching to a folder and back finds the
-        // picks where they were left.
-        val picks = pickBoxes.filterValues { it.isChecked }.keys.toSet()
+        // Kept when the answer is a folder, for the way back — and when the screen could not
+        // offer them: with the vault closed, changing the colour emptied the widget's list.
+        val picks = WidgetStore.listPicks(this, widgetId) - pickBoxes.keys +
+            pickBoxes.filterValues { it.isChecked }.keys
         WidgetStore.setList(this, widgetId, folder, picks, color, alpha)
 
         val manager = AppWidgetManager.getInstance(this)
