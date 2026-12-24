@@ -901,6 +901,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       debugPrint('merge failed: $e');
       return;
     }
+    vaultMerged.value++;
     await _reload();
   }
 

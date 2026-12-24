@@ -60,6 +60,10 @@ class MemoEditScreen extends StatefulWidget {
 }
 
 class _MemoEditScreenState extends State<MemoEditScreen> {
+  /// The memo being written. Another one than was opened, once that one has been deleted on
+  /// another device with words still in the field: they go into a new memo.
+  late String _id = widget.id;
+
   late final TextEditingController _title = TextEditingController(text: widget.title);
   /// The body draws its own markdown as it is typed; the text it holds is the plain string
   /// with every marker still in it, which is what gets saved. See `markdown_style.dart`.
@@ -138,7 +142,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       _body.codeBackground = paletteInk(color).withValues(alpha: 0.10);
     });
     try {
-      await memoSetColor(id: widget.id, color: color);
+      await memoSetColor(id: _id, color: color);
     } catch (e) {
       if (mounted) showError(context, e);
     }
@@ -182,7 +186,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     // The same as backing out of a new memo left blank (the list's `_add`), for the way out
     // that never returns to the list.
     if (closing && widget.isNew && _title.text.trim().isEmpty && _body.text.trim().isEmpty) {
-      await memoDiscardIfBlank(id: widget.id);
+      await memoDiscardIfBlank(id: _id);
     }
   }
 
@@ -193,13 +197,13 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     final restored = await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (_) => HistoryScreen(
         strings: widget.strings,
-        memoId: widget.id,
+        memoId: _id,
         title: headingFor(_title.text, _body.text, widget.strings.newMemo),
         color: _color,
       ),
     ));
     if (restored != true || !mounted) return;
-    final memo = (await memoList()).where((m) => m.id == widget.id).firstOrNull;
+    final memo = (await memoList()).where((m) => m.id == _id).firstOrNull;
     if (memo == null || !mounted) return;
     _savedTitle = memo.title;
     _savedBody = memo.body;
@@ -220,6 +224,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   void initState() {
     super.initState();
     PendingEdits.attach(_flushHook);
+    vaultMerged.addListener(_onMerged);
     _title.addListener(_scheduleAutosave);
     _body.addListener(_scheduleAutosave);
     // A photo standing in the writing is drawn at a height measured from the top of the text,
@@ -249,7 +254,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
 
   Future<void> _reloadPhotos() async {
     try {
-      final list = await attachmentList(memoId: widget.id);
+      final list = await attachmentList(memoId: _id);
       if (mounted) setState(() => _photos = list);
     } catch (e) {
       debugPrint('could not list the photos: $e'); // the vault closed under the editor
@@ -299,28 +304,60 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// and takes the result into the field, null meaning no change. The field is written first,
   /// and what is typed while it runs is kept rather than overwritten with the answer.
   Future<void> _changeBody(Future<String?> Function() change) => _inOrder(() async {
+        await _mergeStored();
         final title = _title.text;
         final sent = _body.text;
-        await memoUpsert(id: widget.id, title: title, body: sent);
+        await memoUpsert(id: _id, title: title, body: sent);
         _savedTitle = title;
         _savedBody = sent;
         final body = await change();
-        if (body == null) return;
-        _savedBody = body;
-        if (!mounted) return;
-        final before = _body.text;
-        final merged = mergeEdits(base: sent, theirs: body, mine: before);
-        if (merged == before) return;
-        final caret = _body.selection;
-        int moved(int offset) => movedCaret(offset, from: before, to: merged);
-        _body.value = TextEditingValue(
-          text: merged,
-          selection: caret.isValid
-              ? TextSelection(
-                  baseOffset: moved(caret.baseOffset), extentOffset: moved(caret.extentOffset))
-              : caret,
-        );
+        if (body != null) _takeBody(body);
       });
+
+  /// The stored body is now [body]: puts what changed in it into the field, around whatever
+  /// has been typed since the two were last the same.
+  void _takeBody(String body) {
+    final base = _savedBody;
+    _savedBody = body;
+    if (!mounted) return;
+    final before = _body.text;
+    final merged = mergeEdits(base: base, theirs: body, mine: before);
+    if (merged == before) return;
+    final caret = _body.selection;
+    int moved(int offset) => movedCaret(offset, from: before, to: merged);
+    _body.value = TextEditingValue(
+      text: merged,
+      selection: caret.isValid
+          ? TextSelection(
+              baseOffset: moved(caret.baseOffset), extentOffset: moved(caret.extentOffset))
+          : caret,
+    );
+  }
+
+  /// Takes in what another device wrote to this memo while it was open here: a save writes
+  /// the whole text, and would put the old words back over theirs. False when the memo is
+  /// gone, deleted on another device.
+  Future<bool> _mergeStored() async {
+    final memo = (await memoList()).where((m) => m.id == _id).firstOrNull;
+    if (memo == null) return false;
+    if (memo.title != _savedTitle) {
+      if (mounted && _title.text == _savedTitle) _title.text = memo.title;
+      _savedTitle = memo.title;
+    }
+    if (memo.body != _savedBody) _takeBody(memo.body);
+    return true;
+  }
+
+  /// A merge has just run: shows what it brought, the words and the photos.
+  Future<void> _onMerged() async {
+    try {
+      await _inOrder(_mergeStored);
+    } catch (e) {
+      debugPrint('could not take in the merge: $e'); // the vault closed under the editor
+      return;
+    }
+    if (mounted) await _reloadPhotos();
+  }
 
   /// The last write asked for. They go one at a time: two on their way to the core at once
   /// can arrive in either order, and an older text would end up stored over a newer one.
@@ -404,7 +441,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       final bytes = await picked.readAsBytes();
       final size = await decodeImageSize(bytes);
       await attachmentAdd(
-        memoId: widget.id,
+        memoId: _id,
         data: bytes,
         name: picked.name,
         mime: picked.mimeType ?? '',
@@ -416,7 +453,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return;
     }
-    final added = await attachmentList(memoId: widget.id);
+    final added = await attachmentList(memoId: _id);
     if (!mounted) return;
     // Select the new one: it has just landed somewhere on the note and moving it is the
     // next thing anyone does.
@@ -453,6 +490,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   @override
   void dispose() {
     PendingEdits.detach(_flushHook);
+    vaultMerged.removeListener(_onMerged);
     _autosave?.cancel();
     _followTimer?.cancel();
     _title.dispose();
@@ -468,7 +506,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// is typed in it with nothing said, so the caller stays put and shows why. The core's
   /// message says what went wrong; it is shown as it is.
   ///
-  /// What is written is taken **before** the await, and that is what is recorded as saved.
+  /// What is written is taken **before** its await, and that is what is recorded as saved.
   /// Reading the fields again afterwards marked anything typed while the write was in flight
   /// as saved without it ever being written — every later save then found nothing changed,
   /// and those letters were lost the moment the app went away.
@@ -478,11 +516,17 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   }
 
   Future<bool> _write(ScaffoldMessengerState messenger) async {
-    final title = _title.text;
-    final body = _body.text;
-    if (title == _savedTitle && body == _savedBody) return true;
+    if (_title.text == _savedTitle && _body.text == _savedBody) return true;
     try {
-      await memoUpsert(id: widget.id, title: title, body: body);
+      final exists = await _mergeStored();
+      final title = _title.text;
+      final body = _body.text;
+      if (exists) {
+        await memoUpsert(id: _id, title: title, body: body);
+      } else {
+        _id = await memoUpsert(title: title, body: body);
+        await memoSetColor(id: _id, color: _color);
+      }
       _savedTitle = title;
       _savedBody = body;
       return true;

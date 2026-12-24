@@ -11,6 +11,12 @@
 /// away (`YmemoApp` closing it, the app going to the background) calls [flush] first.
 library;
 
+import 'package:flutter/foundation.dart';
+
+/// Goes up after every merge of the other devices' changes, for the editor to take in what
+/// came for its own memo.
+final vaultMerged = ValueNotifier<int>(0);
+
 class PendingEdits {
   PendingEdits._();
 
