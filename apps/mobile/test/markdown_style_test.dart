@@ -107,6 +107,13 @@ void main() {
     expect(styleOf('```\njust words\n```', 'just words').fontFamily, isNull);
   });
 
+  test('code on a line of its own is not a fence', () {
+    expect(codeBlockRanges('run\n```npm install```\nthen this'), isEmpty);
+    expect(fenceTag('  ```rust '), 'rust');
+    expect(fenceTag('````'), '');
+    expect(fenceTag('``x'), isNull);
+  });
+
   test('an unclosed named fence takes the rest of the memo', () {
     // Nothing in these lines is a C keyword, so each stays one run and can be looked up.
     const text = 'prose\n```c\nstill code\nand more of it';

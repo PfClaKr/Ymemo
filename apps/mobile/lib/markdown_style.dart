@@ -40,6 +40,16 @@ class _Run {
 /// How much bigger a heading is than the body, by level (1..6).
 const List<double> _headingScale = [1.45, 1.30, 1.18, 1.10, 1.05, 1.0];
 
+/// What a fence line names, "" for a bare one; null when it is no fence. With backticks
+/// further on it is code on its own line, "```npm i```": read as a fence it made code of all
+/// that followed. **Same rule as `fence_tag` in `markdown.rs`.**
+String? fenceTag(String line) {
+  final left = line.trimLeft();
+  if (!left.startsWith('```')) return null;
+  final tag = left.replaceFirst(RegExp('^`+'), '').trim();
+  return tag.contains('`') ? null : tag;
+}
+
 /// Splits `text` into styled runs. Every character of `text` appears exactly once, in order,
 /// so the result can back an editable field.
 ///
@@ -71,7 +81,7 @@ List<TextSpan> markdownSpans(
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i];
     final end = offset + line.length;
-    final trimmed = line.trimLeft();
+    final tag = fenceTag(line);
     // The newline between two lines is a character of the memo like any other, and the runs
     // have to account for it or every multi-line note falls back to plain text.
     void endLine(TextStyle style) {
@@ -81,7 +91,7 @@ List<TextSpan> markdownSpans(
 
     // A fence line toggles the block. The line itself is drawn as code, so an unclosed
     // fence looks unfinished rather than looking like ordinary writing.
-    if (trimmed.startsWith('```')) {
+    if (tag != null) {
       if (inFence) {
         inFence = false;
         scanner = null;
@@ -90,7 +100,6 @@ List<TextSpan> markdownSpans(
         inFence = true;
         // Only the opening fence names a language; the closing one is bare. A bare fence is
         // not code at all — it is where the markdown marks start meaning something.
-        final tag = trimmed.substring(3).trim();
         markdownRegion = tag.isEmpty;
         scanner = markdownRegion ? null : CodeScanner(tag);
       }
@@ -166,15 +175,15 @@ List<TextRange> codeBlockRanges(String text) {
   int? start;
   for (final line in _lines(text)) {
     final end = offset + line.length;
-    final trimmed = line.trimLeft();
-    if (trimmed.startsWith('```')) {
+    final tag = fenceTag(line);
+    if (tag != null) {
       if (inFence) {
         if (start != null) ranges.add(TextRange(start: start, end: end));
         inFence = false;
         start = null;
       } else {
         inFence = true;
-        if (trimmed.substring(3).trim().isNotEmpty) start = offset;
+        if (tag.isNotEmpty) start = offset;
       }
     }
     offset = end + 1;

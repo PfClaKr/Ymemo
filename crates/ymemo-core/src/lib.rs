@@ -22,6 +22,7 @@ pub mod pairing;
 pub mod recovery;
 mod store;
 pub mod sync;
+pub mod title;
 pub mod update;
 pub mod vault;
 

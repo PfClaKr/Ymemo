@@ -21,6 +21,8 @@
 //! **Keep in step with the phone's `markdown_style.dart`**, which recognises the same subset
 //! while typing.
 
+use ymemo_core::title::fence_tag;
+
 use crate::NoteBlock;
 
 /// A block of prose, or `None` when Slint's markdown will not read it.
@@ -130,14 +132,14 @@ pub(crate) fn blocks(body: &str) -> Vec<NoteBlock> {
     let mut fence: Option<String> = None;
 
     for line in body.lines() {
-        match line.trim_start().strip_prefix("```") {
+        match fence_tag(line) {
             Some(tag) => {
                 match fence.take() {
                     Some(lang) => close(&mut held, &lang, &mut out),
                     None => {
                         flush_plain(&mut held, &mut out);
                         // Only the opening fence names a language; the closing one is bare.
-                        fence = Some(tag.trim().to_string());
+                        fence = Some(tag.to_string());
                     }
                 }
             }
@@ -252,6 +254,15 @@ mod tests {
     }
 
     /// Writing outside a fence is writing: the marks are characters, not instructions.
+    #[test]
+    fn code_on_a_line_of_its_own_is_not_a_fence() {
+        let body = "run\n```npm install```\nthen this";
+        assert_eq!(parts(body), [(body.to_string(), false)]);
+        assert_eq!(fence_tag("  ```rust "), Some("rust"));
+        assert_eq!(fence_tag("````"), Some(""));
+        assert_eq!(fence_tag("``x"), None);
+    }
+
     #[test]
     fn ordinary_lines_are_left_exactly_as_typed() {
         let got = blocks("buy **milk**\nand *bread*");

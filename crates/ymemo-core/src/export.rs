@@ -87,7 +87,7 @@ pub fn markdown_zip(vault: &Vault) -> Result<Vec<u8>> {
 /// A file name for a memo: its title, or its first line, or the word for "untitled".
 fn memo_name(memo: &Memo) -> String {
     let title = if memo.title.trim().is_empty() {
-        memo.body.lines().find(|l| !l.trim().is_empty()).unwrap_or("")
+        crate::title::title_line(&memo.body)
     } else {
         &memo.title
     };
@@ -319,6 +319,8 @@ mod tests {
         let mut a = Memo::new("장보기", "장보기\n- 우유");
         a.group_id = work.id.clone();
         v.upsert(&a).unwrap();
+        // Named as the list names it, not "```sh".
+        assert_eq!(memo_name(&Memo::new("", "```sh\nls -l\n```")), "ls -l");
         let mut b = Memo::new("", "");
         b.group_id = inner.id.clone();
         v.upsert(&b).unwrap();

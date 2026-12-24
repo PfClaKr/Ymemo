@@ -6,6 +6,7 @@
 /// the home screen alike. Nothing here changes a memo: the stored title stays empty.
 library;
 
+import 'markdown_style.dart';
 import 'src/rust/api.dart';
 
 /// The first line of `text` worth naming a memo by, capped the way a sticky's derived title
@@ -33,8 +34,9 @@ String titleLine(String text) {
   bool? fence; // true inside a bare fence, false inside one that named a language
   for (final raw in text.split('\n')) {
     final left = raw.trimLeft();
-    if (left.startsWith('```')) {
-      fence = fence != null ? null : left.substring(3).trim().isEmpty;
+    final tag = fenceTag(left);
+    if (tag != null) {
+      fence = fence != null ? null : tag.isEmpty;
       continue;
     }
     // Left-trimmed first and only then stripped: `# ` has to still have its space when the
@@ -79,7 +81,7 @@ String rowPreview(FfiMemo memo) {
   var first = true;
   for (final raw in memo.body.split('\n')) {
     final line = raw.trim();
-    if (line.isEmpty || line.startsWith('```')) continue;
+    if (line.isEmpty || fenceTag(line) != null) continue;
     if (first) {
       first = false;
       final named = line.replaceFirst(RegExp(r'^#+'), '').trim();
@@ -195,7 +197,7 @@ String revisionTime(int millis, FfiStrings s, {DateTime? now}) {
   // same as the desktop's `searchable`: an indented code line opened a gap before the match.
   final flat = text
       .split('\n')
-      .where((l) => !l.trimLeft().startsWith('```'))
+      .where((l) => fenceTag(l) == null)
       .join(' ')
       .split(RegExp(r'\s+'))
       .where((w) => w.isNotEmpty)

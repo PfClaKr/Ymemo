@@ -1,5 +1,6 @@
 //! A sticky's title: derived from the first line of what is written, until somebody names it.
 
+use ymemo_core::title::title_line;
 use ymemo_core::Memo;
 
 use super::sticky_text;
@@ -13,46 +14,6 @@ use super::sticky_text;
 /// **Keep in step with `firstLine` in the phone's `memo_title.dart`.**
 pub(crate) fn derive_title(text: &str) -> String {
     title_line(text).chars().take(40).collect()
-}
-
-/// The line a title is taken from, as it should read rather than as it was typed.
-///
-/// The only difference between the two is a heading's hashes, and only **inside a markdown
-/// region**: there `# 회의록` is drawn as a heading saying 회의록, so that is what the memo is
-/// called. Outside one — and inside a fence that named a language — a hash is a character
-/// like any other and stays, because that is what the read view draws.
-pub(super) fn title_line(text: &str) -> &str {
-    // `Some(true)` inside a bare fence, `Some(false)` inside one that named a language.
-    // The same walk `markdown::blocks` does, and it has to stay the same walk.
-    let mut fence: Option<bool> = None;
-    for line in text.lines() {
-        if let Some(tag) = line.trim_start().strip_prefix("```") {
-            fence = if fence.is_some() { None } else { Some(tag.trim().is_empty()) };
-            continue;
-        }
-        let line = line.trim_start();
-        // Left-trimmed first and only then stripped: `# ` has to still have its space when
-        // the hashes are counted, or it is not a heading and the memo is called "#".
-        let named = if fence == Some(true) { strip_heading(line) } else { line }.trim();
-        // A line with nothing left to it — a heading with no words — names nothing, so the
-        // search goes on to the line below rather than leaving the memo blank.
-        if !named.is_empty() {
-            return named;
-        }
-    }
-    ""
-}
-
-/// `# Title` -> `Title`. Anything that is not a heading comes back whole.
-///
-/// The same rule `markdown::heading_level` reads one by, so a line drawn as a heading is
-/// exactly a line named after its words.
-pub(super) fn strip_heading(line: &str) -> &str {
-    let hashes = line.bytes().take_while(|b| *b == b'#').count();
-    if hashes == 0 || hashes > 6 || line.as_bytes().get(hashes) != Some(&b' ') {
-        return line;
-    }
-    line[hashes + 1..].trim_start()
 }
 
 /// What a memo is called on screen: its title, or the first line of its writing when it has
@@ -105,6 +66,7 @@ mod tests {
         assert_eq!(derive_title("```\n**bold**\n```"), "**bold**");
         // A memo that is nothing but an empty block has no name to give.
         assert_eq!(derive_title("```\n```"), "");
+        assert_eq!(derive_title("```npm i```\nthen"), "```npm i```");
     }
 
     /// A heading names the memo by its words, and only where a heading is a heading.

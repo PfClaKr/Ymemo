@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
-use ymemo_core::{now_millis, vault::Vault, Memo};
+use ymemo_core::{now_millis, title::fence_tag, vault::Vault, Memo};
 use ymemo_i18n::t;
 
 use crate::state::Ctx;
@@ -560,7 +560,7 @@ pub(crate) fn search_snippet(text: &str, needle: &str) -> Option<String> {
 /// code memo's snippet ended in a stray "```"), and every run of spaces, indentation and line
 /// breaks one space — an indented line otherwise opened a gap in front of the match.
 fn searchable(text: &str) -> String {
-    let lines = text.lines().filter(|l| !l.trim_start().starts_with("```"));
+    let lines = text.lines().filter(|l| fence_tag(l).is_none());
     lines.flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ")
 }
 
@@ -585,7 +585,7 @@ fn preview_of(memo: &Memo, title: &str) -> String {
     let mut first = true;
     for line in memo.body.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with("```") {
+        if line.is_empty() || fence_tag(line).is_some() {
             continue;
         }
         if std::mem::take(&mut first) {
