@@ -226,52 +226,61 @@ Future<void> showRecoveryCode(BuildContext context, FfiStrings strings, String c
       canPop: false,
       child: Scaffold(
         appBar: AppBar(title: Text(strings.recoveryCode), automaticallyImplyLeading: false),
-        body: Padding(
-          padding:
-              EdgeInsets.fromLTRB(24, 24, 24, 24 + MediaQuery.paddingOf(context).bottom),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(strings.recoveryWarning,
-                  style: Theme.of(context).textTheme.bodyMedium),
-              const SizedBox(height: 20),
-              SelectableText(
-                // Four groups to a line, as the desktop shows it, so the code breaks between
-                // groups rather than wherever the screen ran out. Whitespace is ignored when
-                // a code is read back, so a copy of this works as well as the bare code.
-                recoveryLines(code),
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  // Monospace and wide-spaced: the alphabet already drops the characters
-                  // people confuse, and this is what keeps the rest apart when copying by
-                  // hand off a phone screen.
-                  fontFamily: 'monospace',
-                  fontSize: 20,
-                  letterSpacing: 2,
+        // Scrolls where it does not fit — a phone held sideways, large text. The button is the
+        // only way off this page, and below the edge of the screen it was no way at all.
+        body: CustomScrollView(
+          slivers: [
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                    24, 24, 24, 24 + MediaQuery.paddingOf(context).bottom),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(strings.recoveryWarning,
+                        style: Theme.of(context).textTheme.bodyMedium),
+                    const SizedBox(height: 20),
+                    SelectableText(
+                      // Four groups to a line, as the desktop shows it, so the code breaks between
+                      // groups rather than wherever the screen ran out. Whitespace is ignored when
+                      // a code is read back, so a copy of this works as well as the bare code.
+                      recoveryLines(code),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        // Monospace and wide-spaced: the alphabet already drops the characters
+                        // people confuse, and this is what keeps the rest apart when copying by
+                        // hand off a phone screen.
+                        fontFamily: 'monospace',
+                        fontSize: 20,
+                        letterSpacing: 2,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: code));
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                                content: Text(strings.copied),
+                                duration: const Duration(seconds: 1)),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.copy),
+                      label: Text(strings.copy),
+                    ),
+                    const Spacer(),
+                    FilledButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: Text(strings.recoveryAck),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 20),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  await Clipboard.setData(ClipboardData(text: code));
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                          content: Text(strings.copied),
-                          duration: const Duration(seconds: 1)),
-                    );
-                  }
-                },
-                icon: const Icon(Icons.copy),
-                label: Text(strings.copy),
-              ),
-              const Spacer(),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: Text(strings.recoveryAck),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     ),

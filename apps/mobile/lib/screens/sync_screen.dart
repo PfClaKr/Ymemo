@@ -546,8 +546,10 @@ class _SyncScreenState extends State<SyncScreen> {
               children: [
                 const Icon(Icons.device_unknown, size: 20),
                 const SizedBox(width: 8),
-                Text(s.pairRequest,
-                    style: Theme.of(context).textTheme.titleMedium),
+                Expanded(
+                  child: Text(s.pairRequest,
+                      style: Theme.of(context).textTheme.titleMedium),
+                ),
               ],
             ),
             const SizedBox(height: 12),
