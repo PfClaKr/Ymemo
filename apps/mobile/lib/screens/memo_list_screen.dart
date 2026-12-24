@@ -99,6 +99,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// about whether opening it was worth it.
   Map<String, int> _counts = const {};
   Timer? _merge;
+  /// Keeps "just now" beside a memo true: a reload that finds nothing new redraws nothing.
+  Timer? _times;
   final List<Timer> _catchUp = [];
   /// Watches `vault/logs` so an arriving change is merged as it lands.
   StreamSubscription<FileSystemEvent>? _logWatch;
@@ -128,6 +130,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     WidgetsBinding.instance.addObserver(this);
     _reload();
     _merge = Timer.periodic(_mergeInterval, (_) => _mergeNow());
+    _times = Timer.periodic(const Duration(minutes: 1), (_) => setState(() {}));
     // A cold start never delivers `resumed` — the app is already resumed by the time this
     // observer exists — and a cold start is exactly what tapping a widget usually is. So the
     // burst is armed from here as well as from the lifecycle callback.
@@ -233,6 +236,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
+    setState(() {}); // the times, after however long it was away
     _catchUpNow();
     if (_atRoot) _checkForUpdate(); // the app can stay up for days
   }
@@ -284,6 +288,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _merge?.cancel();
+    _times?.cancel();
     _logWatch?.cancel();
     _logSettle?.cancel();
     for (final t in _catchUp) {

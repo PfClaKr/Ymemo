@@ -143,6 +143,12 @@ String _unwrapEmphasis(String line, String mark) {
   return out.toString();
 }
 
+/// Midnights between two local times. Counted in UTC: the day clocks go forward is 23 hours
+/// long, and yesterday came out as today.
+int _daysBetween(DateTime from, DateTime to) => DateTime.utc(to.year, to.month, to.day)
+    .difference(DateTime.utc(from.year, from.month, from.day))
+    .inDays;
+
 /// When a memo was last written, the way a person would say it: "방금", "5분 전", "3시간 전",
 /// "어제", then the date, with the year only once it is not this one. The phrasing is the
 /// catalog's, shared with the desktop's list (`relative_time` in its list module).
@@ -150,7 +156,7 @@ String relativeTime(int millis, FfiStrings s, {DateTime? now}) {
   final t = DateTime.fromMillisecondsSinceEpoch(millis);
   final at = now ?? DateTime.now();
   final secs = at.difference(t).inSeconds;
-  final days = DateTime(at.year, at.month, at.day).difference(DateTime(t.year, t.month, t.day)).inDays;
+  final days = _daysBetween(t, at);
   String fill(String template, Map<String, int> values) =>
       values.entries.fold(template, (out, e) => out.replaceAll('{${e.key}}', '${e.value}'));
   if (secs < 60) return s.timeNow;
@@ -168,7 +174,7 @@ String revisionTime(int millis, FfiStrings s, {DateTime? now}) {
   final at = now ?? DateTime.now();
   String two(int n) => n.toString().padLeft(2, '0');
   final time = '${two(t.hour)}:${two(t.minute)}';
-  final days = DateTime(at.year, at.month, at.day).difference(DateTime(t.year, t.month, t.day)).inDays;
+  final days = _daysBetween(t, at);
   String fill(String template, Map<String, Object> values) =>
       values.entries.fold(template, (out, e) => out.replaceAll('{${e.key}}', '${e.value}'));
   if (days == 0) return fill(s.whenToday, {'time': time});
