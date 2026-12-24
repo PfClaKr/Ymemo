@@ -186,8 +186,6 @@ pub(crate) fn wire(
     list: &ListWindow,
     approve: &ApproveWindow,
     syncthing: &Rc<RefCell<Option<Syncthing>>>,
-    lan: Option<Rc<lan_pair::PairListener>>,
-    my_device_id: Option<String>,
     vault: VaultOrigin<'_>,
 ) -> PairingTimers {
     let VaultOrigin { dir: vault_dir, created_here } = vault;
@@ -196,7 +194,7 @@ pub(crate) fn wire(
     let waiting: Rc<RefCell<Option<Waiting>>> = Rc::new(RefCell::new(None));
 
     wire_add_peer(lock, list, syncthing, &waiting);
-    let pair = lan::wire(lock, list, syncthing, lan, my_device_id);
+    let pair = lan::wire(lock, list, syncthing);
     let vault_watch = watch_for_vault(lock, vault_dir, created_here);
     let (devices, refresh_devices) = devices::wire(lock, list, syncthing, &waiting);
     let pending = approve::wire(approve, syncthing, &refresh_devices);
@@ -241,48 +239,33 @@ pub(crate) fn open_releases_page() {
 /// Watch for vault.json: once pairing has synced it to a device that chose "link to an
 /// existing device", switch the lock screen to password entry. Without this the user could
 /// enter a password first and create a vault with its own salt, diverging keys.
+///
+/// Runs for the life of the app: a reset puts the first-run choice back at any time.
 fn watch_for_vault(
     lock: &LockWindow,
     vault_dir: &std::path::Path,
     created_here: Rc<Cell<bool>>,
-) -> Rc<slint::Timer> {
-    // Held by an Rc so the watch can stop itself; see the comment where it fires.
-    let vault_watch_timer = Rc::new(slint::Timer::default());
-    if !vault_dir.join("vault.json").exists() {
-        let lock_weak = lock.as_weak();
-        let vault_json = vault_dir.join("vault.json");
-        // Weak, so the timer holding the closure that holds the timer is not a cycle.
-        let self_ref = Rc::downgrade(&vault_watch_timer);
-        vault_watch_timer.start(TimerMode::Repeated, Duration::from_millis(800), move || {
-            if !vault_json.exists() {
-                return;
-            }
-            // **It stops the moment it fires.** This ran on for the life of the process
-            // before, and once the user created a vault here it kept re-announcing a pairing
-            // that never happened — and, because it wrote `lock_message` every 800ms, it
-            // also wiped "wrong password" about a tenth of a second after it appeared, so a
-            // mistyped password looked like a dead button.
-            if let Some(timer) = self_ref.upgrade() {
-                timer.stop();
-            }
-            // A vault this device made itself is not news arriving from anywhere; the create
-            // path has already put the right screen up.
-            if created_here.get() {
-                return;
-            }
-            if let Some(lock) = lock_weak.upgrade() {
-                lock.set_vault_exists(true);
-                // The header just arrived from the other device, so whether this vault has
-                // a recovery code is only knowable now.
-                lock.set_has_recovery(ymemo_core::vault::recovery_code_exists(
-                    vault_json.parent().unwrap_or(&vault_json),
-                ));
-                lock.set_show_sync(false);
-                lock.set_lock_message(t!("msg.paired_enter_password").into());
-            }
-        });
-    }
-    vault_watch_timer
+) -> slint::Timer {
+    let watch = slint::Timer::default();
+    let lock_weak = lock.as_weak();
+    let vault_json = vault_dir.join("vault.json");
+    watch.start(TimerMode::Repeated, Duration::from_millis(800), move || {
+        let Some(lock) = lock_weak.upgrade() else { return };
+        // Said once per arrival, or it would keep wiping "wrong password". A vault this device
+        // made is not news: the create path puts the right screen up.
+        if lock.get_vault_exists() || created_here.get() || !vault_json.exists() {
+            return;
+        }
+        lock.set_vault_exists(true);
+        // The header just arrived from the other device, so whether this vault has a recovery
+        // code is only knowable now.
+        lock.set_has_recovery(ymemo_core::vault::recovery_code_exists(
+            vault_json.parent().unwrap_or(&vault_json),
+        ));
+        lock.set_show_sync(false);
+        lock.set_lock_message(t!("msg.paired_enter_password").into());
+    });
+    watch
 }
 
 /// Resize the window as the pairing panel opens and closes. The panel has to fit on one
@@ -301,7 +284,7 @@ fn wire_panel_resize(list: &ListWindow) {
 /// Keeps the pairing timers alive; dropping it stops them.
 pub(crate) struct PairingTimers {
     _pair: slint::Timer,
-    _vault_watch: Rc<slint::Timer>,
+    _vault_watch: slint::Timer,
     _devices: slint::Timer,
     _pending: slint::Timer,
 }
@@ -330,18 +313,19 @@ impl Panel {
     }
 }
 
-/// Puts this device's pairing code, and its QR, on the lock and list windows. Returns the
-/// device id, or `None` when the daemon would not say.
-pub(crate) fn show_own_code(
-    st: &Syncthing,
-    lock: &LockWindow,
-    list: &ListWindow,
-) -> Option<String> {
+thread_local! {
+    /// This device's id, once a daemon has said it: one that came up late counts too.
+    static MY_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Puts this device's pairing code, and its QR, on the lock and list windows, and keeps the
+/// id the 6-digit code needs.
+pub(crate) fn show_own_code(st: &Syncthing, lock: &LockWindow, list: &ListWindow) {
     let id = match st.device_id() {
         Ok(id) => id,
         Err(e) => {
             diag!("could not read the device id: {e}");
-            return None;
+            return;
         }
     };
     let code = PairingCode::new(&id).encode();
@@ -355,15 +339,14 @@ pub(crate) fn show_own_code(
     list.set_my_pairing_code(SharedString::from(code));
     lock.set_sync_available(true);
     list.set_sync_available(true);
-    Some(id)
+    MY_ID.set(Some(id));
 }
 
 /// The LAN pairing listener: swaps device ids over a 6-digit code. Only started once our own
 /// id is known, since that is what it answers with.
-pub(crate) fn start_lan(my_device_id: Option<&String>) -> Option<Rc<lan_pair::PairListener>> {
-    let id = my_device_id?;
-    match lan_pair::PairListener::start(id.clone()) {
-        Ok(l) => Some(Rc::new(l)),
+fn start_lan(my_device_id: String) -> Option<lan_pair::PairListener> {
+    match lan_pair::PairListener::start(my_device_id) {
+        Ok(l) => Some(l),
         Err(e) => {
             diag!("LAN pairing unavailable, continuing without it: {e}");
             None

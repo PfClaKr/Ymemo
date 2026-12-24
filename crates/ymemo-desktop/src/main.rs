@@ -105,10 +105,11 @@ fn main() -> Result<()> {
     if st.is_none() && Syncthing::find_binary().is_some() {
         sync::start_again_later();
     }
-    let my_device_id = st.as_ref().and_then(|st| pairing::show_own_code(st, &ui.lock, &ui.list));
+    if let Some(st) = &st {
+        pairing::show_own_code(st, &ui.lock, &ui.list);
+    }
     // Dropping this on exit shuts the daemon down.
     let syncthing: Rc<RefCell<Option<Syncthing>>> = Rc::new(RefCell::new(st));
-    let lan = pairing::start_lan(my_device_id.as_ref());
 
     let ctx = Ctx::new(dir.clone(), startup::load_settings(&dir, &syncthing), syncthing.clone());
     ui.list.set_rows(ModelRc::from(ctx.model.clone()));
@@ -156,8 +157,6 @@ fn main() -> Result<()> {
         &ui.list,
         &ui.approve,
         &syncthing,
-        lan.clone(),
-        my_device_id.clone(),
         pairing::VaultOrigin { dir: &vault_dir, created_here: created_here.clone() },
     );
 

@@ -258,7 +258,7 @@ pub(crate) fn wire(
     wire_resize(ui);
     wire_recovery_ack(ctx, ui, unlocked, pending_vault);
     wire_recover(ctx, ui, unlocked);
-    wire_reset(ctx, ui, syncthing);
+    wire_reset(ctx, ui, syncthing, created_here);
 }
 
 /// Open: derive the key from vault.json's salt; a diverged key heals inside open.
@@ -447,17 +447,25 @@ fn wire_recover(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) {
 }
 
 /// Forgotten password, no recovery code: wipe and start over.
-fn wire_reset(ctx: &Ctx, ui: &Ui, syncthing: &Rc<RefCell<Option<Syncthing>>>) {
+fn wire_reset(
+    ctx: &Ctx,
+    ui: &Ui,
+    syncthing: &Rc<RefCell<Option<Syncthing>>>,
+    created_here: &Rc<Cell<bool>>,
+) {
     let lock = &ui.lock;
     let ctx = ctx.clone();
     let lock_weak = lock.as_weak();
     let syncthing = syncthing.clone();
+    let created_here = created_here.clone();
     lock.on_reset_vault(move || {
         let lock = lock_weak.unwrap();
         match reset_vault(&ctx, &syncthing) {
             Ok(()) => {
                 lock.invoke_leave_recovery();
                 lock.invoke_clear_password();
+                // The next vault here may come from another device, which the watch announces.
+                created_here.set(false);
                 lock.set_vault_exists(false);
                 lock.set_has_recovery(false);
                 lock.set_lock_message(SharedString::from(t!("msg.reset_done")));
