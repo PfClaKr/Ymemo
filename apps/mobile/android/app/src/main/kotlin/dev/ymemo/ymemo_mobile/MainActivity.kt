@@ -287,14 +287,20 @@ class MainActivity : FlutterFragmentActivity() {
     private fun watchNetwork() {
         val cm = connectivity() ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
-            private fun push() {
-                val unmetered = isUnmetered()
+            private var last: Boolean? = null
+
+            // Only a flip: capabilities also change with every bar of signal, and each push
+            // has the daemon asked about all of its folders.
+            private fun push(unmetered: Boolean) {
+                if (unmetered == last) return
+                last = unmetered
                 // The callback is not on the UI thread and a MethodChannel must be.
                 runOnUiThread { channel?.invokeMethod("networkChanged", unmetered) }
             }
-            override fun onAvailable(network: Network) = push()
-            override fun onLost(network: Network) = push()
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = push()
+            override fun onAvailable(network: Network) = push(isUnmetered())
+            override fun onLost(network: Network) = push(isUnmetered())
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                push(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
         }
         try {
             cm.registerDefaultNetworkCallback(cb)

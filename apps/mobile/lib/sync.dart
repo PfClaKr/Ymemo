@@ -100,7 +100,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     // Walking out of the house is exactly when this matters, so it is a subscription rather
     // than something checked on the next start.
-    host.onNetworkChanged((_) => applyNetworkPolicy());
+    host.onNetworkChanged((unmetered) => applyNetworkPolicy(unmetered: unmetered));
     _binaryPath = await _findBinary();
     if (_binaryPath == null) {
       notifyListeners(); // available == false; the UI explains it
@@ -226,10 +226,10 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
   ///
   /// Called when the daemon starts, when the network changes and when the switch is flipped —
   /// all three change the answer, and none of them is more authoritative than the others, so
-  /// each just recomputes it.
-  Future<void> applyNetworkPolicy() async {
+  /// each just recomputes it. A network change brings its own answer in [unmetered].
+  Future<void> applyNetworkPolicy({bool? unmetered}) async {
     final wifiOnly = readWifiOnly?.call() ?? false;
-    final shouldPause = wifiOnly && !await host.isUnmetered();
+    final shouldPause = wifiOnly && !(unmetered ?? await host.isUnmetered());
     try {
       await ffi.syncSetPaused(paused: shouldPause);
     } catch (e) {
