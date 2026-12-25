@@ -17,6 +17,28 @@ import 'package:flutter/foundation.dart';
 /// came for its own memo.
 final vaultMerged = ValueNotifier<int>(0);
 
+/// Writes the open editor did not make itself, a merge above all. While there is none, its
+/// memo is as it last read it, and a save need not read every memo to find that out.
+class OtherWrites {
+  OtherWrites._();
+
+  static int _running = 0;
+  static int _done = 0;
+
+  static Future<T> run<T>(Future<T> Function() write) async {
+    _running++;
+    try {
+      return await write();
+    } finally {
+      _running--;
+      _done++;
+    }
+  }
+
+  /// How many there have been, or null while one runs: what is read then may be older than it.
+  static int? get settled => _running == 0 ? _done : null;
+}
+
 class PendingEdits {
   PendingEdits._();
 

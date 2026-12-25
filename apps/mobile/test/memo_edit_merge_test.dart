@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ymemo_mobile/palette.dart';
@@ -15,6 +17,7 @@ class _Strings implements FfiStrings {
 /// The vault as the editor sees it: one map, written by the editor and by "another device".
 class _Vault implements RustLibApi {
   final memos = <String, FfiMemo>{};
+  int reads = 0;
 
   void put(String id, String title, String body, {String color = 'yellow'}) => memos[id] = FfiMemo(
         id: id,
@@ -29,7 +32,10 @@ class _Vault implements RustLibApi {
       );
 
   @override
-  Future<List<FfiMemo>> crateApiMemoList() async => memos.values.toList();
+  Future<List<FfiMemo>> crateApiMemoList() async {
+    reads++;
+    return memos.values.toList();
+  }
 
   @override
   Future<String> crateApiMemoUpsert({String? id, required String title, required String body}) async {
@@ -83,6 +89,33 @@ void main() {
     expect(shown(tester), 'milk\nbread\ntea');
     expect(find.text('shopping'), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('saves read the memos again only after a merge', (tester) async {
+    await open(tester);
+    Future<void> type(String text) async {
+      await tester.enterText(body, text);
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await type('milk\nbread!');
+    vault.reads = 0;
+    await type('milk\nbread!!');
+    await type('milk\nbread!!!');
+    expect(vault.reads, 0);
+
+    // One that is still running, and writes after the save has looked.
+    final merge = Completer<void>();
+    final merged = OtherWrites.run(() => merge.future);
+    await type('milk\nbread');
+    vault.put('a', 'list', 'eggs\nmilk\nbread');
+    await type('milk\nbread?');
+    expect(vault.memos['a']!.body, 'eggs\nmilk\nbread?');
+    vault.put('a', 'list', 'eggs\nmilk\nbread?\ntea');
+    merge.complete();
+    await merged;
+    await type('eggs\nmilk\nbread??');
+    expect(vault.memos['a']!.body, 'eggs\nmilk\nbread??\ntea');
   });
 
   testWidgets('words typed into a memo deleted elsewhere are kept', (tester) async {

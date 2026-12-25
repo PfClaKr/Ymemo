@@ -946,7 +946,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     // Taken before the merge: what lands during it is still new to the next one.
     final logs = _logState();
     try {
-      await syncRebuild();
+      await OtherWrites.run(syncRebuild);
     } catch (e) {
       // A merge failure is not worth interrupting note-taking over; the next tick retries.
       debugPrint('merge failed: $e');

@@ -190,6 +190,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     // that never returns to the list.
     if (closing && widget.isNew && _title.text.trim().isEmpty && _body.text.trim().isEmpty) {
       await memoDiscardIfBlank(id: _id);
+      _writesSeen = null; // gone, should this screen be written in again
     }
   }
 
@@ -303,7 +304,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     try {
       // The offer outlives the editor, whose text is out of date by then.
       if (!mounted) {
-        await attachmentRestore();
+        await OtherWrites.run(attachmentRestore);
         return;
       }
       await _changeBody(attachmentRestore);
@@ -346,6 +347,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       selection: caret.isValid
           ? TextSelection(
               baseOffset: moved(caret.baseOffset), extentOffset: moved(caret.extentOffset))
+    final writes = OtherWrites.settled;
+    if (writes != null && writes == _writesSeen) return true;
           : caret,
     );
   }
@@ -357,11 +360,16 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     final memo = (await memoList()).where((m) => m.id == _id).firstOrNull;
     if (memo == null) return false;
     if (memo.title != _savedTitle) {
+    _writesSeen = writes;
       if (mounted && _title.text == _savedTitle) _title.text = memo.title;
       _savedTitle = memo.title;
     }
+  /// [OtherWrites.settled] when the stored memo was last read; none until the first save.
+  int? _writesSeen;
+
     if (memo.body != _savedBody) _takeBody(memo.body);
     if (memo.color != _savedColor) {
+    _writesSeen = null;
       if (mounted && _color == _savedColor) _showColor(memo.color);
       _savedColor = memo.color;
     }
@@ -576,6 +584,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       final body = _body.text;
       if (exists) {
         await memoUpsert(id: _id, title: title, body: body);
+      _writesSeen = null;
       } else {
         _id = await memoUpsert(title: title, body: body);
         await memoSetColor(id: _id, color: _color);
