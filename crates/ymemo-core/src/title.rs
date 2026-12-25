@@ -24,9 +24,8 @@ pub fn title_line(text: &str) -> &str {
             fence = if fence.is_some() { None } else { Some(tag.is_empty()) };
             continue;
         }
-        let line = line.trim_start();
-        // Left-trimmed first and only then stripped: `# ` has to still have its space when
-        // the hashes are counted, or it is not a heading and the memo is called "#".
+        // Stripped before it is trimmed: a heading starts its line, and `# ` has to still have
+        // its space when the hashes are counted.
         let named = if fence == Some(true) { strip_heading(line) } else { line }.trim();
         // A line with nothing left to it — a heading with no words — names nothing, so the
         // search goes on to the line below rather than leaving the memo blank.
@@ -47,4 +46,16 @@ fn strip_heading(line: &str) -> &str {
         return line;
     }
     line[hashes + 1..].trim_start()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The read view draws an indented hash as it is typed, so it is part of the name.
+    #[test]
+    fn an_indented_hash_is_not_a_heading() {
+        assert_eq!(title_line("```\n  # note\n```"), "# note");
+        assert_eq!(title_line("```\n#  note\n```"), "note");
+    }
 }

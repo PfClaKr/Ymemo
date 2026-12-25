@@ -26,6 +26,11 @@ void main() {
     expect(firstLine(''), '');
   });
 
+  test('an indented hash is not a heading, here or in the note', () {
+    expect(firstLine('```\n  # note\n```'), '# note');
+    expect(firstLine('```\n#  note\n```'), 'note');
+  });
+
   test('a fence is not a name', () {
     // A memo that opens with a code block is about what is inside it.
     expect(firstLine('```rust\nfn main() {}\n```'), 'fn main() {}');

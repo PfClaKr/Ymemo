@@ -33,15 +33,14 @@ String firstLine(String text) {
 String titleLine(String text) {
   bool? fence; // true inside a bare fence, false inside one that named a language
   for (final raw in text.split('\n')) {
-    final left = raw.trimLeft();
-    final tag = fenceTag(left);
+    final tag = fenceTag(raw);
     if (tag != null) {
       fence = fence != null ? null : tag.isEmpty;
       continue;
     }
-    // Left-trimmed first and only then stripped: `# ` has to still have its space when the
-    // hashes are counted, or it is not a heading and the memo is called "#".
-    final named = (fence == true ? _stripHeading(left) : left).trim();
+    // Stripped before it is trimmed: a heading starts its line, and `# ` has to still have its
+    // space when the hashes are counted.
+    final named = (fence == true ? _stripHeading(raw) : raw).trim();
     // A heading with no words names nothing; the line below is asked instead.
     if (named.isNotEmpty) return named;
   }
