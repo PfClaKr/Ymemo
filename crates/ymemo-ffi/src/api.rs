@@ -775,10 +775,13 @@ pub fn memo_discard_if_blank(id: String) -> Result<bool> {
     })
 }
 
-/// Deletes a memo, keeping it for one [`memo_undelete`].
+/// Deletes a memo, keeping it for one [`memo_undelete`]. One another device already deleted
+/// is an error: said to be deleted here, it was offered back with nothing to put back.
 pub fn memo_delete(id: String) -> Result<()> {
-    let removed = with_vault(|v| v.delete(&id))?;
-    remember_delete(removed);
+    let removed = with_vault(|v| {
+        v.delete(&id)?.ok_or_else(|| anyhow!(t!("core.memo_not_found", id = id)))
+    })?;
+    remember_delete(Some(removed));
     Ok(())
 }
 
@@ -1144,10 +1147,13 @@ pub fn group_set_color(id: String, color: String) -> Result<()> {
     })
 }
 
-/// Deletes a group; its memos and subgroups move up instead of being deleted.
+/// Deletes a group; its memos and subgroups move up instead of being deleted. One already
+/// gone is an error, as for [`memo_delete`].
 pub fn group_delete(id: String) -> Result<()> {
-    let removed = with_vault(|v| v.delete_group(&id))?;
-    remember_delete(removed);
+    let removed = with_vault(|v| {
+        v.delete_group(&id)?.ok_or_else(|| anyhow!(t!("core.group_not_found", id = id)))
+    })?;
+    remember_delete(Some(removed));
     Ok(())
 }
 
@@ -1802,6 +1808,27 @@ mod tests {
         assert!(memo_list().unwrap().is_empty());
         vault_close().unwrap();
 
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Deleting what another device already deleted offers nothing back and says so, and the
+    /// undo of the delete before it stays.
+    #[test]
+    fn deleting_what_is_gone_keeps_the_last_undo() {
+        let _guard = lock_vault_for_test();
+        let base = std::env::temp_dir().join(format!("ymemo-ffi-gone-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        let path = |name: &str| base.join(name).to_string_lossy().into_owned();
+        vault_open(path("vault"), path("cache.db"), "pw".into()).unwrap();
+
+        let id = memo_upsert(None, "memo".into(), "".into()).unwrap();
+        memo_delete(id.clone()).unwrap();
+        assert!(memo_delete(id).is_err());
+        assert!(group_delete("gone".into()).is_err());
+        assert!(memo_undelete().unwrap());
+        assert_eq!(memo_list().unwrap().len(), 1);
+
+        vault_close().unwrap();
         std::fs::remove_dir_all(&base).ok();
     }
 

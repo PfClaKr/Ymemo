@@ -116,7 +116,8 @@ Future<String> memoUpsert(
 Future<bool> memoDiscardIfBlank({required String id}) =>
     RustLib.instance.api.crateApiMemoDiscardIfBlank(id: id);
 
-/// Deletes a memo, keeping it for one [`memo_undelete`].
+/// Deletes a memo, keeping it for one [`memo_undelete`]. One another device already deleted
+/// is an error: said to be deleted here, it was offered back with nothing to put back.
 Future<void> memoDelete({required String id}) =>
     RustLib.instance.api.crateApiMemoDelete(id: id);
 
@@ -284,7 +285,8 @@ Future<void> groupRename({required String id, required String name}) =>
 Future<void> groupSetColor({required String id, required String color}) =>
     RustLib.instance.api.crateApiGroupSetColor(id: id, color: color);
 
-/// Deletes a group; its memos and subgroups move up instead of being deleted.
+/// Deletes a group; its memos and subgroups move up instead of being deleted. One already
+/// gone is an error, as for [`memo_delete`].
 Future<void> groupDelete({required String id}) =>
     RustLib.instance.api.crateApiGroupDelete(id: id);
 
