@@ -97,7 +97,8 @@ impl Vault {
 /// If our log does not open under `canonical_key` (already verified against the header),
 /// this looks for the old key among the conflict headers' salts and re-encrypts our log and
 /// the photos sealed under it.
-/// Other devices' logs are left alone; each heals itself.
+/// Other devices' logs are left alone; each heals itself. Returns whether our log is lost: no
+/// key at hand opens anything in it.
 ///
 /// Conflict files are never deleted: a device that has not healed yet may still need its
 /// old salt, and the deletion would sync over and strip that away. Once healed, the log
@@ -107,14 +108,14 @@ pub(super) fn heal_divergent_log(
     device_id: &str,
     password: &[u8],
     canonical_key: &MasterKey,
-) -> Result<()> {
+) -> Result<bool> {
     let own_path = dir.join(LOGS_DIR).join(format!("{device_id}.{LOG_EXT}"));
     if !own_path.exists() {
-        return Ok(()); // no local log, nothing to heal
+        return Ok(false); // no local log, nothing to heal
     }
     // Already opens under the canonical key: healthy, or healed earlier.
     if ChangeLog::open(&own_path, canonical_key.clone()).read_all_strict().is_ok() {
-        return Ok(());
+        return Ok(false);
     }
     // Look for the old key among the conflict headers. Each is unlocked the same way the
     // canonical one is, so a wrapped and an unwrapped header are both candidates.
@@ -125,7 +126,7 @@ pub(super) fn heal_divergent_log(
             BlobStore::open(dir, canonical_key.clone()).adopt(&old_key);
             reencrypt_log(&own_path, &old_key, canonical_key)?;
             crate::diag!("diverged vault key: re-encrypted our log under the canonical key");
-            return Ok(());
+            return Ok(false);
         }
     }
     // Not found: rebuild will just skip this log and merge the others.
@@ -133,7 +134,10 @@ pub(super) fn heal_divergent_log(
         "warning: no key opens our log ({}) — vault.json may have changed unexpectedly",
         own_path.display()
     );
-    Ok(())
+    Ok(match ChangeLog::open(&own_path, canonical_key.clone()).read_all() {
+        Ok(_) => false,
+        Err(e) => !e.is::<std::io::Error>(),
+    })
 }
 
 /// Reads the `vault.json` header.

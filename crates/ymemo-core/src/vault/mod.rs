@@ -164,9 +164,34 @@ impl Vault {
         // salt, and Syncthing's conflict resolution then picks one as canonical. If our log
         // will not open under the canonical key, look for the old salt in the conflict
         // headers and re-encrypt.
-        heal_divergent_log(&dir, &device_id, password, &key)?;
+        let lost = heal_divergent_log(&dir, &device_id, password, &key)?;
+        if !lost {
+            return Self::finish_open(dir, store, key, device_id);
+        }
+        // The other vault had another password. The cache still holds what ours said, until the
+        // rebuild below writes it again from logs that do not.
+        let (groups, memos) = (store.list_groups()?, store.list()?);
+        let mut vault = Self::finish_open(dir, store, key, device_id)?;
+        vault.start_new_log()?;
+        vault.carry_over(&groups, &memos)?;
+        Ok(vault)
+    }
 
-        Self::finish_open(dir, store, key, device_id)
+    /// Writes in the folders and memos the logs do not have.
+    fn carry_over(&mut self, groups: &[Group], memos: &[Memo]) -> Result<()> {
+        for group in groups {
+            if self.store.get_group(&group.id)?.is_none() {
+                self.upsert_group(group)?;
+            }
+        }
+        // Last one first: each that has no place of its own lands on top of the ones before it.
+        for memo in memos.iter().rev() {
+            if self.store.get(&memo.id)?.is_none() {
+                self.upsert(memo)?;
+            }
+        }
+        crate::diag!("our log is lost to another vault's key: its memos were taken from the cache");
+        Ok(())
     }
 
     /// Opens with an already-derived key: the "stay unlocked" path, no password prompt.

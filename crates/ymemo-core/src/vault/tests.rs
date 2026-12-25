@@ -2310,3 +2310,35 @@ fn restoring_a_folder_does_not_put_it_inside_itself() {
     let back = v.store().get_group(&inner.id).unwrap().unwrap();
     assert_eq!((back.name.as_str(), back.parent_id.as_str()), ("inner", ""));
 }
+
+/// Two vaults made apart under **different** passwords: the other header won, and nothing
+/// opens our log any more. What the cache still shows is all there is of our memos.
+#[test]
+fn memos_of_a_vault_with_another_password_are_carried_over() {
+    let dir = temp_dir();
+    let other = temp_dir();
+    let db = std::env::temp_dir().join(format!("ymemo-cache-{}.db", uuid::Uuid::new_v4()));
+    let (folder, mut memo) = (Group::new("ours"), Memo::new("kept", "body"));
+    memo.group_id = folder.id.clone();
+    {
+        let mut v = Vault::create(&dir, b"our password", Store::open(&db).unwrap()).unwrap();
+        v.upsert_group(&folder).unwrap();
+        v.upsert(&memo).unwrap();
+    }
+    drop(Vault::create(&other, b"their password", Store::open_in_memory().unwrap()).unwrap());
+    fs::rename(
+        dir.join(HEADER_FILE),
+        dir.join("vault.sync-conflict-20260101-120000-AAAAAAA.json"),
+    )
+    .unwrap();
+    fs::copy(other.join(HEADER_FILE), dir.join(HEADER_FILE)).unwrap();
+
+    // Twice: carried over into the logs, not only left standing in the cache.
+    for _ in 0..2 {
+        let v = Vault::open(&dir, b"their password", Store::open(&db).unwrap()).unwrap();
+        let kept = v.store().get(&memo.id).unwrap().expect("the memo should be there");
+        assert_eq!((kept.body.as_str(), kept.group_id.as_str()), ("body", folder.id.as_str()));
+        assert_eq!(v.store().list_groups().unwrap().len(), 1);
+    }
+    fs::remove_file(&db).ok();
+}
