@@ -2288,3 +2288,25 @@ fn no_recovery_code_is_issued_into_another_vaults_header() {
 fn hex_that_is_not_even_ascii_is_an_error() {
     assert!(from_hex("a각").is_err());
 }
+
+/// A folder put back to when it stood in one that has since been moved into it.
+#[test]
+fn restoring_a_folder_does_not_put_it_inside_itself() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut outer = Group::new("outer");
+    let mut inner = Group::new("inner");
+    inner.parent_id = outer.id.clone();
+    v.upsert_group(&outer).unwrap();
+    v.upsert_group(&inner).unwrap();
+    inner.parent_id = String::new();
+    inner.name = "renamed".into();
+    v.upsert_group(&inner).unwrap();
+    outer.parent_id = inner.id.clone();
+    v.upsert_group(&outer).unwrap();
+
+    let first = v.history(Entity::Group, &inner.id).unwrap()[0].clone();
+    v.restore(Entity::Group, &inner.id, &first).unwrap();
+    let back = v.store().get_group(&inner.id).unwrap().unwrap();
+    assert_eq!((back.name.as_str(), back.parent_id.as_str()), ("inner", ""));
+}

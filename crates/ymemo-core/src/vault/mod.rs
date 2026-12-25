@@ -404,7 +404,11 @@ impl Vault {
                     g
                 });
                 group.name = revision.field("name").to_string();
-                group.parent_id = revision.field("parent_id").to_string();
+                let parent = revision.field("parent_id");
+                // The folder it stood in may have been moved into it since.
+                if !crate::is_descendant(&self.store.list_groups()?, parent, id) {
+                    group.parent_id = parent.to_string();
+                }
                 group.color = non_empty(revision.field("color"), crate::DEFAULT_COLOR);
                 group.created_at = revision.field("created_at").parse().unwrap_or(group.created_at);
                 group.updated_at = now;
