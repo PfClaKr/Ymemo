@@ -229,7 +229,11 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingAction = readAction(intent)
+        // Back from the recent apps, or after Android killed the app, the intent is the one it
+        // was first started with: what was shared then would be written down once more.
+        val again = savedInstanceState != null ||
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        pendingAction = if (again) null else readAction(intent)
         watchNetwork()
     }
 
@@ -318,9 +322,8 @@ class MainActivity : FlutterFragmentActivity() {
      * template and can differ only by the extras of their fill-in intent. Shortcuts cannot
      * carry extras at all, so those arrive as actions of their own and are mapped here.
      *
-     * Consumed as it is read. Android hands the same intent back when it recreates the
-     * activity after the process was killed, and "new memo" happening twice would leave an
-     * empty memo behind every time.
+     * Consumed as it is read, for an activity recreated in the same process; what Android
+     * keeps of it is untouched by that, which `onCreate` looks out for.
      */
     private fun readAction(intent: Intent?): Map<String, String>? {
         if (intent == null) return null
