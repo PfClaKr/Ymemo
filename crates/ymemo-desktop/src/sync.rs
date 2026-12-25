@@ -71,6 +71,7 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
                     }
                     w.window().request_redraw();
                 }
+                let mut gone = Vec::new();
                 // Push remote changes into open stickies, except ones being edited.
                 for (id, entry) in ctx.stickies.borrow().iter() {
                     if entry.dirty.get() {
@@ -104,12 +105,17 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
                             }
                             entry.window.window().request_redraw();
                         }
-                        // Deleted elsewhere: just hide it; removal happens on close.
-                        Ok(None) => {
-                            let _ = entry.window.hide();
-                        }
+                        Ok(None) => gone.push(id.clone()),
                         Err(e) => diag!("could not read the memo: {e}"),
                     }
+                }
+                // Deleted elsewhere: closed for good, as its own × would. Only hidden, it kept
+                // its photos in memory, and with no tray the app ran on with no window.
+                for id in &gone {
+                    crate::sticky::close_sticky(&ctx.stickies, id);
+                }
+                if !gone.is_empty() {
+                    crate::sticky::quit_if_last_window(&ctx);
                 }
             }
             Err(e) => diag!("merge failed: {e}"),
