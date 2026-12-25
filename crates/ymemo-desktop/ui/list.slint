@@ -1231,8 +1231,12 @@ export component ListWindow inherits Window {
                 // list or a touchpad was the fiddliest thing in the window. Last child, so it
                 // sits on top; it takes only the right button and lets everything else through
                 // to the row below.
-                ContextMenuArea {
+                row-menu := ContextMenuArea {
                     enabled: root.editing-id != row.id;
+                    // A sync can put another memo in this place while the menu is open, and
+                    // Delete would then take that one.
+                    property <string> shown: row.id;
+                    changed shown => { row-menu.close(); }
                     Menu {
                         if !row.is-group: MenuItem {
                             title: Strings.ui_list_menu_open;
