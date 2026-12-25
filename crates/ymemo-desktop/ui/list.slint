@@ -305,6 +305,18 @@ export component ListWindow inherits Window {
                 root.want-find = true;
                 return accept;
             }
+            // Take the delete back. Only while the bar is up — this is that bar's button, not
+            // an undo history, and a Ctrl+Z that silently did nothing would suggest there was
+            // one.
+            if (ev.modifiers.control && ev.text.to-lowercase() == "z" && root.undo-message != "") {
+                root.undo-delete();
+                return accept;
+            }
+            // The rest act on the selected row, which the device panel hides: Delete there took
+            // a memo nobody could see.
+            if (root.show-sync) {
+                return reject;
+            }
             // Walking the list without the mouse. The find box gets these first while it has
             // the caret, which is what lets someone type a search and then step through what
             // came back.
@@ -331,13 +343,6 @@ export component ListWindow inherits Window {
                 root.commit-edit();
                 root.delete-row(root.rows[root.selected].id,
                                 root.rows[root.selected].is-group);
-                return accept;
-            }
-            // Take the delete back. Only while the bar is up — this is that bar's button, not
-            // an undo history, and a Ctrl+Z that silently did nothing would suggest there was
-            // one.
-            if (ev.modifiers.control && ev.text.to-lowercase() == "z" && root.undo-message != "") {
-                root.undo-delete();
                 return accept;
             }
             // The ends of the list, for the same reason every list has them.
