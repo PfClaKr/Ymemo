@@ -124,6 +124,22 @@ void main() {
     }
   }
 
+  testWidgets('a photo in the writing scrolls with its words', (tester) async {
+    vault
+      ..body = 'one\n\n\n\n${List.filled(200, 'more').join('\n')}'
+      ..put(width: 4000);
+    await tester.pumpWidget(MaterialApp(
+      home: MemoEditScreen(
+          strings: _Strings(), id: 'a', title: 't', body: vault.body, color: 'yellow'),
+    ));
+    await tester.pump();
+    await tester.pump();
+    final top = tester.getTopLeft(find.byType(Image)).dy;
+    tester.widget<TextField>(body).scrollController!.jumpTo(30);
+    await tester.pump();
+    expect(tester.getTopLeft(find.byType(Image)).dy, top - 30);
+  });
+
   testWidgets('a double tap on the remove button leaves the writing alone', (tester) async {
     await open(tester);
     await tester.tap(find.byIcon(Icons.close));

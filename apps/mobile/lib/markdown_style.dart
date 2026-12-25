@@ -221,9 +221,12 @@ class CodeBlockPainter extends CustomPainter {
   final double inset;
   final List<TextRange> ranges;
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (ranges.isEmpty) return;
+  /// Top and bottom of each block, kept: scrolling repaints this every frame, and laying the
+  /// whole memo out again each time is what made a long one stutter.
+  List<(double, double)>? _bands;
+  double _bandsWidth = 0;
+
+  List<(double, double)> _measure(double width) {
     final base = text.style;
     final painter = TextPainter(
       text: text,
@@ -234,10 +237,8 @@ class CodeBlockPainter extends CustomPainter {
       // heading line came out taller here than on screen and every block under it was
       // painted half a line low.
       strutStyle: base == null ? null : StrutStyle.fromTextStyle(base, forceStrutHeight: true),
-    )..layout(maxWidth: size.width);
-    final controller = scroll;
-    final dy = controller != null && controller.hasClients ? controller.offset : 0.0;
-    final paint = Paint()..color = color;
+    )..layout(maxWidth: width);
+    final bands = <(double, double)>[];
     for (final range in ranges) {
       final boxes = painter.getBoxesForSelection(
         TextSelection(baseOffset: range.start, extentOffset: range.end),
@@ -245,13 +246,30 @@ class CodeBlockPainter extends CustomPainter {
       if (boxes.isEmpty) continue;
       final top = boxes.map((b) => b.top).reduce(math.min);
       final bottom = boxes.map((b) => b.bottom).reduce(math.max);
+      bands.add((top, bottom));
+    }
+    painter.dispose();
+    return bands;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (ranges.isEmpty) return;
+    var bands = _bands;
+    if (bands == null || _bandsWidth != size.width) {
+      bands = _bands = _measure(size.width);
+      _bandsWidth = size.width;
+    }
+    final controller = scroll;
+    final dy = controller != null && controller.hasClients ? controller.offset : 0.0;
+    final paint = Paint()..color = color;
+    for (final (top, bottom) in bands) {
       canvas.drawRRect(
         RRect.fromLTRBR(-inset, top - dy - 2, size.width + inset, bottom - dy + 2,
             const Radius.circular(6)),
         paint,
       );
     }
-    painter.dispose();
   }
 
   @override

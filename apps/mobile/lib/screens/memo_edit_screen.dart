@@ -235,14 +235,6 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     _bodyFocus.addListener(() {
       if (mounted) setState(() {});
     });
-    // A photo standing in the writing is drawn at a height measured from the top of the text,
-    // so it has to be redrawn when the text scrolls under it — otherwise it stays where it is
-    // while its words move away.
-    _bodyScrollCtl.addListener(() {
-      if (mounted && _photos.any((p) => p.mode == FfiPhotoMode.inWriting)) {
-        setState(() {});
-      }
-    });
     _body.addListener(() {
       if (!_photos.any((p) => p.mode == FfiPhotoMode.inWriting)) return;
       _followTimer?.cancel();
@@ -347,8 +339,6 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       selection: caret.isValid
           ? TextSelection(
               baseOffset: moved(caret.baseOffset), extentOffset: moved(caret.extentOffset))
-    final writes = OtherWrites.settled;
-    if (writes != null && writes == _writesSeen) return true;
           : caret,
     );
   }
@@ -357,27 +347,29 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// the whole text, and would put the old words back over theirs. False when the memo is
   /// gone, deleted on another device.
   Future<bool> _mergeStored() async {
+    final writes = OtherWrites.settled;
+    if (writes != null && writes == _writesSeen) return true;
     final memo = (await memoList()).where((m) => m.id == _id).firstOrNull;
     if (memo == null) return false;
     if (memo.title != _savedTitle) {
-    _writesSeen = writes;
       if (mounted && _title.text == _savedTitle) _title.text = memo.title;
       _savedTitle = memo.title;
     }
-  /// [OtherWrites.settled] when the stored memo was last read; none until the first save.
-  int? _writesSeen;
-
     if (memo.body != _savedBody) _takeBody(memo.body);
     if (memo.color != _savedColor) {
-    _writesSeen = null;
       if (mounted && _color == _savedColor) _showColor(memo.color);
       _savedColor = memo.color;
     }
+    _writesSeen = writes;
     return true;
   }
 
+  /// [OtherWrites.settled] when the stored memo was last read; none until the first save.
+  int? _writesSeen;
+
   /// A merge has just run: shows what it brought, the words and the photos.
   Future<void> _onMerged() async {
+    _writesSeen = null;
     try {
       await _inOrder(_mergeStored);
     } catch (e) {
@@ -584,7 +576,6 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       final body = _body.text;
       if (exists) {
         await memoUpsert(id: _id, title: title, body: body);
-      _writesSeen = null;
       } else {
         _id = await memoUpsert(title: title, body: body);
         await memoSetColor(id: _id, color: _color);
@@ -593,6 +584,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       _savedBody = body;
       return true;
     } catch (e) {
+      _writesSeen = null;
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return false;
     }
@@ -797,19 +789,25 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                 children: [
                                   // Each code block's background, the width of the field,
                                   // under it and scrolled with it. On the text itself it
-                                  // stopped at the end of every line's letters.
+                                  // stopped at the end of every line's letters. Typing
+                                  // rebuilds only this, or it stayed where a block had been.
                                   Positioned.fill(
-                                    child: CustomPaint(
-                                      painter: CodeBlockPainter(
-                                        source: _body.text,
-                                        text: _body.buildTextSpan(
-                                          context: context,
-                                          style: _bodyStyle,
-                                          withComposing: false,
+                                    child: ListenableBuilder(
+                                      listenable: _body,
+                                      builder: (context, _) => CustomPaint(
+                                        painter: CodeBlockPainter(
+                                          source: _body.text,
+                                          text: _body.text.contains('```')
+                                              ? _body.buildTextSpan(
+                                                  context: context,
+                                                  style: _bodyStyle,
+                                                  withComposing: false,
+                                                )
+                                              : const TextSpan(),
+                                          textScaler: MediaQuery.textScalerOf(context),
+                                          color: _body.codeBackground,
+                                          scroll: _bodyScrollCtl,
                                         ),
-                                        textScaler: MediaQuery.textScalerOf(context),
-                                        color: _body.codeBackground,
-                                        scroll: _bodyScrollCtl,
                                       ),
                                     ),
                                   ),
@@ -846,29 +844,38 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                   // wrapped is one line in the text and two on the screen —
                                   // and the scroll offset keeps the picture with its words
                                   // once the note is longer than the screen.
-                                  for (final photo in inWriting)
-                                    NotePhoto(
+                                  for (final (photo, top) in [
+                                    for (final photo in inWriting)
+                                      (
+                                        photo,
+                                        _writingHeight(
+                                          _linesBefore(_body.text, photo.anchorLine),
+                                          canvas.width,
+                                        )
+                                      )
+                                  ])
+                                    // Measured once, then only moved while the text scrolls:
+                                    // measuring on every frame made a long memo stutter.
+                                    ListenableBuilder(
                                       key: ValueKey(photo.id),
-                                      strings: widget.strings,
-                                      attachment: photo,
-                                      inWriting: true,
-                                      placeAt: _writingHeight(
-                                            _linesBefore(
-                                                _body.text, photo.anchorLine),
-                                            canvas.width,
-                                          ) -
-                                          _bodyScroll,
-                                      canvas: canvas,
-                                      baseFont: baseFont,
-                                      ink: ink,
-                                      selected: _selectedPhoto == photo.id,
-                                      onSelect: () =>
-                                          setState(() => _selectedPhoto = photo.id),
-                                      onChanged: _reloadPhotos,
-                                      onRemove: () => _removePhoto(photo),
-                                      onMove: (into) =>
-                                          _movePhoto(photo, intoWriting: into),
-                                      onResize: (width) => _resizePhoto(photo, width),
+                                      listenable: _bodyScrollCtl,
+                                      builder: (context, _) => NotePhoto(
+                                        strings: widget.strings,
+                                        attachment: photo,
+                                        inWriting: true,
+                                        placeAt: top - _bodyScroll,
+                                        canvas: canvas,
+                                        baseFont: baseFont,
+                                        ink: ink,
+                                        selected: _selectedPhoto == photo.id,
+                                        onSelect: () =>
+                                            setState(() => _selectedPhoto = photo.id),
+                                        onChanged: _reloadPhotos,
+                                        onRemove: () => _removePhoto(photo),
+                                        onMove: (into) =>
+                                            _movePhoto(photo, intoWriting: into),
+                                        onResize: (width) => _resizePhoto(photo, width),
+                                      ),
                                     ),
                                   for (final photo in floating)
                                     NotePhoto(
