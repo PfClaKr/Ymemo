@@ -42,6 +42,7 @@ class _Syntax {
     required this.quotes,
     required this.keywords,
     this.tags = false,
+    this.hashAnywhere = false,
   });
   final List<String> lineComment;
   final List<String>? blockComment; // [open, close]
@@ -51,6 +52,9 @@ class _Syntax {
   /// Markup: the word after a `<` or `</` is the name of a tag, and reads as one. A tag name
   /// is not a word from a fixed list, so this is a rule rather than a keyword set.
   final bool tags;
+
+  /// Whether a `#` starts a comment even in the middle of a word.
+  final bool hashAnywhere;
 }
 
 const _rustish = {
@@ -141,7 +145,11 @@ _Syntax? _syntaxFor(String lang) {
     case 'py':
     case 'python':
       return const _Syntax(
-          lineComment: ['#'], blockComment: null, quotes: ['"', "'"], keywords: _pyish);
+          lineComment: ['#'],
+          blockComment: null,
+          quotes: ['"', "'"],
+          keywords: _pyish,
+          hashAnywhere: true);
     case 'sh':
     case 'bash':
     case 'zsh':
@@ -179,6 +187,8 @@ _Syntax? _syntaxFor(String lang) {
           keywords: {},
           tags: true);
     case 'css':
+      return const _Syntax(
+          lineComment: [], blockComment: ['/*', '*/'], quotes: ['"', "'"], keywords: {});
     case 'scss':
       return const _Syntax(
           lineComment: ['//'],
@@ -241,7 +251,10 @@ class CodeScanner {
         continue;
       }
 
-      if (syntax.lineComment.any((p) => line.startsWith(p, i))) {
+      // Only Python reads a `#` inside a word as the start of a comment.
+      bool starts(String p) =>
+          line.startsWith(p, i) && (p != '#' || syntax.hashAnywhere || !_joinedToAWord(line, i));
+      if (syntax.lineComment.any(starts)) {
         flush(i);
         runs.add(CodeRun(line.length - i, CodeKind.comment));
         return runs;
@@ -311,6 +324,10 @@ int _stringEnd(String line, int start, String quote) {
   }
   return line.length;
 }
+
+/// Whether there is something other than a space or `;` right before [at].
+bool _joinedToAWord(String line, int at) =>
+    at > 0 && line[at - 1] != ';' && line[at - 1].trim().isNotEmpty;
 
 int _wordEnd(String line, int start, bool Function(String) keep) {
   var i = start;

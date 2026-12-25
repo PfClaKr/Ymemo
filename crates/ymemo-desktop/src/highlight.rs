@@ -49,6 +49,8 @@ struct Syntax {
     /// Markup: the word after a `<` or `</` is the name of a tag, and reads as one. A tag
     /// name is not a word from a fixed list, so this is a rule rather than a keyword set.
     tags: bool,
+    /// Whether a `#` starts a comment even in the middle of a word.
+    hash_anywhere: bool,
 }
 
 const RUSTISH: &[&str] = &[
@@ -132,10 +134,12 @@ fn syntax(lang: &str) -> Option<Syntax> {
         "html" | "xml" | "svg" | "xhtml" => {
             (&[], Some(("<!--", "-->")), &['"', '\''], &[], true)
         }
-        "css" | "scss" => (&["//"], Some(("/*", "*/")), &['"', '\''], &[], false),
+        "css" => (&[], Some(("/*", "*/")), &['"', '\''], &[], false),
+        "scss" => (&["//"], Some(("/*", "*/")), &['"', '\''], &[], false),
         _ => return None,
     };
-    Some(Syntax { line_comment, block_comment, quotes, keywords, tags })
+    let hash_anywhere = matches!(lang.trim().to_ascii_lowercase().as_str(), "py" | "python");
+    Some(Syntax { line_comment, block_comment, quotes, keywords, tags, hash_anywhere })
 }
 
 /// Splits code into coloured lines. `lang` is whatever followed the opening fence.
@@ -211,7 +215,9 @@ fn scan<'a>(line: &'a str, syntax: &Syntax, in_block: &mut bool) -> Vec<(&'a str
             }
         }
 
-        if syntax.line_comment.iter().any(|p| rest.starts_with(p)) {
+        // Only Python reads a `#` inside a word as the start of a comment.
+        let starts = |p: &str| p != "#" || syntax.hash_anywhere || !joined_to_a_word(line, i);
+        if syntax.line_comment.iter().any(|p| rest.starts_with(p) && starts(p)) {
             flush(&mut out, line, plain_from, i);
             out.push((rest, Kind::Comment));
             return out;
@@ -292,6 +298,11 @@ fn word_end(line: &str, start: usize, keep: impl Fn(char) -> bool) -> usize {
         .unwrap_or(line.len())
 }
 
+/// Whether there is something other than a space or `;` right before `at`.
+fn joined_to_a_word(line: &str, at: usize) -> bool {
+    line[..at].chars().next_back().is_some_and(|c| !c.is_whitespace() && c != ';')
+}
+
 /// Whether the character at `at` continues a word, so `utf8` is not read as the number 8.
 fn starts_inside_word(line: &str, at: usize) -> bool {
     line[..at]
@@ -338,6 +349,22 @@ mod tests {
         assert!(got.contains(&("42", Kind::Number)));
         assert!(got.contains(&("// note", Kind::Comment)));
         assert!(runs("s = \"hi\"", "python").contains(&("\"hi\"", Kind::String)));
+    }
+
+    /// A `#` inside a word is a letter of it, and plain CSS has no `//`: an address in either
+    /// was greyed out from there to the end of the line. Same cases as the phone's test.
+    #[test]
+    fn an_address_does_not_start_a_comment() {
+        let comments = |line: &str, lang: &str| -> Vec<String> {
+            let of = runs(line, lang).into_iter().filter(|(_, k)| *k == Kind::Comment);
+            of.map(|(t, _)| t.to_string()).collect()
+        };
+        assert!(comments("url: http://a.b/#top", "yaml").is_empty());
+        assert!(comments("echo ${#list[@]} $#", "sh").is_empty());
+        assert!(comments("a { background: url(http://a.b/c.png); }", "css").is_empty());
+        assert_eq!(comments("ls # all", "sh"), ["# all"]);
+        assert_eq!(comments("x = 1# one", "python"), ["# one"]);
+        assert_eq!(comments("$a: 1; // one", "scss"), ["// one"]);
     }
 
     /// A word that merely contains a keyword is not one, and a digit inside a name is not a

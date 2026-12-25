@@ -167,6 +167,19 @@ void main() {
       expect(runs('s = "hi"', 'python'), contains(('"hi"', CodeKind.string)));
     });
 
+    test('an address does not start a comment', () {
+      List<String> comments(String line, String lang) => [
+            for (final (text, kind) in runs(line, lang))
+              if (kind == CodeKind.comment) text
+          ];
+      expect(comments('url: http://a.b/#top', 'yaml'), isEmpty);
+      expect(comments(r'echo ${#list[@]} $#', 'sh'), isEmpty);
+      expect(comments('a { background: url(http://a.b/c.png); }', 'css'), isEmpty);
+      expect(comments('ls # all', 'sh'), ['# all']);
+      expect(comments('x = 1# one', 'python'), ['# one']);
+      expect(comments(r'$a: 1; // one', 'scss'), ['// one']);
+    });
+
     test('only whole words count', () {
       expect(runs('letter = 1', 'rust'), isNot(contains(('let', CodeKind.keyword))));
       expect(runs('utf8 = 1', 'rust'), isNot(contains(('8', CodeKind.number))));
