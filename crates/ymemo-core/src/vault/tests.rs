@@ -2258,3 +2258,12 @@ fn opening_starts_from_the_snapshot_only_while_the_logs_go_on_from_it() {
     assert_eq!(v.device_id(), device, "nothing is missing, so our log goes on");
     fs::remove_dir_all(&dir).ok();
 }
+
+/// Picking a picture takes a while, and another device can delete the memo in it.
+#[test]
+fn a_photo_for_a_memo_that_is_gone_is_refused() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    assert!(v.attach("gone", b"picture", "p.png", "image/png", 1, 1).is_err());
+    assert!(!v.store().memos_with_attachments().unwrap().contains("gone"));
+}
