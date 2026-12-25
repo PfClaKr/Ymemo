@@ -16,8 +16,8 @@
 // different salt and the two would never converge.
 
 import 'dart:async';
-import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 
 import 'errors.dart';
@@ -259,13 +259,29 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       // Offline or shutting down; the next tick tries again.
       debugPrint('could not read the pending devices: $e');
+      await _reviveIfGone();
       return;
     }
+    _unanswered = 0;
     if (!running) return; // stopped while asking
     final same = next.length == _pending.length &&
         List.generate(next.length, (i) => next[i].id == _pending[i].id).every((v) => v);
     _pending = next;
     if (!same) notifyListeners();
+  }
+
+  int _unanswered = 0;
+  DateTime? _revivedAt;
+
+  /// Starts the daemon again once it has stopped answering. Until the app was left and come
+  /// back to, a dead one kept showing as running. At most once a minute.
+  Future<void> _reviveIfGone() async {
+    if (!_wanted || _starting || ++_unanswered < 3) return;
+    final last = _revivedAt, now = DateTime.now();
+    if (last != null && now.difference(last) < const Duration(minutes: 1)) return;
+    _revivedAt = now;
+    _unanswered = 0;
+    await start();
   }
 
   /// Re-registers the vault directory with the daemon.
@@ -376,7 +392,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The daemon's path, or null where there is none to run.
   Future<String?> _findBinary() async {
-    if (!Platform.isAndroid) return null; // iOS cannot exec a bundled binary at all
+    if (defaultTargetPlatform != TargetPlatform.android) return null; // iOS cannot exec a bundled binary at all
     return host.syncBinaryPath();
   }
 }
