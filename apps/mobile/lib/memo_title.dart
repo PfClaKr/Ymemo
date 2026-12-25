@@ -84,7 +84,8 @@ String rowPreview(FfiMemo memo) {
     if (first) {
       first = false;
       final named = line.replaceFirst(RegExp(r'^#+'), '').trim();
-      if (memo.title.isEmpty || named.startsWith(memo.title.trim())) continue;
+      final title = memo.title.trim();
+      if (title.isEmpty || named == title || firstLine(memo.body).trim() == title) continue;
     }
     if (out.isNotEmpty) out.write(' ');
     out.write(_plainLine(line));

@@ -6,10 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ymemo_mobile/memo_title.dart';
 import 'package:ymemo_mobile/src/rust/api.dart';
 
-/// A memo with no title of its own, which is when any of this applies.
-FfiMemo _memo(String body) => FfiMemo(
+/// A memo, with no title of its own unless one is given.
+FfiMemo _memo(String body, {String title = ''}) => FfiMemo(
       id: 'id',
-      title: '',
+      title: title,
       body: body,
       color: 'yellow',
       opacity: 100,
@@ -76,6 +76,9 @@ void main() {
       hasPhoto: false,
     );
     expect(rowPreview(titled), '결정 사항 배포는 금요일');
+    // Beginning with the title's word does not make a line the title; being cut to it does.
+    expect(rowPreview(_memo('회의실 예약하기\n2층', title: '회의')), '회의실 예약하기 2층');
+    expect(rowPreview(_memo('${'가' * 60}\n다음', title: '가' * 40)), '다음');
     expect(rowPreview(_memo('코드\n```rust\nfn main() {}\n```')), 'fn main() {}');
   });
 

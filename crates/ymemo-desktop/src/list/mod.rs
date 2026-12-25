@@ -618,7 +618,9 @@ fn preview_of(memo: &Memo, title: &str) -> String {
         }
         if std::mem::take(&mut first) {
             let named = line.trim_start_matches('#').trim();
-            if memo.title.is_empty() || (!title.is_empty() && named.starts_with(title.trim())) {
+            let title = title.trim();
+            let derived = crate::sticky::derive_title(&memo.body);
+            if memo.title.is_empty() || (!title.is_empty() && (named == title || derived.trim() == title)) {
                 continue;
             }
         }
@@ -822,6 +824,13 @@ mod tests {
         assert_eq!(preview_of(&memo, "장보기"), "우유 계란");
         let titled = Memo::new("회의", "결정 사항\n배포는 금요일");
         assert_eq!(preview_of(&titled, "회의"), "결정 사항 배포는 금요일");
+        // Beginning with the title's word does not make a line the title.
+        let titled = Memo::new("회의", "회의실 예약하기\n2층");
+        assert_eq!(preview_of(&titled, "회의"), "회의실 예약하기 2층");
+        // One the title was cut from is.
+        let long = "가".repeat(60);
+        let cut = Memo::new(crate::sticky::derive_title(&long), format!("{long}\n다음"));
+        assert_eq!(preview_of(&cut, &cut.title), "다음");
     }
 
     /// A single-mark pair that wraps a word goes, as `**` already did; one that is part of the
