@@ -273,17 +273,18 @@ class _LockScreenState extends State<LockScreen> {
     }
   }
 
+  /// As on the desktop: pressed over empty fields the button did nothing and said nothing.
+  bool get _canRecover =>
+      _recoveryCode.text.isNotEmpty &&
+      !_tooShort(_recoveryPassword.text) &&
+      _recoveryPassword.text == _recoveryConfirm.text;
+
   /// Sets a new password from the recovery code, then unlocks with it.
   ///
   /// Only the header is rewritten, so a wrong code costs one Argon2id run and leaves the
   /// vault exactly as it was.
   Future<void> _recover() async {
-    if (_recoveryCode.text.isEmpty ||
-        _tooShort(_recoveryPassword.text) ||
-        _recoveryPassword.text != _recoveryConfirm.text ||
-        _busy) {
-      return;
-    }
+    if (!_canRecover || _busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -331,6 +332,7 @@ class _LockScreenState extends State<LockScreen> {
       if (widget.settings.value.biometricUnlock) await widget.settings.biometricOff();
       if (mounted) setState(() => _biometricReady = false);
       _leaveRecovery();
+      _password.clear(); // the one that did not open it, or it stood in the new vault's field
       // Empty and shared with nobody, for the "link to another device" that may come next.
       try {
         await widget.sync.ensureFolder();
@@ -430,6 +432,12 @@ class _LockScreenState extends State<LockScreen> {
   List<Widget> _setupPanel(FfiStrings s) => [
         _Wordmark(locked: _vaultExists),
         const SizedBox(height: 20),
+        // After a reset, which ends on this panel: it said nothing about having worked.
+        if (_notice != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Text(_notice!, textAlign: TextAlign.center),
+          ),
         Text(s.setupQuestion, style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 12),
         _SetupChoice(
@@ -567,6 +575,7 @@ class _LockScreenState extends State<LockScreen> {
             enableSuggestions: false,
             decoration: InputDecoration(labelText: s.recoveryCode),
             textInputAction: TextInputAction.next,
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 8),
           TextField(
@@ -600,7 +609,7 @@ class _LockScreenState extends State<LockScreen> {
               minimumSize: const Size.fromHeight(52),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             ),
-            onPressed: _busy ? null : _recover,
+            onPressed: _busy || !_canRecover ? null : _recover,
             child: Text(s.resetPassword),
           ),
         ] else
