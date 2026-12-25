@@ -61,7 +61,7 @@ pub fn markdown_zip(vault: &Vault) -> Result<Vec<u8>> {
     for memo in &memos {
         let dir = folder_path.get(&memo.group_id).unwrap_or(&root).clone();
         let base = unique(&mut taken, &dir, &memo_name(memo), ".md");
-        let mut text = memo.body.clone();
+        let mut text = full_text(memo);
         let photos = store.attachments_of(&memo.id)?;
         let mut links = Vec::new();
         for (i, a) in photos.iter().enumerate() {
@@ -82,6 +82,18 @@ pub fn markdown_zip(vault: &Vault) -> Result<Vec<u8>> {
         zip.add(&format!("{dir}/{base}.md"), text.as_bytes(), memo.updated_at);
     }
     Ok(zip.finish())
+}
+
+/// What goes in a memo's file. The title is the file's name; where that cannot say it all, it
+/// is written above the text too.
+fn full_text(memo: &Memo) -> String {
+    let title = memo.title.trim();
+    let said = title == safe_name(title) || memo.body.lines().next().is_some_and(|l| l.trim() == title);
+    if said {
+        memo.body.clone()
+    } else {
+        format!("# {title}\n\n{}", memo.body)
+    }
 }
 
 /// A file name for a memo: its title, or its first line, or the word for "untitled".
@@ -346,6 +358,28 @@ mod tests {
         assert!(files.contains_key("집/할 일 (2).md"));
         assert!(files.contains_key(&format!("집/{}/점.md", t!("core.export_untitled"))));
         assert_eq!(files.len(), 6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file name has less room than a title and refuses some of its characters.
+    #[test]
+    fn a_title_the_file_name_cannot_hold_is_in_the_text() {
+        let dir = std::env::temp_dir().join(format!("ymemo-export-{}", uuid::Uuid::new_v4()));
+        let mut v = Vault::create(dir.join("vault"), b"pw", Store::open_in_memory().unwrap()).unwrap();
+        let long = "가".repeat(120);
+        v.upsert(&Memo::new(long.as_str(), "본문")).unwrap();
+        v.upsert(&Memo::new("9/3 회의?", "본문")).unwrap();
+        v.upsert(&Memo::new("그대로", "본문")).unwrap();
+        v.upsert(&Memo::new("a/b", "a/b\n본문")).unwrap();
+        let mut texts: Vec<String> = entries(&markdown_zip(&v).unwrap())
+            .into_values()
+            .map(|b| String::from_utf8(b).unwrap())
+            .collect();
+        texts.sort();
+        let mut want =
+            [format!("# {long}\n\n본문"), "# 9/3 회의?\n\n본문".into(), "본문".into(), "a/b\n본문".into()];
+        want.sort();
+        assert_eq!(texts, want);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
