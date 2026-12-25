@@ -269,18 +269,28 @@ impl Vault {
         let first_touched =
             old.as_bytes()[..head].iter().filter(|b| **b == b'\n').count() as i64;
         let moved = line_count(new) as i64 - line_count(old) as i64;
-        if moved == 0 {
-            return Ok(());
-        }
+        // Where what is the same at the end begins again, in `new`.
+        let tail = old.as_bytes()[head..]
+            .iter()
+            .rev()
+            .zip(new.as_bytes()[head..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let written_to = new.len() - tail;
         for mut a in self.store.attachments_of(memo_id)? {
-            if a.mode() != crate::PhotoMode::Inline
-                || a.anchor_line <= first_touched
-                || except == Some(a.id.as_str())
-            {
+            if a.mode() != crate::PhotoMode::Inline || except == Some(a.id.as_str()) {
                 continue;
             }
-            a.anchor_line = (a.anchor_line + moved).max(first_touched);
-            self.upsert_attachment(&a)?;
+            let was = a.anchor_line;
+            if was > first_touched {
+                a.anchor_line = (was + moved).max(first_touched);
+            }
+            if blank_line(old, was) {
+                a.anchor_line = below_written(new, a.anchor_line, written_to);
+            }
+            if a.anchor_line != was {
+                self.upsert_attachment(&a)?;
+            }
         }
         Ok(())
     }
@@ -352,6 +362,20 @@ pub(super) fn line_count(body: &str) -> usize {
         return 0;
     }
     body.lines().count()
+}
+
+fn blank_line(body: &str, n: i64) -> bool {
+    body.lines().nth(n.max(0) as usize).is_some_and(|l| l.trim().is_empty())
+}
+
+/// The first blank line from `line` on, past what was just written there (up to the byte
+/// `written_to`): a photo standing on `line` would cover those words. `line` if there is none.
+fn below_written(body: &str, line: i64, written_to: usize) -> i64 {
+    let mut at = line;
+    while line_offset(body, at.max(0) as usize) < written_to && !blank_line(body, at) {
+        at += 1;
+    }
+    if blank_line(body, at) { at } else { line }
 }
 
 /// The byte offset where line `n` begins, or the end of `body` when there are fewer.

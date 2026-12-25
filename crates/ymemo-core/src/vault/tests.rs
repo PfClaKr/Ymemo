@@ -1645,6 +1645,29 @@ fn opening_a_line_above_a_photo_moves_it_down() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// Return at the end of the line above a photo, then words: they went in under the picture,
+/// which stayed on the line they were written on.
+#[test]
+fn words_written_right_above_a_photo_are_not_under_it() {
+    let mut v = Vault::create(temp_dir(), b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut memo = Memo::new("", "one\ntwo\n\nthree");
+    v.upsert(&memo).unwrap();
+    let a = v.attach(&memo.id, b"a", "a.png", "image/png", 10, 10).unwrap();
+    v.place_attachment_in_writing(&a.id, 1, 2).unwrap();
+    let mut write = |body: &str| {
+        memo.body = body.into();
+        v.upsert(&memo).unwrap();
+        v.store().get_attachment(&a.id).unwrap().unwrap().anchor_line
+    };
+    // Saved after the return, or only once the words are there.
+    assert_eq!(write("one\n\n\n\ntwo\n\nthree"), 1);
+    assert_eq!(write("one\n사\n\n\ntwo\n\nthree"), 2);
+    assert_eq!(write("one\n사과\n배\n\n\ntwo\n\nthree"), 3);
+    assert_eq!(write("one\n사과\n배\n\n\ntwo!\n\nthree"), 3);
+    // Its room deleted, it does not wander off to the next blank line.
+    assert_eq!(write("one\n사과\n배\ntwo!\n\nthree"), 3);
+}
+
 /// Korean above a photo must not panic the re-anchoring.
 ///
 /// The edit is compared byte by byte, and where two strings part company is as likely to
