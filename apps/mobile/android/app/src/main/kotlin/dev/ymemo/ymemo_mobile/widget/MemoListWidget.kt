@@ -45,20 +45,19 @@ class MemoListWidget : AppWidgetProvider() {
             val folder = snapshot.folder(
                 snapshot.resolveFolder(WidgetStore.listFolder(context, widgetId), picks)
             )
-            val chrome = Chrome.of(context, WidgetStore.listColor(context, widgetId))
+            val chrome = Chromes(context, WidgetStore.listColor(context, widgetId))
             val views = RemoteViews(context.packageName, R.layout.widget_list)
 
-            views.setInt(R.id.list_card, "setColorFilter", chrome.card)
+            chrome.paint(views, R.id.list_card, "setColorFilter") { it.card }
             // The card is an ImageView, so this is `ImageView.setImageAlpha` and it scales
             // the whole card — a shape drawable has no alpha channel of its own to set.
             views.setInt(R.id.list_card, "setImageAlpha", WidgetStore.listAlpha(context, widgetId) * 255 / 100)
-            views.setInt(R.id.list_divider, "setBackgroundColor", chrome.divider)
-            views.setInt(R.id.list_mark, "setColorFilter", chrome.icon)
-            views.setInt(R.id.list_settings, "setColorFilter", chrome.icon)
-            views.setInt(R.id.list_photo, "setColorFilter", chrome.icon)
-            views.setInt(R.id.list_add, "setColorFilter", chrome.icon)
-            views.setTextColor(R.id.list_title, chrome.ink)
-            views.setTextColor(R.id.list_empty, chrome.muted)
+            chrome.paint(views, R.id.list_divider, "setBackgroundColor") { it.divider }
+            for (icon in listOf(R.id.list_mark, R.id.list_settings, R.id.list_photo, R.id.list_add)) {
+                chrome.paint(views, icon, "setColorFilter") { it.icon }
+            }
+            chrome.paint(views, R.id.list_title, "setTextColor") { it.ink }
+            chrome.paint(views, R.id.list_empty, "setTextColor") { it.muted }
 
             // A widget set to one folder says which folder it is, since that is the whole
             // reason it is not showing everything. A folder deleted elsewhere leaves the id

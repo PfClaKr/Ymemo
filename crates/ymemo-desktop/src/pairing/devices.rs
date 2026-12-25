@@ -1,6 +1,6 @@
 //! The devices this vault is shared with: the list both windows show, and removing one.
 
-use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -8,7 +8,6 @@ use ymemo_core::diag;
 use ymemo_core::sync::Syncthing;
 use ymemo_i18n::t;
 
-use crate::state::APP;
 use crate::sync::{to_shared_row, SYNC_FOLDER_ID};
 use crate::{ListWindow, LockWindow, SharedDeviceRow};
 
@@ -68,7 +67,11 @@ pub(super) fn wire(
                 w.set_linked_devices(devices.len() as i32);
                 w.set_online_devices(online);
             }
-            devices_model.set_vec(devices.into_iter().map(to_shared_row).collect::<Vec<_>>());
+            // Only when it changed: new rows under a click in progress lose it.
+            let rows: Vec<_> = devices.into_iter().map(to_shared_row).collect();
+            if devices_model.iter().ne(rows.iter().cloned()) {
+                devices_model.set_vec(rows);
+            }
         }
     };
 
@@ -84,25 +87,6 @@ pub(super) fn wire(
         let lock_w = lock.as_weak();
         let list_w = list.as_weak();
         let unshare = move |id: SharedString| {
-            // Record the decision in the vault first, so it travels to the other devices.
-            // Dropping the peer here alone does not hold: every device is an introducer, and
-            // the ones that still have it hand it straight back.
-            //
-            // The pairing panel is reachable from the lock screen, where there is no open
-            // vault to write to. The local drop still happens; it is the one case where a
-            // removal can come back, and pressing it again once unlocked makes it stick.
-            APP.with(|a| {
-                let borrow = a.borrow();
-                let Some(app) = borrow.as_ref() else { return };
-                let Some(mut guard) = app.ctx.vault_mut() else { return };
-                let v = &mut *guard;
-                if let Err(e) = v.revoke_device(id.as_str()) {
-                    diag!("could not record the removed device in the vault: {e}");
-                }
-                // Straight away, rather than on the next merge: the peer is dropped and its
-                // entry parked, so a re-introduction in the meantime lands on nothing live.
-                crate::sync::apply_revocations(&app.ctx, v);
-            });
             let msg = match syncthing.borrow().as_ref() {
                 Some(st) => match st.unshare_folder_with(SYNC_FOLDER_ID, id.as_str()) {
                     Ok(()) => t!("msg.unshared"),
@@ -110,6 +94,10 @@ pub(super) fn wire(
                 },
                 None => t!("msg.sync_off"),
             };
+            // Dropping the peer here alone does not hold: the devices that still have it
+            // introduce it again. The vault tells them, and parks its entry here, which has to
+            // come after the drop: that one deletes the entry.
+            super::decide_device(id.as_str(), false);
             let msg = SharedString::from(msg);
             if let Some(w) = lock_w.upgrade() {
                 w.set_lan_message(msg.clone());

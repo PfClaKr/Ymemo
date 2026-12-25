@@ -58,4 +58,7 @@
     <string name="widget_color_green">Green</string>
     <string name="widget_color_blue">Blue</string>
     <string name="widget_color_purple">Purple</string>
+
+    <!-- When a shared picture or text file cannot be taken in. -->
+    <string name="share_failed">What was shared could not be read</string>
 </resources>

@@ -143,11 +143,16 @@ pub fn tail(max_bytes: usize) -> String {
 
 /// [`tail`] against an explicit path, for the same reason [`append`] takes one.
 fn tail_at(path: &Path, max_bytes: usize) -> String {
-    let mut text = fs::read_to_string(rotated(path)).unwrap_or_default();
-    text.push_str(&fs::read_to_string(path).unwrap_or_default());
+    // Lossy: one character cut in half by a power cut must not hide the rest of the log.
+    let mut bytes = fs::read(rotated(path)).unwrap_or_default();
+    bytes.extend(fs::read(path).unwrap_or_default());
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if text.len() > max_bytes {
         // Start at a line boundary, so the first line is not half a message.
-        let cut = text.len() - max_bytes;
+        let mut cut = text.len() - max_bytes;
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
         let start = text[cut..].find('\n').map(|i| cut + i + 1).unwrap_or(cut);
         text = text[start..].to_string();
     }
@@ -219,6 +224,32 @@ mod tests {
         // Reading spans both, oldest first, so a report is not empty just after a rotation.
         let all = tail_at(&log, 4096);
         assert!(all.find("first") < all.find("second"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Translated messages put Korean in the log, and a cap counted in bytes lands inside
+    /// a syllable two times out of three.
+    #[test]
+    fn a_cap_inside_a_syllable_does_not_panic() {
+        let dir = scratch();
+        let log = dir.join("ymemo.log");
+        append(&log, MAX_BYTES, &"동기화 실패 ".repeat(20));
+        append(&log, MAX_BYTES, "끝");
+        let whole = fs::read_to_string(&log).unwrap().len();
+        for cap in 1..whole {
+            assert!(tail_at(&log, cap).len() <= cap);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_character_cut_in_half_does_not_hide_the_log() {
+        let dir = scratch();
+        let log = dir.join("ymemo.log");
+        fs::write(&log, &"before 끝".as_bytes()[..8]).unwrap();
+        append(&log, MAX_BYTES, "after");
+        let text = tail_at(&log, 4096);
+        assert!(text.contains("before") && text.contains("after"), "{text:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 

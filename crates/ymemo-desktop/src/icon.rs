@@ -11,7 +11,7 @@
 //! Each size is the script's own rendering of that size, not a scale of another: at 22px in
 //! a tray every pixel of the peel and the writing was placed for that size.
 
-use i_slint_backend_winit::WinitWindowAccessor;
+use i_slint_backend_winit::winit::window::{Icon, Window};
 
 const ICON_22: &[u8] = include_bytes!("../../../packaging/assets/ymemo-22.png");
 const ICON_64: &[u8] = include_bytes!("../../../packaging/assets/ymemo-64.png");
@@ -35,16 +35,13 @@ fn decode(png: &[u8]) -> (Vec<u8>, u32, u32) {
     }
 }
 
-/// Sets the app icon on a winit window (X11 `_NET_WM_ICON`, Windows window icon), which
-/// feeds the taskbar and alt-tab. It only applies while the event loop has the window up,
-/// and is silently ignored otherwise — native Wayland has no window-icon protocol, the same
-/// limitation as snapping.
-pub(crate) fn set_window_icon(win: &slint::Window) {
+/// Sets the app icon on a window (X11 `_NET_WM_ICON`, the Windows window icon), which feeds
+/// the taskbar and alt-tab. Native Wayland has no protocol for it and ignores this.
+pub(crate) fn set_window_icon(window: &Window) {
     let (rgba, w, h) = decode(ICON_64);
-    let Ok(icon) = i_slint_backend_winit::winit::window::Icon::from_rgba(rgba, w, h) else {
-        return;
-    };
-    win.with_winit_window(|ww| ww.set_window_icon(Some(icon)));
+    if let Ok(icon) = Icon::from_rgba(rgba, w, h) {
+        window.set_window_icon(Some(icon));
+    }
 }
 
 #[cfg(test)]

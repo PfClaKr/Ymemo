@@ -29,7 +29,7 @@ const NUDGE: Duration = Duration::from_millis(32);
 /// Shows `component`, gives it the app icon and makes sure it gets painted.
 pub(crate) fn present<T: ComponentHandle + 'static>(component: &T) {
     let _ = component.show();
-    set_window_icon(component.window());
+    with_window(component, set_window_icon);
     component.window().request_redraw();
     dark_title_bar(component);
 
@@ -84,6 +84,15 @@ pub(crate) fn nudge<T: ComponentHandle + 'static>(component: &T) {
                 w.set_outer_position(at);
             }
         });
+    });
+}
+
+/// Runs `close` when the window manager asks this window to go. Slint would only hide it, past
+/// everything the window's own way out does.
+pub(crate) fn on_wm_close(window: &slint::Window, close: impl Fn() + 'static) {
+    window.on_close_requested(move || {
+        close();
+        slint::CloseRequestResponse::KeepWindowShown
     });
 }
 

@@ -132,9 +132,9 @@ class _LockScreenState extends State<LockScreen> {
   /// Opens the vault with the key the fingerprint releases.
   ///
   /// A refusal is silent: the user either cancelled, or their finger was not recognised and
-  /// the system prompt has already said so. A key that does **not** open the vault is a
-  /// different matter — it is stale, so it is dropped and the password takes over, exactly
-  /// as a diverged session key is handled.
+  /// the system prompt has already said so. A key that does **not** open the vault leaves it
+  /// to the password, which replaces the key. It is not deleted here: a full disk fails the
+  /// same way, and the switch would have gone on saying it was on with nothing behind it.
   Future<void> _unlockWithBiometrics() async {
     if (_busy) return;
     setState(() {
@@ -149,7 +149,14 @@ class _LockScreenState extends State<LockScreen> {
         title: widget.strings.biometricPrompt,
         cancel: widget.strings.cancel,
       );
-      if (key == null) return;
+      if (key == null) {
+        // Refused, or the keystore no longer gives the key up and it was dropped.
+        if (!await const BiometricStore().enrolled) {
+          await widget.settings.biometricOff();
+          if (mounted) setState(() => _biometricReady = false);
+        }
+        return;
+      }
       await vaultOpenWithKey(
         vaultDir: widget.sync.paths.vaultDir,
         cacheDbPath: widget.cacheDbPath,
@@ -158,7 +165,6 @@ class _LockScreenState extends State<LockScreen> {
       await widget.onUnlocked();
     } catch (e) {
       debugPrint('the stored fingerprint key did not open the vault: $e');
-      await const BiometricStore().disable();
       if (mounted) {
         setState(() {
           _biometricReady = false;
@@ -243,6 +249,7 @@ class _LockScreenState extends State<LockScreen> {
     } catch (e) {
       // Core errors already arrive in the current language. The password is selected, so a
       // retry is typed straight over it rather than deleted first.
+      if (!mounted) return;
       setState(() => _error = errorMessage(e));
       _password.selection = TextSelection(baseOffset: 0, extentOffset: _password.text.length);
     } finally {
@@ -266,17 +273,18 @@ class _LockScreenState extends State<LockScreen> {
     }
   }
 
+  /// As on the desktop: pressed over empty fields the button did nothing and said nothing.
+  bool get _canRecover =>
+      _recoveryCode.text.isNotEmpty &&
+      !_tooShort(_recoveryPassword.text) &&
+      _recoveryPassword.text == _recoveryConfirm.text;
+
   /// Sets a new password from the recovery code, then unlocks with it.
   ///
   /// Only the header is rewritten, so a wrong code costs one Argon2id run and leaves the
   /// vault exactly as it was.
   Future<void> _recover() async {
-    if (_recoveryCode.text.isEmpty ||
-        _tooShort(_recoveryPassword.text) ||
-        _recoveryPassword.text != _recoveryConfirm.text ||
-        _busy) {
-      return;
-    }
+    if (!_canRecover || _busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -296,7 +304,7 @@ class _LockScreenState extends State<LockScreen> {
       _leaveRecovery();
       await widget.onUnlocked();
     } catch (e) {
-      setState(() => _error = errorMessage(e));
+      if (mounted) setState(() => _error = errorMessage(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -319,10 +327,18 @@ class _LockScreenState extends State<LockScreen> {
         vaultDir: widget.sync.paths.vaultDir,
         cacheDbPath: widget.cacheDbPath,
       );
-      await const SessionStore().clear();
-      await const BiometricStore().disable();
+      await const SessionStore().forget();
+      await const BiometricStore().forget();
+      if (widget.settings.value.biometricUnlock) await widget.settings.biometricOff();
       if (mounted) setState(() => _biometricReady = false);
       _leaveRecovery();
+      _password.clear(); // the one that did not open it, or it stood in the new vault's field
+      // Empty and shared with nobody, for the "link to another device" that may come next.
+      try {
+        await widget.sync.ensureFolder();
+      } catch (e) {
+        debugPrint('could not register the shared folder: $e');
+      }
       await _probeVault();
       if (mounted) setState(() => _notice = widget.strings.resetDone);
     } catch (e) {
@@ -416,6 +432,12 @@ class _LockScreenState extends State<LockScreen> {
   List<Widget> _setupPanel(FfiStrings s) => [
         _Wordmark(locked: _vaultExists),
         const SizedBox(height: 20),
+        // After a reset, which ends on this panel: it said nothing about having worked.
+        if (_notice != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Text(_notice!, textAlign: TextAlign.center),
+          ),
         Text(s.setupQuestion, style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 12),
         _SetupChoice(
@@ -553,6 +575,7 @@ class _LockScreenState extends State<LockScreen> {
             enableSuggestions: false,
             decoration: InputDecoration(labelText: s.recoveryCode),
             textInputAction: TextInputAction.next,
+            onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 8),
           TextField(
@@ -586,7 +609,7 @@ class _LockScreenState extends State<LockScreen> {
               minimumSize: const Size.fromHeight(52),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             ),
-            onPressed: _busy ? null : _recover,
+            onPressed: _busy || !_canRecover ? null : _recover,
             child: Text(s.resetPassword),
           ),
         ] else

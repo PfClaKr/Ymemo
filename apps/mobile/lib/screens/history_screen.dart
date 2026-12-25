@@ -67,7 +67,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _loading = false);
+      if (!mounted) return;
+      setState(() => _loading = false);
       _say(errorMessage(e));
     }
   }
@@ -86,7 +87,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       await _load();
       if (mounted) _say(widget.strings.historyRestored);
     } catch (e) {
-      _say(errorMessage(e));
+      if (mounted) _say(errorMessage(e));
     }
   }
 

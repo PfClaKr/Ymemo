@@ -1,11 +1,11 @@
 //! Writing memos and folders into the document: edits, moves, deletes and undeletes.
 
 use anyhow::Result;
-use automerge::{transaction::Transactable, ObjType, ReadDoc, Value};
+use ymemo_i18n::t;
 
 use crate::{Group, Memo};
 
-use super::doc::{put_i64_if_changed, put_str_if_changed, put_text_if_changed};
+use super::doc::{delete_entry, entry_or_create, find_entry, put_i64_if_changed, put_str_if_changed, put_text_if_changed};
 use super::{Deleted, Vault};
 
 impl Vault {
@@ -16,15 +16,16 @@ impl Vault {
         // `reanchor_attachments`.
         if let Some(old) = self.store.get(&memo.id)? {
             if old.body != memo.body {
-                self.reanchor_attachments(&memo.id, &old.body, &memo.body)?;
+                self.reanchor_attachments(&memo.id, &old.body, &memo.body, None)?;
             }
         }
+        self.write_memo(memo)
+    }
+
+    /// [`Vault::upsert`] without moving the photos, for a caller that has placed them itself.
+    pub(super) fn write_memo(&mut self, memo: &Memo) -> Result<()> {
         let order_key = self.key_for_new(memo)?;
-        let memos = self.memos_obj()?;
-        let obj = match self.doc.get(&memos, &memo.id)? {
-            Some((Value::Object(ObjType::Map), id)) => id,
-            _ => self.doc.put_object(&memos, &memo.id, ObjType::Map)?,
-        };
+        let obj = entry_or_create(&mut self.doc, "memos", &memo.id)?;
         // The title is a **label**, not prose: see `put_text_if_changed` for why merging one
         // is worse than losing one.
         put_str_if_changed(&mut self.doc, &obj, "title", &memo.title)?;
@@ -90,7 +91,7 @@ impl Vault {
         before: Option<&str>,
     ) -> Result<()> {
         let Some(mut memo) = self.store.get(id)? else {
-            anyhow::bail!("no memo {id} to move");
+            anyhow::bail!(t!("core.memo_not_found", id = id));
         };
 
         // Stamp the destination folder if it has never been arranged. The memo being moved is
@@ -106,6 +107,23 @@ impl Vault {
             }
         }
 
+        // Two devices arranging apart can leave neighbours on one key, with no room between.
+        // The ones from `before` on that share it move down, each still under the last.
+        let at = |id: Option<&str>| id.and_then(|id| siblings.iter().position(|m| m.id == id));
+        if let (Some(above), Some(below)) = (at(after), at(before)) {
+            let tied = siblings[above].order_key.clone();
+            if above < below && siblings[below].order_key == tied {
+                let end = below + siblings[below..].iter().take_while(|m| m.order_key == tied).count();
+                let ceiling = siblings.get(end).map(|m| m.order_key.clone());
+                let mut last = tied;
+                for m in &mut siblings[below..end] {
+                    last = crate::order::between(Some(&last), ceiling.as_deref());
+                    self.put_order_key(&m.id, &last)?;
+                    m.order_key = last.clone();
+                }
+            }
+        }
+
         let key_of = |neighbour: Option<&str>| -> Option<String> {
             let id = neighbour?;
             siblings.iter().find(|m| m.id == id).map(|m| m.order_key.clone())
@@ -114,8 +132,7 @@ impl Vault {
         memo.group_id = group_id.to_string();
 
         // The move itself, again without touching `updated_at`.
-        let memos = self.memos_obj()?;
-        if let Some((Value::Object(ObjType::Map), obj)) = self.doc.get(&memos, id)? {
+        if let Some(obj) = find_entry(&self.doc, "memos", id)? {
             put_str_if_changed(&mut self.doc, &obj, "group_id", &memo.group_id)?;
             put_str_if_changed(&mut self.doc, &obj, "order_key", &memo.order_key)?;
         }
@@ -125,8 +142,7 @@ impl Vault {
 
     /// One memo's arrangement key in the document and the cache, and nothing else.
     pub(super) fn put_order_key(&mut self, id: &str, key: &str) -> Result<()> {
-        let memos = self.memos_obj()?;
-        if let Some((Value::Object(ObjType::Map), obj)) = self.doc.get(&memos, id)? {
+        if let Some(obj) = find_entry(&self.doc, "memos", id)? {
             put_str_if_changed(&mut self.doc, &obj, "order_key", key)?;
         }
         self.store.set_order_key(id, key)
@@ -134,11 +150,7 @@ impl Vault {
 
     /// Inserts or updates a group; renames and re-parenting both go through here.
     pub fn upsert_group(&mut self, group: &Group) -> Result<()> {
-        let groups = self.groups_obj()?;
-        let obj = match self.doc.get(&groups, &group.id)? {
-            Some((Value::Object(ObjType::Map), id)) => id,
-            _ => self.doc.put_object(&groups, &group.id, ObjType::Map)?,
-        };
+        let obj = entry_or_create(&mut self.doc, "groups", &group.id)?;
         // A label, like a memo's title — last-write-wins on purpose.
         put_str_if_changed(&mut self.doc, &obj, "name", &group.name)?;
         put_str_if_changed(&mut self.doc, &obj, "parent_id", &group.parent_id)?;
@@ -174,25 +186,18 @@ impl Vault {
             child.updated_at = crate::now_millis();
             self.upsert_group(&child)?;
         }
-        // Lift the memos.
-        let memos: Vec<Memo> = self
-            .store
-            .list()?
-            .into_iter()
-            .filter(|m| m.group_id == id)
-            .collect();
-        let mut lifted_memos = Vec::new();
-        for mut memo in memos {
-            lifted_memos.push(memo.id.clone());
+        // Lift the memos, last one first: each lands on top of the ones before it, so they
+        // come out in the order they were in.
+        let memos = self.store.in_group(id)?;
+        let lifted_memos: Vec<String> = memos.iter().map(|m| m.id.clone()).collect();
+        let now = crate::now_millis();
+        for (above, mut memo) in memos.into_iter().enumerate().rev() {
             memo.group_id = parent.clone();
-            memo.updated_at = crate::now_millis();
+            memo.updated_at = now - above as i64;
             self.upsert(&memo)?;
         }
 
-        let groups = self.groups_obj()?;
-        if self.doc.get(&groups, id)?.is_some() {
-            self.doc.delete(&groups, id)?;
-        }
+        delete_entry(&mut self.doc, "groups", id)?;
         self.append_local_change()?;
         self.store.delete_group(id)?;
         Ok(Some(Deleted::Group { group, lifted_groups, lifted_memos }))
@@ -207,10 +212,7 @@ impl Vault {
         let Some(memo) = self.store.get(id)? else {
             return Ok(None);
         };
-        let memos = self.memos_obj()?;
-        if self.doc.get(&memos, id)?.is_some() {
-            self.doc.delete(&memos, id)?;
-        }
+        delete_entry(&mut self.doc, "memos", id)?;
         self.append_local_change()?;
         self.store.delete(id)?;
         Ok(Some(Deleted::Memo(memo)))
@@ -247,11 +249,12 @@ impl Vault {
                         _ => {}
                     }
                 }
-                for id in lifted_memos {
+                // Last one first, for the same reason they were lifted that way.
+                for (above, id) in lifted_memos.iter().enumerate().rev() {
                     match self.store.get(id)? {
                         Some(mut memo) if memo.group_id == group.parent_id => {
                             memo.group_id = group.id.clone();
-                            memo.updated_at = now;
+                            memo.updated_at = now - above as i64;
                             self.upsert(&memo)?;
                         }
                         _ => {}

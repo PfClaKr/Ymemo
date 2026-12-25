@@ -4,7 +4,7 @@
 //! spawn the daemon at startup, then periodically merge other devices' logs into the UI.
 
 use ymemo_core::diag;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use ymemo_core::sync::{SharedDevice, Syncthing};
 
 use crate::list::refresh_list;
 use crate::settings::Settings;
-use crate::state::Ctx;
+use crate::state::{Ctx, APP};
 use crate::sticky::sticky_text;
 use crate::{ListWindow, SharedDeviceRow};
 
@@ -44,6 +44,7 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
     let interval = Duration::from_secs(ctx.settings.borrow().merge_seconds.max(1) as u64);
     let ctx = ctx.clone();
     timer.start(TimerMode::Repeated, interval, move || {
+        crate::sticky::save_all_pending(&ctx);
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
         match v.rebuild() {
@@ -70,6 +71,7 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
                     }
                     w.window().request_redraw();
                 }
+                let mut gone = Vec::new();
                 // Push remote changes into open stickies, except ones being edited.
                 for (id, entry) in ctx.stickies.borrow().iter() {
                     if entry.dirty.get() {
@@ -103,12 +105,17 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
                             }
                             entry.window.window().request_redraw();
                         }
-                        // Deleted elsewhere: just hide it; removal happens on close.
-                        Ok(None) => {
-                            let _ = entry.window.hide();
-                        }
+                        Ok(None) => gone.push(id.clone()),
                         Err(e) => diag!("could not read the memo: {e}"),
                     }
+                }
+                // Deleted elsewhere: closed for good, as its own × would. Only hidden, it kept
+                // its photos in memory, and with no tray the app ran on with no window.
+                for id in &gone {
+                    crate::sticky::close_sticky(&ctx.stickies, id);
+                }
+                if !gone.is_empty() {
+                    crate::sticky::quit_if_last_window(&ctx);
                 }
             }
             Err(e) => diag!("merge failed: {e}"),
@@ -179,6 +186,80 @@ pub(crate) fn start_syncthing(data_dir: &std::path::Path, vault_dir: &std::path:
             None
         }
     }
+}
+
+/// Where a daemon that is not up yet, or has died, is on its way.
+#[derive(Clone, Copy, PartialEq)]
+enum Restart {
+    NotNeeded,
+    Due,
+    Starting,
+}
+
+thread_local! {
+    static RESTART: Cell<Restart> = const { Cell::new(Restart::NotNeeded) };
+}
+
+/// Starts the daemon beside the windows; [`keep_running`] tries again if it does not come up.
+pub(crate) fn start(ctx: &Ctx) {
+    RESTART.set(Restart::Due);
+    keep_running(ctx);
+}
+
+/// Whether a daemon is on its way up: running perhaps, and not yet ours to talk to.
+pub(crate) fn is_starting() -> bool {
+    RESTART.get() == Restart::Starting
+}
+
+/// Brings the daemon back when it is gone. The app sits in the tray for weeks, and until it
+/// was next started nothing synced and nothing said so.
+pub(crate) fn keep_running(ctx: &Ctx) {
+    {
+        let Ok(mut slot) = ctx.syncthing.try_borrow_mut() else { return };
+        if slot.as_mut().is_some_and(Syncthing::has_exited) {
+            diag!("syncthing is gone; starting it again");
+            *slot = None;
+            RESTART.set(Restart::Due);
+        }
+    }
+    if RESTART.get() != Restart::Due {
+        return;
+    }
+    RESTART.set(Restart::Starting);
+    let dir = ctx.dir.to_path_buf();
+    std::thread::spawn(move || {
+        let started = start_syncthing(&dir, &dir.join("vault"));
+        let stay = started.is_some() && cfg!(target_os = "linux");
+        let _ = slint::invoke_from_event_loop(move || restarted(started));
+        // Linux signals the daemon when the thread that started it ends, not the process
+        // (`PR_SET_PDEATHSIG`), so this one stays for as long as the app does.
+        if stay {
+            loop {
+                std::thread::park();
+            }
+        }
+    });
+}
+
+/// The end of [`keep_running`], back on the UI thread. A failed start is tried again.
+fn restarted(started: Option<Syncthing>) {
+    RESTART.set(if started.is_some() { Restart::NotNeeded } else { Restart::Due });
+    APP.with(|a| {
+        let app = a.borrow();
+        let Some(app) = app.as_ref() else { return };
+        let Some(st) = started else {
+            app.lock.set_sync_available(false);
+            app.list.set_sync_available(false);
+            return;
+        };
+        crate::pairing::show_own_code(&st, &app.lock, &app.list);
+        *app.ctx.syncthing.borrow_mut() = Some(st);
+        apply_folder_settings(&app.ctx.syncthing, &app.ctx.settings.borrow());
+        if let Some(v) = app.ctx.vault_ref() {
+            apply_revocations(&app.ctx, &v);
+        };
+        crate::pairing::refresh_devices();
+    });
 }
 
 /// Pushes the folder settings that live in Syncthing's config rather than ours: the watch

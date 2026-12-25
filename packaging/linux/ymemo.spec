@@ -22,7 +22,13 @@ URL:            https://github.com/PfClaKr/Ymemo
 # Libraries winit and the renderer dlopen at runtime are invisible to the ELF scan, so they
 # are listed here; rpmbuild picks up the directly linked ones itself.
 Requires:       mesa-libGL
+Requires:       mesa-libEGL
+Requires:       libX11
+Requires:       libX11-xcb
+Requires:       libXcursor
+Requires:       libXi
 Requires:       libxkbcommon
+Requires:       libxkbcommon-x11
 # CJK fonts, a weak dependency: it installs fine without them.
 Recommends:     google-noto-sans-cjk-fonts
 

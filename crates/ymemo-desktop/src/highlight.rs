@@ -89,10 +89,13 @@ const SHISH: &[&str] = &[
     "case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if",
     "in", "local", "return", "then", "until", "while",
 ];
+// Both cases: SQL is as often written in capitals as not.
 const SQLISH: &[&str] = &[
     "and", "as", "asc", "by", "create", "delete", "desc", "drop", "from", "group", "having",
     "insert", "into", "join", "left", "limit", "not", "null", "on", "or", "order", "select",
-    "set", "table", "update", "values", "where",
+    "set", "table", "update", "values", "where", "AND", "AS", "ASC", "BY", "CREATE", "DELETE",
+    "DESC", "DROP", "FROM", "GROUP", "HAVING", "INSERT", "INTO", "JOIN", "LEFT", "LIMIT", "NOT",
+    "NULL", "ON", "OR", "ORDER", "SELECT", "SET", "TABLE", "UPDATE", "VALUES", "WHERE",
 ];
 
 /// The five things one arm of [`syntax`] answers, in the order [`Syntax`] takes them.

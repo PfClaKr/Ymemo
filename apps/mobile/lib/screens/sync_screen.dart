@@ -103,6 +103,7 @@ class _SyncScreenState extends State<SyncScreen> {
   String? _lanMessage;
   bool _joining = false;
   Timer? _lanPoll;
+  bool _polling = false;
 
   /// The device this one scanned and is waiting to be allowed in by, with the eight
   /// characters its screen is showing. Null when nothing is outstanding.
@@ -132,28 +133,36 @@ class _SyncScreenState extends State<SyncScreen> {
 
   /// Enters pairing mode for as long as this screen is open.
   Future<void> _startLan() async {
+    // Polled whatever comes of this: with the daemon still starting there is no code yet, and
+    // the poll is what picks it up.
+    _lanPoll = Timer.periodic(_lanPollInterval, (_) => _pollLan());
     try {
-      final code = await widget.sync.lanStart();
-      if (!mounted) return;
-      setState(() => _lanCode = code);
-      if (code != null) {
-        _lanPoll = Timer.periodic(_lanPollInterval, (_) => _pollLan());
-      }
+      final code = await _enterLan();
+      if (mounted) setState(() => _lanCode = code);
     } catch (e) {
       if (mounted) setState(() => _lanMessage = errorMessage(e));
     }
   }
 
+  /// Pairing mode, unless the screen was left meanwhile: nobody would ever turn it off.
+  Future<String?> _enterLan() async {
+    final code = await widget.sync.lanStart();
+    if (!mounted) await widget.sync.lanStop();
+    return code;
+  }
+
   /// Refreshes the displayed code and picks up devices that used it. The Rust side has
   /// already registered them; this only has to say so and redraw the list.
   Future<void> _pollLan() async {
+    if (_polling) return;
+    _polling = true;
     try {
       final code = await widget.sync.lanCode();
       if (code == null) {
         // Backgrounding the app leaves pairing mode; coming back re-enters it. Null again
         // just means the daemon is not up yet, and the next tick tries once more.
-        final restarted = await widget.sync.lanStart();
-        if (mounted) setState(() => _lanCode = restarted);
+        final restarted = await _enterLan();
+        if (mounted && restarted != _lanCode) setState(() => _lanCode = restarted);
         return;
       }
       final paired = await widget.sync.lanPollPaired();
@@ -165,6 +174,8 @@ class _SyncScreenState extends State<SyncScreen> {
       if (paired.isNotEmpty) await _reloadDevices();
     } catch (e) {
       debugPrint('lan poll failed: $e');
+    } finally {
+      _polling = false;
     }
   }
 
@@ -285,8 +296,14 @@ class _SyncScreenState extends State<SyncScreen> {
   Future<void> _checkWaiting() async {
     final peer = _waitingPeer;
     if (peer == null) return;
-    final devices = await widget.sync.devices();
-    if (!mounted) return;
+    final List<FfiSharedDevice> devices;
+    try {
+      devices = await widget.sync.devices();
+    } catch (e) {
+      debugPrint('could not list devices: $e'); // the next poll asks again
+      return;
+    }
+    if (!mounted || _waitingPeer != peer) return;
     final up = devices.any((d) => d.id == peer && d.connected);
     _connectedPolls = up ? _connectedPolls + 1 : 0;
     setState(() => _devices = devices);
@@ -529,8 +546,10 @@ class _SyncScreenState extends State<SyncScreen> {
               children: [
                 const Icon(Icons.device_unknown, size: 20),
                 const SizedBox(width: 8),
-                Text(s.pairRequest,
-                    style: Theme.of(context).textTheme.titleMedium),
+                Expanded(
+                  child: Text(s.pairRequest,
+                      style: Theme.of(context).textTheme.titleMedium),
+                ),
               ],
             ),
             const SizedBox(height: 12),

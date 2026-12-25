@@ -28,7 +28,18 @@ use crate::crypto::{MasterKey, NONCE_LEN};
 /// Android emulator killed mid-session — and zeros read as a record of length 0: a whole,
 /// well-framed record by the length alone, which then failed to decrypt and took every memo
 /// in the log down with it.
-const MIN_RECORD: u64 = NONCE_LEN as u64 + 16;
+const MIN_RECORD: u64 = NONCE_LEN as u64 + TAIL as u64;
+
+/// The length of the AEAD tag a record ends in.
+const TAIL: usize = 16;
+
+/// How far a log has been read: its length then, and the last bytes before that. Those are an
+/// AEAD tag, so a log that still has them there has the same record before them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReadTo {
+    len: u64,
+    tail: Vec<u8>,
+}
 
 /// An encrypted append-only record log file. Owns the key and en/decrypts on the fly.
 pub struct ChangeLog {
@@ -62,7 +73,9 @@ impl ChangeLog {
         if let Err(e) = f.write_all(&framed) {
             // A disk that filled up halfway must not leave half a record behind, or every
             // later append would land after it and be unreadable too.
-            let _ = f.set_len(before);
+            // Through a handle of its own: Windows refuses to truncate an append-only one.
+            drop(f);
+            let _ = OpenOptions::new().write(true).open(&self.path).and_then(|f| f.set_len(before));
             return Err(e.into());
         }
         Ok(())
@@ -83,6 +96,12 @@ impl ChangeLog {
         let total = f.metadata()?.len();
         let good = complete_len(&mut f, total)?;
         if good == total {
+            return Ok(false);
+        }
+        // A length garbled in place looks the same, with whole records after it. Those are the
+        // user's writing, and the reader steps over what is before them.
+        let data = std::fs::read(&self.path)?;
+        if self.next_record(&data, good as usize + 1).is_some() {
             return Ok(false);
         }
         f.set_len(good)?;
@@ -112,6 +131,46 @@ impl ChangeLog {
         self.read(true)
     }
 
+    /// The records added after `start`, and where they end. `None` when the log is not simply a
+    /// longer copy of the one read up to there, or holds anything but whole records that open:
+    /// then only reading all of it will do.
+    pub fn read_from(&self, start: &ReadTo) -> Result<Option<(Vec<Vec<u8>>, ReadTo)>> {
+        let mut f = File::open(&self.path)?;
+        let tail = start.tail.len() as u64;
+        if f.metadata()?.len() < start.len || start.len < tail {
+            return Ok(None);
+        }
+        f.seek(SeekFrom::Start(start.len - tail))?;
+        let mut data = Vec::new();
+        f.read_to_end(&mut data)?;
+        if !data.starts_with(&start.tail) {
+            return Ok(None);
+        }
+        let mut records = Vec::new();
+        let mut pos = start.tail.len();
+        while pos < data.len() {
+            let Some((len, plain)) = self.record_at(&data, pos) else { return Ok(None) };
+            records.push(plain);
+            pos += 4 + len;
+        }
+        let end = ReadTo {
+            len: start.len + (pos - start.tail.len()) as u64,
+            tail: data[pos - pos.min(TAIL)..].to_vec(),
+        };
+        Ok(Some((records, end)))
+    }
+
+    /// The record at `pos`, if one that opens is there: its length and what it says.
+    fn record_at(&self, data: &[u8], pos: usize) -> Option<(usize, Vec<u8>)> {
+        let len = frame_at(data, pos)?;
+        self.key.decrypt(&data[pos + 4..pos + 4 + len]).ok().map(|plain| (len, plain))
+    }
+
+    /// Where the next record that opens begins, from `from` on.
+    fn next_record(&self, data: &[u8], from: usize) -> Option<usize> {
+        (from..=data.len().saturating_sub(4)).find(|&p| self.record_at(data, p).is_some())
+    }
+
     fn read(&self, strict: bool) -> Result<Vec<Vec<u8>>> {
         let data = match std::fs::read(&self.path) {
             Ok(d) => d,
@@ -122,14 +181,10 @@ impl ChangeLog {
         let mut damaged = 0usize;
         let mut skipped_bytes = 0usize;
         let mut unopened = 0usize;
-        let opens = |p: usize| -> Option<(usize, Vec<u8>)> {
-            let len = frame_at(&data, p)?;
-            self.key.decrypt(&data[p + 4..p + 4 + len]).ok().map(|plain| (len, plain))
-        };
 
         let mut pos = 0usize;
         while pos + 4 <= data.len() {
-            if let Some((len, plain)) = opens(pos) {
+            if let Some((len, plain)) = self.record_at(&data, pos) {
                 records.push(plain);
                 pos += 4 + len;
                 continue;
@@ -148,7 +203,7 @@ impl ChangeLog {
             // wrote on past, with real records after it. So look for the next place a record
             // really begins, and trust only one that decrypts: AEAD makes a false start
             // effectively impossible, and a garbled length is never followed blindly.
-            let next = (pos + 1..=data.len() - 4).find(|&p| opens(p).is_some());
+            let next = self.next_record(&data, pos + 1);
             // Strict wants every byte accounted for, except a torn tail: a record the file
             // simply ends in the middle of was never written, so it is no sign of a wrong key.
             // (A well-framed record that did not open has already failed it, above.)
@@ -296,6 +351,28 @@ mod tests {
         assert_eq!(log.read_all().unwrap(), vec![b"kept".to_vec()]);
         assert!(log.repair_tail().unwrap());
         assert!(!log.repair_tail().unwrap());
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_garbled_length_does_not_take_the_records_after_it() {
+        let key = MasterKey::derive(b"pw", &generate_salt()).unwrap();
+        let path = temp_path();
+        let log = ChangeLog::open(&path, key);
+        log.append(b"first").unwrap();
+        let second = std::fs::metadata(&path).unwrap().len() as usize;
+        log.append(b"second").unwrap();
+        log.append(b"third").unwrap();
+        let mut raw = std::fs::read(&path).unwrap();
+        raw[second + 2] ^= 0x55;
+        std::fs::write(&path, &raw).unwrap();
+
+        assert!(!log.repair_tail().unwrap());
+        log.append(b"after").unwrap();
+        assert_eq!(
+            log.read_all().unwrap(),
+            vec![b"first".to_vec(), b"third".to_vec(), b"after".to_vec()]
+        );
         std::fs::remove_file(&path).ok();
     }
 

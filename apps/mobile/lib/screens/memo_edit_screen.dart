@@ -7,6 +7,7 @@ import 'dart:math' show max;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../errand.dart';
 import '../errors.dart';
 import '../host.dart' as host;
 import '../markdown_style.dart';
@@ -14,6 +15,7 @@ import '../memo_title.dart';
 import '../palette.dart';
 import '../pending_edits.dart';
 import '../src/rust/api.dart';
+import '../text_merge.dart';
 import '../theme.dart';
 import '../ui_util.dart';
 import '../widgets/note_photo.dart';
@@ -58,6 +60,10 @@ class MemoEditScreen extends StatefulWidget {
 }
 
 class _MemoEditScreenState extends State<MemoEditScreen> {
+  /// The memo being written. Another one than was opened, once that one has been deleted on
+  /// another device with words still in the field: they go into a new memo.
+  late String _id = widget.id;
+
   late final TextEditingController _title = TextEditingController(text: widget.title);
   /// The body draws its own markdown as it is typed; the text it holds is the plain string
   /// with every marker still in it, which is what gets saved. See `markdown_style.dart`.
@@ -76,10 +82,12 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// so comparing against them would call a real edit "nothing to save".
   late String _savedTitle = widget.title;
   late String _savedBody = widget.body;
+  late String _savedColor = widget.color;
 
   /// The writing's own scroll, so a photo standing in it travels with the words when the note
   /// is longer than the screen.
   final ScrollController _bodyScrollCtl = ScrollController();
+  final FocusNode _bodyFocus = FocusNode();
 
   /// Writes the note back shortly after typing stops, but **only** while a photo is standing
   /// in it. A photo in the writing is anchored to a line number, and `Vault::upsert` is what
@@ -124,39 +132,44 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// a photo has to be tapped before its controls appear; tapping the text puts them away.
   String? _selectedPhoto;
 
+  void _showColor(String color) => setState(() {
+        _color = color;
+        // The markdown is drawn in the note's own ink, so it follows the paper.
+        _body.marker = paletteInk(color).withValues(alpha: 0.45);
+        _body.codeBackground = paletteInk(color).withValues(alpha: 0.10);
+      });
+
   /// Writes the new palette key straight through and repaints.
   ///
   /// Not batched into `_save` with the text: the color *is* what the screen looks like, and a
   /// swatch that did nothing until you left would read as a broken button.
   Future<void> _setColor(String color) async {
-    setState(() {
-      _color = color;
-      // The markdown is drawn in the note's own ink, so it follows the paper.
-      _body.marker = paletteInk(color).withValues(alpha: 0.45);
-      _body.codeBackground = paletteInk(color).withValues(alpha: 0.10);
-    });
-    await memoSetColor(id: widget.id, color: color);
+    _showColor(color);
+    try {
+      await memoSetColor(id: _id, color: color);
+      _savedColor = color;
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
   }
 
   Future<void> _pickColor() async {
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(widget.strings.color, style: Theme.of(context).textTheme.labelLarge),
-              const SizedBox(height: 4),
-              ColorSwatches(
-                strings: widget.strings,
-                selected: _color,
-                onPick: (key) => Navigator.of(context).pop(key),
-              ),
-            ],
-          ),
+    final chosen = await showMenuSheet<String>(
+      context,
+      (context) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.strings.color, style: Theme.of(context).textTheme.labelLarge),
+            const SizedBox(height: 4),
+            ColorSwatches(
+              strings: widget.strings,
+              selected: _color,
+              onPick: (key) => Navigator.of(context).pop(key),
+            ),
+          ],
         ),
       ),
     );
@@ -168,15 +181,16 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   Timer? _autosave;
 
   /// What `YmemoApp` calls before it takes the vault away; see [PendingEdits].
-  late final Future<void> Function() _flushHook = _flushBeforeLeaving;
+  late final Future<void> Function({required bool closing}) _flushHook = _flushBeforeLeaving;
 
-  Future<void> _flushBeforeLeaving() async {
+  Future<void> _flushBeforeLeaving({required bool closing}) async {
     _autosave?.cancel();
     await _save();
     // The same as backing out of a new memo left blank (the list's `_add`), for the way out
     // that never returns to the list.
-    if (widget.isNew && _title.text.trim().isEmpty && _body.text.trim().isEmpty) {
-      await memoDiscardIfBlank(id: widget.id);
+    if (closing && widget.isNew && _title.text.trim().isEmpty && _body.text.trim().isEmpty) {
+      await memoDiscardIfBlank(id: _id);
+      _writesSeen = null; // gone, should this screen be written in again
     }
   }
 
@@ -187,19 +201,20 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     final restored = await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (_) => HistoryScreen(
         strings: widget.strings,
-        memoId: widget.id,
+        memoId: _id,
         title: headingFor(_title.text, _body.text, widget.strings.newMemo),
         color: _color,
       ),
     ));
     if (restored != true || !mounted) return;
-    final memo = (await memoList()).where((m) => m.id == widget.id).firstOrNull;
+    final memo = (await memoList()).where((m) => m.id == _id).firstOrNull;
     if (memo == null || !mounted) return;
     _savedTitle = memo.title;
     _savedBody = memo.body;
     _title.text = memo.title;
     _body.text = memo.body;
-    setState(() => _color = memo.color);
+    _savedColor = memo.color;
+    _showColor(memo.color);
     await _reloadPhotos();
   }
 
@@ -214,15 +229,11 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   void initState() {
     super.initState();
     PendingEdits.attach(_flushHook);
+    vaultMerged.addListener(_onMerged);
     _title.addListener(_scheduleAutosave);
     _body.addListener(_scheduleAutosave);
-    // A photo standing in the writing is drawn at a height measured from the top of the text,
-    // so it has to be redrawn when the text scrolls under it — otherwise it stays where it is
-    // while its words move away.
-    _bodyScrollCtl.addListener(() {
-      if (mounted && _photos.any((p) => p.mode == FfiPhotoMode.inWriting)) {
-        setState(() {});
-      }
+    _bodyFocus.addListener(() {
+      if (mounted) setState(() {});
     });
     _body.addListener(() {
       if (!_photos.any((p) => p.mode == FfiPhotoMode.inWriting)) return;
@@ -230,7 +241,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       _followTimer = Timer(const Duration(milliseconds: 700), () async {
         if (!mounted) return;
         await _save();
-        await _reloadPhotos();
+        if (mounted) await _reloadPhotos();
       });
     });
     _reloadPhotos();
@@ -242,8 +253,12 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   }
 
   Future<void> _reloadPhotos() async {
-    final list = await attachmentList(memoId: widget.id);
-    if (mounted) setState(() => _photos = list);
+    try {
+      final list = await attachmentList(memoId: _id);
+      if (mounted) setState(() => _photos = list);
+    } catch (e) {
+      debugPrint('could not list the photos: $e'); // the vault closed under the editor
+    }
   }
 
   /// Removes a photo and offers it back for a moment, the way a deleted memo is: the history
@@ -253,27 +268,34 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// it, and the room is closed in what the core has stored.
   Future<void> _removePhoto(FfiAttachment photo) async {
     final messenger = ScaffoldMessenger.of(context);
+    var removed = false;
     try {
-      await memoUpsert(id: widget.id, title: _title.text, body: _body.text);
-      _showBody(await attachmentRemove(id: photo.id));
+      await _changeBody(() async {
+        // Tapped twice, or removed on another device: there is nothing left to take.
+        final all = await attachmentList(memoId: _id);
+        if (all.every((p) => p.id != photo.id)) return null;
+        final body = await attachmentRemove(id: photo.id);
+        removed = true;
+        return body;
+      });
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return;
     }
     if (_selectedPhoto == photo.id) _selectedPhoto = null;
     await _reloadPhotos();
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(SnackBar(
-      content: Text(widget.strings.photoRemoved),
-      action: SnackBarAction(label: widget.strings.undo, onPressed: _restorePhoto),
-    ));
+    if (!removed) return;
+    showUndo(messenger, widget.strings.photoRemoved, widget.strings, _restorePhoto);
   }
 
   Future<void> _restorePhoto() async {
     try {
-      await memoUpsert(id: widget.id, title: _title.text, body: _body.text);
-      final body = await attachmentRestore();
-      if (body != null) _showBody(body);
+      // The offer outlives the editor, whose text is out of date by then.
+      if (!mounted) {
+        await OtherWrites.run(attachmentRestore);
+        return;
+      }
+      await _changeBody(attachmentRestore);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errorMessage(e))));
@@ -283,37 +305,134 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     await _reloadPhotos();
   }
 
-  /// The body the core now holds, after it opened or closed a photo's room. Left alone when
-  /// nothing moved, so the caret stays where it was.
-  void _showBody(String body) {
-    if (mounted && _body.text != body) _body.text = body;
+  /// Runs a [change] the core makes to the stored body — a photo's room opened or closed —
+  /// and takes the result into the field, null meaning no change. The field is written first,
+  /// and what is typed while it runs is kept rather than overwritten with the answer.
+  Future<void> _changeBody(Future<String?> Function() change) => _inOrder(() async {
+        await _mergeStored();
+        final title = _title.text;
+        final sent = _body.text;
+        await memoUpsert(id: _id, title: title, body: sent);
+        _savedTitle = title;
+        _savedBody = sent;
+        final body = await change();
+        if (body != null) _takeBody(body);
+      });
+
+  /// The stored body is now [body]: puts what changed in it into the field, around whatever
+  /// has been typed since the two were last the same.
+  void _takeBody(String body) {
+    final base = _savedBody;
     _savedBody = body;
+    if (!mounted) return;
+    final before = _body.text;
+    final merged = mergeEdits(base: base, theirs: body, mine: before);
+    if (merged == before) return;
+    final caret = _body.selection;
+    int moved(int offset) => movedCaret(offset, from: before, to: merged);
+    _body.value = TextEditingValue(
+      text: merged,
+      selection: caret.isValid
+          ? TextSelection(
+              baseOffset: moved(caret.baseOffset), extentOffset: moved(caret.extentOffset))
+          : caret,
+    );
+  }
+
+  /// Takes in what another device wrote to this memo while it was open here: a save writes
+  /// the whole text, and would put the old words back over theirs. False when the memo is
+  /// gone, deleted on another device.
+  Future<bool> _mergeStored() async {
+    final writes = OtherWrites.settled;
+    if (writes != null && writes == _writesSeen) return true;
+    final memo = (await memoList()).where((m) => m.id == _id).firstOrNull;
+    if (memo == null) return false;
+    if (memo.title != _savedTitle) {
+      if (mounted && _title.text == _savedTitle) _title.text = memo.title;
+      _savedTitle = memo.title;
+    }
+    if (memo.body != _savedBody) _takeBody(memo.body);
+    if (memo.color != _savedColor) {
+      if (mounted && _color == _savedColor) _showColor(memo.color);
+      _savedColor = memo.color;
+    }
+    _writesSeen = writes;
+    return true;
+  }
+
+  /// [OtherWrites.settled] when the stored memo was last read; none until the first save.
+  int? _writesSeen;
+
+  /// A merge has just run: shows what it brought, the words and the photos.
+  Future<void> _onMerged() async {
+    _writesSeen = null;
+    try {
+      await _inOrder(_mergeStored);
+    } catch (e) {
+      debugPrint('could not take in the merge: $e'); // the vault closed under the editor
+      return;
+    }
+    if (mounted) await _reloadPhotos();
+  }
+
+  /// The last write asked for. They go one at a time: two on their way to the core at once
+  /// can arrive in either order, and an older text would end up stored over a newer one.
+  Future<void> _lastWrite = Future.value();
+
+  Future<T> _inOrder<T>(Future<T> Function() write) {
+    final run = _lastWrite.then((_) => write());
+    _lastWrite = run.then((_) {}, onError: (_) {});
+    return run;
   }
 
   /// Moves a photo into the writing at the caret, or takes it back out.
   ///
-  /// The memo is written **first**. The room is opened in whatever the core has stored, and
-  /// what is on screen is newer than that until the editor is left — so without this the gap
-  /// would be cut into an older version of the note and then overwritten by the newer one on
-  /// the way out, leaving a photo anchored to a line nobody made room for.
+  /// The memo is written **first** (see [_changeBody]): the gap would otherwise be cut into
+  /// an older version of the note and overwritten by the newer one on the way out.
   Future<void> _movePhoto(FfiAttachment photo, {required bool intoWriting}) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await memoUpsert(id: widget.id, title: _title.text, body: _body.text);
-      final body = intoWriting
-          ? await attachmentPlaceInWriting(
-              id: photo.id,
-              afterLine: _caretLine(),
-              rows: _rowsFor(photo),
-            )
-          : await attachmentTakeOutOfWriting(id: photo.id);
-      // The body under the editor just changed — blank lines were opened or closed in it.
-      // It is also exactly what the vault now holds, so nothing is pending on it.
-      if (mounted) _body.text = body;
-      _savedBody = body;
+      final afterLine = _caretLine();
+      final rows = _rowsFor(photo);
+      await _changeBody(() => intoWriting
+          ? attachmentPlaceInWriting(id: photo.id, afterLine: afterLine, rows: rows)
+          : attachmentTakeOutOfWriting(id: photo.id));
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return;
+    }
+    await _reloadPhotos();
+  }
+
+  /// Makes a photo in the writing [width] wide, and its room as tall as it is then: a larger
+  /// one would otherwise cover the words under it.
+  Future<void> _resizePhoto(FfiAttachment photo, int width) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final was = _rowsFor(photo);
+      final now = _rowsFor(photo, width);
+      await _changeBody(() async {
+        final all = await attachmentList(memoId: _id);
+        final at = all.where((p) => p.id == photo.id).firstOrNull;
+        if (at == null) return null;
+        await attachmentSetLayout(
+            id: at.id, xPermille: at.xPermille, yPermille: at.yPermille, widthEmMilli: width);
+        final others = [
+          for (final p in all)
+            if (p.id != at.id && p.mode == FfiPhotoMode.inWriting) p.anchorLine
+        ];
+        // Two on one line: whose blank lines they are cannot be told.
+        if (now == was || others.contains(at.anchorLine)) return null;
+        final next = others.where((line) => line > at.anchorLine).fold<int?>(
+            null, (least, line) => least == null || line < least ? line : least);
+        final have = blankLinesAt(_savedBody, at.anchorLine,
+            next == null ? null : next - at.anchorLine);
+        final rows = max(have + now - was, now);
+        if (rows == have) return null;
+        return attachmentPlaceInWriting(id: at.id, afterLine: at.anchorLine, rows: rows);
+      });
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
     }
     await _reloadPhotos();
   }
@@ -338,9 +457,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// How many blank lines a photo needs to stand in, at this screen's line height. Rounded up:
   /// a line of writing peeping out from under a picture reads as a bug where a sliver of blank
   /// paper reads as spacing.
-  int _rowsFor(FfiAttachment photo) {
+  int _rowsFor(FfiAttachment photo, [int? widthEmMilli]) {
     final line = _writingHeight('X', double.infinity);
-    final width = photo.widthEmMilli / 1000.0 * (_bodyStyle.fontSize ?? 14.0);
+    final width = (widthEmMilli ?? photo.widthEmMilli) / 1000.0 * (_bodyStyle.fontSize ?? 14.0);
     final ratio = (photo.widthPx > 0 && photo.heightPx > 0)
         ? photo.heightPx / photo.widthPx
         : 1.0;
@@ -350,14 +469,14 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
 
   /// Picks one photo from the gallery or camera.
   ///
-  /// The original bytes go to the core untouched — resizing is deliberately not done — but
-  /// the **original pixel size is measured here**, because the core has no image decoder and
+  /// The original goes to the core (see [sharedPicture]) — resizing is deliberately not done —
+  /// but the **original pixel size is measured here**, because the core has no image decoder and
   /// that size sets the display aspect ratio.
   Future<void> _addPhoto(ImageSource source) async {
     final messenger = ScaffoldMessenger.of(context);
     final XFile? picked;
     try {
-      picked = await ImagePicker().pickImage(source: source);
+      picked = await Errand.run(() => ImagePicker().pickImage(source: source));
     } catch (e) {
       // A camera the app may not use, or none at all. Without this the button did nothing
       // and said nothing; the scanner says the same in the same words.
@@ -368,13 +487,14 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     }
     if (picked == null) return;
     try {
-      final bytes = await picked.readAsBytes();
-      final size = await decodeImageSize(bytes);
+      final photo =
+          await sharedPicture(await picked.readAsBytes(), picked.name, picked.mimeType ?? '');
+      final size = await decodeImageSize(photo.bytes);
       await attachmentAdd(
-        memoId: widget.id,
-        data: bytes,
-        name: picked.name,
-        mime: picked.mimeType ?? '',
+        memoId: _id,
+        data: photo.bytes,
+        name: photo.name,
+        mime: photo.mime,
         widthPx: size?.width.toInt() ?? 0,
         heightPx: size?.height.toInt() ?? 0,
       );
@@ -383,7 +503,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return;
     }
-    final added = await attachmentList(memoId: widget.id);
+    final added = await attachmentList(memoId: _id);
     if (!mounted) return;
     // Select the new one: it has just landed somewhere on the note and moving it is the
     // next thing anyone does.
@@ -394,24 +514,22 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   }
 
   Future<void> _pickSource() async {
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_library),
-              title: Text(widget.strings.photoGallery),
-              onTap: () => Navigator.pop(context, ImageSource.gallery),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_camera),
-              title: Text(widget.strings.photoCamera),
-              onTap: () => Navigator.pop(context, ImageSource.camera),
-            ),
-          ],
-        ),
+    final source = await showMenuSheet<ImageSource>(
+      context,
+      (context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.photo_library),
+            title: Text(widget.strings.photoGallery),
+            onTap: () => Navigator.pop(context, ImageSource.gallery),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_camera),
+            title: Text(widget.strings.photoCamera),
+            onTap: () => Navigator.pop(context, ImageSource.camera),
+          ),
+        ],
       ),
     );
     if (source != null) await _addPhoto(source);
@@ -420,11 +538,13 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   @override
   void dispose() {
     PendingEdits.detach(_flushHook);
+    vaultMerged.removeListener(_onMerged);
     _autosave?.cancel();
     _followTimer?.cancel();
     _title.dispose();
     _body.dispose();
     _bodyScrollCtl.dispose();
+    _bodyFocus.dispose();
     super.dispose();
   }
 
@@ -435,23 +555,54 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// is typed in it with nothing said, so the caller stays put and shows why. The core's
   /// message says what went wrong; it is shown as it is.
   ///
-  /// What is written is taken **before** the await, and that is what is recorded as saved.
+  /// What is written is taken **before** its await, and that is what is recorded as saved.
   /// Reading the fields again afterwards marked anything typed while the write was in flight
   /// as saved without it ever being written — every later save then found nothing changed,
   /// and those letters were lost the moment the app went away.
-  Future<bool> _save() async {
-    final title = _title.text;
-    final body = _body.text;
-    if (title == _savedTitle && body == _savedBody) return true;
+  Future<bool> _save() {
     final messenger = ScaffoldMessenger.of(context);
+    return _inOrder(() => _write(messenger));
+  }
+
+  Future<bool> _write(ScaffoldMessengerState messenger) async {
+    if (_title.text == _savedTitle && _body.text == _savedBody) return true;
     try {
-      await memoUpsert(id: widget.id, title: title, body: body);
+      final exists = await _mergeStored();
+      final title = _title.text;
+      final body = _body.text;
+      if (exists) {
+        await memoUpsert(id: _id, title: title, body: body);
+      } else {
+        _id = await memoUpsert(title: title, body: body);
+        await memoSetColor(id: _id, color: _color);
+      }
       _savedTitle = title;
       _savedBody = body;
       return true;
     } catch (e) {
+      _writesSeen = null;
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return false;
+    }
+  }
+
+  bool _closing = false;
+
+  /// Saves and leaves, staying put when the save failed — except to delete the memo. Only
+  /// once: a second press of back while the first was still saving took the list with it, and
+  /// so did a lock that had already closed the editor.
+  Future<void> _close([String? result]) async {
+    if (_closing) return;
+    _closing = true;
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context);
+    _autosave?.cancel();
+    _followTimer?.cancel();
+    final saved = await _save();
+    if ((saved || result != null) && (route?.isCurrent ?? false)) {
+      navigator.pop(result);
+    } else {
+      _closing = false;
     }
   }
 
@@ -463,6 +614,11 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     final ink = paletteInk(_color);
     // What the body is really set in, for the measuring above.
     _bodyStyle = base.textTheme.bodyLarge ?? const TextStyle(fontSize: 16);
+    // With the keyboard up on a phone held sideways the title took all the room there was and
+    // the body had none: what was being written could not be seen. It steps aside meanwhile.
+    final screen = MediaQuery.of(context);
+    final room = screen.size.height - screen.padding.top - kToolbarHeight - screen.viewInsets.bottom;
+    final hideTitle = _bodyFocus.hasFocus && screen.viewInsets.bottom > 0 && room < 200;
     // Focus underlines, labels and the caret all come from `colorScheme.primary`, which is
     // the app's yellow accent — the one thing left on a blue or purple sticky that does not
     // belong to it. Swapped for the palette's own ink, for this screen only.
@@ -485,10 +641,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       // the emulator, where going back lost the edit.
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
-        // Grab the navigator up front; context cannot be used across the await.
-        final navigator = Navigator.of(context);
-        if (await _save()) navigator.pop();
+        if (!didPop) await _close();
       },
       child: Scaffold(
         backgroundColor: paletteBg(_color),
@@ -522,10 +675,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
             IconButton(
               icon: const Icon(Icons.check),
               tooltip: widget.strings.save,
-              onPressed: () async {
-                final saved = await _save();
-                if (saved && context.mounted) Navigator.of(context).pop();
-              },
+              onPressed: _close,
             ),
             // The memo's past and its deletion, which were only reachable from the list's
             // long press — somewhere nobody looks from inside a memo.
@@ -537,8 +687,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                   // What is on screen, not what was last saved: the words being looked at.
                   await host.shareText(title: _title.text.trim(), text: _body.text);
                 } else if (action == MemoEditScreen.deleteResult) {
-                  _autosave?.cancel();
-                  Navigator.of(context).pop(MemoEditScreen.deleteResult);
+                  await _close(MemoEditScreen.deleteResult);
                 }
               },
               // Icons, and delete in red, like the list's long-press sheet for the same memo.
@@ -575,33 +724,36 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
           ],
         ),
         body: Padding(
-          padding: EdgeInsets.fromLTRB(20, 4, 20, 16 + bottomInset(context)),
+          padding: EdgeInsets.fromLTRB(20, 4, 20, (hideTitle ? 4 : 16) + bottomInset(context)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // The title, written large on the paper — not a labelled, underlined field,
               // which made a note look like a form to fill in.
-              TextField(
-                controller: _title,
-                style: base.textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700, color: const Color(0xFF2B2B22)),
-                decoration: InputDecoration(
-                  hintText: widget.strings.titleHint,
-                  hintStyle: base.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w700, color: ink.withValues(alpha: 0.35)),
-                  filled: false,
-                  border: InputBorder.none,
-                  contentPadding: EdgeInsets.zero,
+              Offstage(
+                offstage: hideTitle,
+                child: TextField(
+                  controller: _title,
+                  style: base.textTheme.headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w700, color: const Color(0xFF2B2B22)),
+                  decoration: InputDecoration(
+                    hintText: widget.strings.titleHint,
+                    hintStyle: base.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700, color: ink.withValues(alpha: 0.35)),
+                    filled: false,
+                    border: InputBorder.none,
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                  textInputAction: TextInputAction.next,
+                  // A memo that has not been written yet opens ready to be written in — the
+                  // keyboard used to need a tap of its own before a new note could be started.
+                  // Only a new one: on an existing memo the keyboard would cover half of what
+                  // the user came back to read, and not when the photo picker is about to open
+                  // over the top of it.
+                  autofocus: widget.title.isEmpty && widget.body.isEmpty && !widget.pickPhotoOnOpen,
                 ),
-                textInputAction: TextInputAction.next,
-                // A memo that has not been written yet opens ready to be written in — the
-                // keyboard used to need a tap of its own before a new note could be started.
-                // Only a new one: on an existing memo the keyboard would cover half of what
-                // the user came back to read, and not when the photo picker is about to open
-                // over the top of it.
-                autofocus: widget.title.isEmpty && widget.body.isEmpty && !widget.pickPhotoOnOpen,
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: hideTitle ? 0 : 12),
               // The note itself: text underneath, photos lying on top of it wherever they
               // were dropped. One surface rather than a column of text followed by a column
               // of pictures — the same arrangement as the desktop sticky, and the position
@@ -633,19 +785,25 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                 children: [
                                   // Each code block's background, the width of the field,
                                   // under it and scrolled with it. On the text itself it
-                                  // stopped at the end of every line's letters.
+                                  // stopped at the end of every line's letters. Typing
+                                  // rebuilds only this, or it stayed where a block had been.
                                   Positioned.fill(
-                                    child: CustomPaint(
-                                      painter: CodeBlockPainter(
-                                        source: _body.text,
-                                        text: _body.buildTextSpan(
-                                          context: context,
-                                          style: _bodyStyle,
-                                          withComposing: false,
+                                    child: ListenableBuilder(
+                                      listenable: _body,
+                                      builder: (context, _) => CustomPaint(
+                                        painter: CodeBlockPainter(
+                                          source: _body.text,
+                                          text: _body.text.contains('```')
+                                              ? _body.buildTextSpan(
+                                                  context: context,
+                                                  style: _bodyStyle,
+                                                  withComposing: false,
+                                                )
+                                              : const TextSpan(),
+                                          textScaler: MediaQuery.textScalerOf(context),
+                                          color: _body.codeBackground,
+                                          scroll: _bodyScrollCtl,
                                         ),
-                                        textScaler: MediaQuery.textScalerOf(context),
-                                        color: _body.codeBackground,
-                                        scroll: _bodyScrollCtl,
                                       ),
                                     ),
                                   ),
@@ -653,6 +811,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                     child: TextField(
                                       controller: _body,
                                       scrollController: _bodyScrollCtl,
+                                      focusNode: _bodyFocus,
                                       style: _bodyStyle,
                                       decoration: InputDecoration(
                                         // No padding of its own: a photo standing in the
@@ -681,28 +840,38 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                   // wrapped is one line in the text and two on the screen —
                                   // and the scroll offset keeps the picture with its words
                                   // once the note is longer than the screen.
-                                  for (final photo in inWriting)
-                                    NotePhoto(
+                                  for (final (photo, top) in [
+                                    for (final photo in inWriting)
+                                      (
+                                        photo,
+                                        _writingHeight(
+                                          _linesBefore(_body.text, photo.anchorLine),
+                                          canvas.width,
+                                        )
+                                      )
+                                  ])
+                                    // Measured once, then only moved while the text scrolls:
+                                    // measuring on every frame made a long memo stutter.
+                                    ListenableBuilder(
                                       key: ValueKey(photo.id),
-                                      strings: widget.strings,
-                                      attachment: photo,
-                                      inWriting: true,
-                                      placeAt: _writingHeight(
-                                            _linesBefore(
-                                                _body.text, photo.anchorLine),
-                                            canvas.width,
-                                          ) -
-                                          _bodyScroll,
-                                      canvas: canvas,
-                                      baseFont: baseFont,
-                                      ink: ink,
-                                      selected: _selectedPhoto == photo.id,
-                                      onSelect: () =>
-                                          setState(() => _selectedPhoto = photo.id),
-                                      onChanged: _reloadPhotos,
-                                      onRemove: () => _removePhoto(photo),
-                                      onMove: (into) =>
-                                          _movePhoto(photo, intoWriting: into),
+                                      listenable: _bodyScrollCtl,
+                                      builder: (context, _) => NotePhoto(
+                                        strings: widget.strings,
+                                        attachment: photo,
+                                        inWriting: true,
+                                        placeAt: top - _bodyScroll,
+                                        canvas: canvas,
+                                        baseFont: baseFont,
+                                        ink: ink,
+                                        selected: _selectedPhoto == photo.id,
+                                        onSelect: () =>
+                                            setState(() => _selectedPhoto = photo.id),
+                                        onChanged: _reloadPhotos,
+                                        onRemove: () => _removePhoto(photo),
+                                        onMove: (into) =>
+                                            _movePhoto(photo, intoWriting: into),
+                                        onResize: (width) => _resizePhoto(photo, width),
+                                      ),
                                     ),
                                   for (final photo in floating)
                                     NotePhoto(

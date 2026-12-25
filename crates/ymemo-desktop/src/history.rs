@@ -1,8 +1,8 @@
 //! History window: the past versions of one memo or folder, and putting one back.
 //!
 //! The revisions come from `ymemo_core::history`, which reads them out of the change logs.
-//! Nothing here caches them: a history is read when the window opens and again after a
-//! restore, because a restore is itself a new revision.
+//! They are read when the window opens and again after a restore, because a restore is itself
+//! a new revision, and kept while it shows them.
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -14,8 +14,9 @@ use crate::state::{touch, Ctx};
 use crate::window::present_dialog;
 use crate::{HistoryWindow, ListWindow, RevisionRow};
 
-/// What the open history window is showing. `None` while it is closed.
-pub(crate) type Subject = Rc<RefCell<Option<(Entity, String)>>>;
+/// What the open history window is showing, with the versions its rows stand for: a merge can
+/// put others in between, and a row's index would then name another one. `None` once locked.
+pub(crate) type Subject = Rc<RefCell<Option<(Entity, String, Vec<Revision>)>>>;
 
 /// Connects the window's callbacks. `subject` is shared with the callers that open it.
 pub(crate) fn wire(ctx: &Ctx, win: &HistoryWindow, subject: &Subject) {
@@ -41,20 +42,23 @@ pub(crate) fn wire(ctx: &Ctx, win: &HistoryWindow, subject: &Subject) {
         let subject = subject.clone();
         win.on_restore(move |index| {
             let Some(w) = weak.upgrade() else { return };
-            let Some((entity, id)) = subject.borrow().clone() else { return };
+            let Some((entity, id, picked)) = subject.borrow().as_ref().map(|(entity, id, shown)| {
+                (*entity, id.clone(), usize::try_from(index).ok().and_then(|i| shown.get(i).cloned()))
+            }) else {
+                return;
+            };
             touch(&ctx);
 
-            // Re-read rather than trusting a list that may be a restore old; the index is
-            // into the core's own ordering, so it has to come from the same source.
+            // What is still being typed becomes a version of its own, not something the
+            // restore writes over.
+            if entity == Entity::Memo {
+                crate::sticky::save_pending(&ctx, &id);
+            }
             let restored = {
                 let Some(mut guard) = ctx.vault_mut() else { return };
-                let v = &mut *guard;
-                match v.history(entity, &id) {
-                    Ok(revisions) => match revisions.get(index as usize) {
-                        Some(rev) => v.restore(entity, &id, rev),
-                        None => Err(anyhow::anyhow!(t!("msg.history_gone"))),
-                    },
-                    Err(e) => Err(e),
+                match &picked {
+                    Some(rev) => guard.restore(entity, &id, rev),
+                    None => Err(anyhow::anyhow!(t!("msg.history_gone"))),
                 }
             };
             match restored {
@@ -70,7 +74,7 @@ pub(crate) fn wire(ctx: &Ctx, win: &HistoryWindow, subject: &Subject) {
             // now says. Not left where it was: `selected` is an index into a list that has just
             // grown a row at the top, so it would sit on the revision *below* the one it was
             // pointing at, and a second press would put back a version nobody chose.
-            refresh(&ctx, &w, entity, &id);
+            refresh(&ctx, &w, &subject, entity, &id);
             w.set_selected(0);
             crate::list::refresh_after_restore(&ctx, entity, &id);
         });
@@ -102,17 +106,27 @@ pub(crate) fn show(
     id: &str,
     from: Option<&slint::Window>,
 ) {
-    *subject.borrow_mut() = Some((entity, id.to_string()));
+    *subject.borrow_mut() = Some((entity, id.to_string(), Vec::new()));
     win.set_status(SharedString::new());
     // Opened on the newest version, so the pane beside the list shows something straight away
     // — it used to open on a sentence asking for a click. Up and down step from there.
     win.set_selected(0);
-    refresh(ctx, win, entity, id);
+    refresh(ctx, win, subject, entity, id);
     present_dialog(win, (560.0, 480.0), from);
 }
 
+/// Closes the window and drops every version in it, for a vault that has been locked: they
+/// are the memo's text, and hidden is not gone.
+pub(crate) fn close(win: &HistoryWindow, subject: &Subject) {
+    subject.borrow_mut().take();
+    win.set_revisions(ModelRc::default());
+    win.set_preview_blocks(ModelRc::default());
+    win.set_subject(SharedString::new());
+    let _ = win.hide();
+}
+
 /// Reloads the revisions and the heading.
-fn refresh(ctx: &Ctx, win: &HistoryWindow, entity: Entity, id: &str) {
+fn refresh(ctx: &Ctx, win: &HistoryWindow, subject: &Subject, entity: Entity, id: &str) {
     // Mutable because reading a memo's past reads the document, and `AutoCommit` settles any
     // pending edit before it hands over its changes.
     let Some(mut guard) = ctx.vault_mut() else { return };
@@ -147,6 +161,7 @@ fn refresh(ctx: &Ctx, win: &HistoryWindow, entity: Entity, id: &str) {
         .map(|(i, r)| row(i, r, entity, &device_id, i == newest))
         .collect();
     win.set_revisions(ModelRc::new(VecModel::from(rows)));
+    *subject.borrow_mut() = Some((entity, id.to_string(), revisions));
     // The rows changed under the selection even when its index did not, which is the case
     // after every restore: same index, a new version in it.
     show_preview(win);

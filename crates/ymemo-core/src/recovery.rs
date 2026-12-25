@@ -59,7 +59,7 @@ pub fn normalize(input: &str) -> Result<String> {
             'U' => 'V',
             other => other,
         };
-        if !ALPHABET.contains(&(c as u8)) {
+        if !c.is_ascii() || !ALPHABET.contains(&(c as u8)) {
             bail!(t!("core.bad_recovery_code"));
         }
         out.push(c);

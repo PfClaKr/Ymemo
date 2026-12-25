@@ -1,11 +1,11 @@
 //! Photos on a memo: attaching them, laying them out, and the room one takes in the writing.
 
 use anyhow::{bail, Result};
-use automerge::{transaction::Transactable, ObjType, ReadDoc, Value};
 use ymemo_i18n::t;
 
-use crate::{clamp_permille, clamp_width_em_milli, Attachment};
+use crate::{clamp_permille, clamp_width_em_milli, Attachment, Memo};
 
+use super::doc::{delete_entry, entry_or_create, put_i64_if_changed, put_str_if_changed};
 use super::Vault;
 
 /// What [`Vault::remove_attachment`] took away: the photo as it was, and how many blank lines
@@ -15,7 +15,6 @@ pub struct RemovedPhoto {
     pub attachment: Attachment,
     pub rows: usize,
 }
-use super::doc::{put_i64_if_changed, put_str_if_changed};
 
 impl Vault {
     /// Attaches a photo: bytes go to the blob store, only the record is synced.
@@ -49,11 +48,7 @@ impl Vault {
 
     /// Inserts or updates an attachment; display-size changes go through here too.
     pub fn upsert_attachment(&mut self, a: &Attachment) -> Result<()> {
-        let attachments = self.attachments_obj()?;
-        let obj = match self.doc.get(&attachments, &a.id)? {
-            Some((Value::Object(ObjType::Map), id)) => id,
-            _ => self.doc.put_object(&attachments, &a.id, ObjType::Map)?,
-        };
+        let obj = entry_or_create(&mut self.doc, "attachments", &a.id)?;
         put_str_if_changed(&mut self.doc, &obj, "memo_id", &a.memo_id)?;
         put_str_if_changed(&mut self.doc, &obj, "hash", &a.hash)?;
         put_str_if_changed(&mut self.doc, &obj, "name", &a.name)?;
@@ -95,7 +90,8 @@ impl Vault {
     }
 
     /// Puts a photo **into** the writing after `after_line` lines of it, opening `rows` blank
-    /// lines to stand in.
+    /// lines to stand in. The line is counted in the body **as it is now**, the photo's own
+    /// room included when it is already in the writing.
     ///
     /// The room really is blank lines in the memo. A note is one text box and a text box
     /// cannot have a hole in it — but it can have empty lines, and they behave the way the
@@ -118,19 +114,49 @@ impl Vault {
         let Some(mut memo) = self.store.get(&a.memo_id)? else {
             bail!(t!("core.memo_not_found", id = a.memo_id));
         };
+        let mut after_line = after_line.max(0);
         // Moving one that is already in the writing: take its old room back first, or every
         // move leaves a hole behind it.
         if a.mode() == crate::PhotoMode::Inline {
-            memo.body = close_gap(&memo.body, a.anchor_line.max(0) as usize);
+            let from = a.anchor_line.max(0);
+            let gone = self.close_room(&mut memo, &a)?;
+            if after_line > from {
+                after_line = (after_line - gone as i64).max(from);
+            }
         }
-        let after_line = after_line.clamp(0, line_count(&memo.body) as i64);
+        let after_line = after_line.min(line_count(&memo.body) as i64);
+        let after_line = self.below_room_at(&memo, id, after_line)?;
         memo.body = open_gap(&memo.body, after_line as usize, rows);
+        self.shift_anchors(&memo.id, id, after_line, rows as i64)?;
         a.mode = crate::PHOTO_MODE_INLINE.to_string();
         a.anchor_line = after_line;
         self.upsert_attachment(&a)?;
-        // After the attachment, so the re-anchoring that `upsert` does walks over a photo
-        // that already knows where it is going.
-        self.upsert(&memo)
+        self.write_memo(&memo)
+    }
+
+    /// Fits the room of a photo in the writing to a new size: `was` and `now` are the rows it
+    /// needs before and after. Blank lines the user left under it stay.
+    pub fn resize_room(&mut self, id: &str, was: usize, now: usize) -> Result<()> {
+        let Some(a) = self.store.get_attachment(id)? else {
+            bail!(t!("core.attachment_not_found", id = id));
+        };
+        let Some(memo) = self.store.get(&a.memo_id)? else { return Ok(()) };
+        if a.mode() != crate::PhotoMode::Inline || was == now {
+            return Ok(());
+        }
+        let from = a.anchor_line.max(0);
+        let others = self.others_in_writing(&memo.id, id)?;
+        if others.iter().any(|o| o.anchor_line.max(0) == from) {
+            return Ok(()); // whose lines they are cannot be told; see `close_room`
+        }
+        let below = others.iter().map(|o| o.anchor_line - from).filter(|n| *n > 0).min();
+        let closed = close_gap(&memo.body, from as usize, below.map_or(usize::MAX, |n| n as usize));
+        let have = memo.body.matches('\n').count() - closed.matches('\n').count();
+        let rows = (have + now).saturating_sub(was).max(now);
+        if rows == have {
+            return Ok(());
+        }
+        self.place_attachment_in_writing(id, from, rows)
     }
 
     /// Takes a photo back out of the writing and closes the room it was standing in.
@@ -144,12 +170,63 @@ impl Vault {
         };
         if a.mode() == crate::PhotoMode::Inline {
             if let Some(mut memo) = self.store.get(&a.memo_id)? {
-                memo.body = close_gap(&memo.body, a.anchor_line.max(0) as usize);
-                self.upsert(&memo)?;
+                self.close_room(&mut memo, &a)?;
+                self.write_memo(&memo)?;
             }
         }
         a.mode = mode.as_stored().to_string();
         self.upsert_attachment(&a)
+    }
+
+    /// The other photos standing in a memo's writing.
+    fn others_in_writing(&self, memo_id: &str, id: &str) -> Result<Vec<Attachment>> {
+        let mut all = self.store.attachments_of(memo_id)?;
+        all.retain(|o| o.id != id && o.mode() == crate::PhotoMode::Inline);
+        Ok(all)
+    }
+
+    /// Closes the room `a` stands in and moves the photos below up with it; says how many
+    /// lines went. A photo right under it keeps its own room: one run of blank lines is both.
+    fn close_room(&mut self, memo: &mut Memo, a: &Attachment) -> Result<usize> {
+        let from = a.anchor_line.max(0);
+        let others = self.others_in_writing(&memo.id, &a.id)?;
+        // On the very same line there is no telling whose lines they are, so they stay.
+        if others.iter().any(|o| o.anchor_line.max(0) == from) {
+            return Ok(0);
+        }
+        let below = others.iter().map(|o| o.anchor_line - from).filter(|n| *n > 0).min();
+        let closed = close_gap(&memo.body, from as usize, below.map_or(usize::MAX, |n| n as usize));
+        let gone = memo.body.matches('\n').count() - closed.matches('\n').count();
+        memo.body = closed;
+        self.shift_anchors(&memo.id, &a.id, from, -(gone as i64))?;
+        Ok(gone)
+    }
+
+    /// `line`, or the line under the room of the photo it falls inside: opening a second room
+    /// in the middle of one would draw the two pictures over each other.
+    fn below_room_at(&self, memo: &Memo, id: &str, line: i64) -> Result<i64> {
+        let mut line = line;
+        for o in self.others_in_writing(&memo.id, id)? {
+            let top = o.anchor_line.max(0);
+            let blank = memo.body.lines().skip(top as usize).take_while(|l| l.trim().is_empty());
+            let end = top + blank.count() as i64;
+            if top < line && line < end {
+                line = end;
+            }
+        }
+        Ok(line)
+    }
+
+    /// Moves the photos at or below `line` by `by` lines, for room opened or closed there. Not
+    /// read off the text the way an edit is: among blank lines a diff cannot tell which moved.
+    fn shift_anchors(&mut self, memo_id: &str, id: &str, line: i64, by: i64) -> Result<()> {
+        for mut o in self.others_in_writing(memo_id, id)? {
+            if by != 0 && o.anchor_line >= line {
+                o.anchor_line = (o.anchor_line + by).max(line);
+                self.upsert_attachment(&o)?;
+            }
+        }
+        Ok(())
     }
 
     /// Keeps every photo in a memo's writing pointing at the same words after an edit.
@@ -160,7 +237,15 @@ impl Vault {
     /// is compared end to end, the way [`splice_changed_span`] compares one: what is identical
     /// at the front is untouched, so only a change that starts **above** a photo can move it,
     /// and then only by however many lines it added or took away.
-    pub(super) fn reanchor_attachments(&mut self, memo_id: &str, old: &str, new: &str) -> Result<()> {
+    ///
+    /// `except` is a photo being placed by the same edit, whose anchor is set on its own.
+    pub(super) fn reanchor_attachments(
+        &mut self,
+        memo_id: &str,
+        old: &str,
+        new: &str,
+        except: Option<&str>,
+    ) -> Result<()> {
         if old == new {
             return Ok(());
         }
@@ -184,7 +269,10 @@ impl Vault {
             return Ok(());
         }
         for mut a in self.store.attachments_of(memo_id)? {
-            if a.mode() != crate::PhotoMode::Inline || a.anchor_line <= first_touched {
+            if a.mode() != crate::PhotoMode::Inline
+                || a.anchor_line <= first_touched
+                || except == Some(a.id.as_str())
+            {
                 continue;
             }
             a.anchor_line = (a.anchor_line + moved).max(first_touched);
@@ -209,15 +297,9 @@ impl Vault {
         let mut rows = 0;
         if a.mode() == crate::PhotoMode::Inline {
             if let Some(mut memo) = self.store.get(&a.memo_id)? {
-                let closed = close_gap(&memo.body, a.anchor_line.max(0) as usize);
-                rows = memo.body.matches('\n').count() - closed.matches('\n').count();
+                rows = self.close_room(&mut memo, &a)?;
                 if rows > 0 {
-                    memo.body = closed;
-                    // Detached first, so the re-anchoring `upsert` does has one photo fewer
-                    // to walk over and none pointing into the room being closed.
-                    self.detach(id)?;
-                    self.upsert(&memo)?;
-                    return Ok(Some(RemovedPhoto { attachment: a, rows }));
+                    self.write_memo(&memo)?;
                 }
             }
         }
@@ -242,9 +324,7 @@ impl Vault {
 
     /// Detaches a photo. **The blob file stays** — no GC, other devices may still show it.
     pub fn detach(&mut self, id: &str) -> Result<()> {
-        let attachments = self.attachments_obj()?;
-        if self.doc.get(&attachments, id)?.is_some() {
-            self.doc.delete(&attachments, id)?;
+        if delete_entry(&mut self.doc, "attachments", id)? {
             self.append_local_change()?;
         }
         self.store.delete_attachment(id)
@@ -304,18 +384,18 @@ pub(super) fn open_gap(body: &str, after_line: usize, rows: usize) -> String {
     out
 }
 
-/// Closes the run of blank lines that begins after `after_line` lines of `body`.
+/// Closes the run of blank lines that begins after `after_line` lines of `body`, `most` at most.
 ///
 /// Only the blank ones, and only the run that starts right there: if the user has written in
 /// the room since, what they wrote stays and the picture simply has less of it.
-pub(super) fn close_gap(body: &str, after_line: usize) -> String {
+pub(super) fn close_gap(body: &str, after_line: usize, most: usize) -> String {
     let at = line_offset(body, after_line);
     let rest = &body[at..];
     let kept: Vec<&str> = rest.split('\n').collect();
     let blanks = kept.iter().take_while(|l| l.trim().is_empty()).count();
     // `split` on a string that ends in a newline leaves a trailing empty piece which is not a
     // line of its own; never eat that, or closing a gap at the end swallows the line break.
-    let blanks = blanks.min(kept.len().saturating_sub(1));
+    let blanks = blanks.min(kept.len().saturating_sub(1)).min(most);
     let mut out = String::with_capacity(body.len());
     out.push_str(&body[..at]);
     out.push_str(&kept[blanks..].join("\n"));

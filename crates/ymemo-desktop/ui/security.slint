@@ -128,8 +128,8 @@ export component SecurityWindow inherits Window {
             // measure themselves; the close button below stays put.
             scroll := ScrollView {
                 vertical-stretch: 1;
-                viewport-width: self.visible-width;
-                viewport-height: content.preferred-height;
+                content-width: self.visible-width;
+                content-height: content.preferred-height;
 
                 content := VerticalLayout {
                     width: scroll.visible-width - Scroll.gutter;

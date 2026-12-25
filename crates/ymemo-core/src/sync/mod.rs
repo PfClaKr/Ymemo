@@ -33,6 +33,12 @@ const REST_TIMEOUT: Duration = Duration::from_secs(10);
 /// why it lives in the core rather than in one of the front ends.
 pub const VAULT_FOLDER_ID: &str = "ymemo-vault";
 
+/// Whether a request failed because what it asked for is not configured. Anything else — a
+/// timeout, a refused key — says nothing about that and must not be read as "not there".
+fn is_not_found(e: &ureq::Error) -> bool {
+    matches!(e, ureq::Error::StatusCode(404))
+}
+
 /// A running Syncthing child process plus its REST client. Dropping it shuts the daemon
 /// down (REST shutdown first, then kill).
 pub struct Syncthing {
@@ -44,6 +50,8 @@ pub struct Syncthing {
     /// answering froze the whole app for as long as it stayed stuck — ureq's own default
     /// has no timeout at all.
     agent: ureq::Agent,
+    /// The waiting devices in the order they were first seen; see `pending_devices`.
+    pending_seen: std::sync::Mutex<Vec<String>>,
     /// Windows: the job object that kills the daemon when this process goes away. Nothing
     /// reads it; it only has to stay open. See [`kill_with_parent`].
     #[cfg(windows)]
@@ -166,6 +174,7 @@ impl Syncthing {
             agent: ureq::Agent::new_with_config(
                 ureq::Agent::config_builder().timeout_global(Some(REST_TIMEOUT)).build(),
             ),
+            pending_seen: Default::default(),
         };
 
         // Wait for config.xml to appear with an <apikey>.
@@ -265,6 +274,12 @@ impl Syncthing {
             .as_str()
             .map(String::from)
             .ok_or_else(|| anyhow!(t!("core.syncthing_no_my_id")))
+    }
+
+    /// Whether the daemon is gone: a crash, or something that killed it. Nothing else says so,
+    /// and it does not come back by itself (`--no-restart`).
+    pub fn has_exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
     }
 
     /// Shuts the daemon down. `Drop` does this too, but calling it surfaces errors.

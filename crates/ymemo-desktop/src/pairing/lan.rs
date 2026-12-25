@@ -9,7 +9,7 @@ use ymemo_i18n::t;
 
 use crate::{ListWindow, LockWindow};
 
-use super::register_peer;
+use super::{register_peer, start_lan, MY_ID};
 
 /// Wires the 6-digit LAN code on both windows. The returned timer keeps the code on screen
 /// fresh and registers whoever paired; it runs only while held.
@@ -17,8 +17,6 @@ pub(super) fn wire(
     lock: &LockWindow,
     list: &ListWindow,
     syncthing: &Rc<RefCell<Option<Syncthing>>>,
-    lan: Option<Rc<lan_pair::PairListener>>,
-    my_device_id: Option<String>,
 ) -> slint::Timer {
     let pair_timer = slint::Timer::default();
     // join blocks for seconds, so it runs on a thread and sends its result back through a
@@ -26,12 +24,10 @@ pub(super) fn wire(
     let (join_tx, join_rx) = std::sync::mpsc::channel::<Result<Option<String>, String>>();
     {
         let lan_join = {
-            let id = my_device_id.clone();
             let lock_w = lock.as_weak();
             let list_w = list.as_weak();
             let join_tx = join_tx.clone();
             move |code: SharedString| {
-                let Some(my_id) = id.clone() else { return };
                 let set_msg = |m: &str| {
                     if let Some(w) = lock_w.upgrade() {
                         w.set_lan_message(SharedString::from(m));
@@ -45,6 +41,10 @@ pub(super) fn wire(
                     set_msg(&t!("msg.enter_six_digits"));
                     return;
                 }
+                let Some(my_id) = MY_ID.with_borrow(Clone::clone) else {
+                    set_msg(&t!("msg.sync_off_cannot_register"));
+                    return;
+                };
                 set_msg(&t!("msg.connecting"));
                 let join_tx = join_tx.clone();
                 std::thread::spawn(move || {
@@ -71,7 +71,8 @@ pub(super) fn wire(
     // user to check eight characters against a device which, having paired over the six
     // digits already, has no reason to be showing them.
     {
-        let lan = lan.clone();
+        // Tried once, when this device's id is known: at startup, or once a late daemon is up.
+        let mut lan: Option<Option<lan_pair::PairListener>> = None;
         let lock_w = lock.as_weak();
         let list_w = list.as_weak();
         let syncthing = syncthing.clone();
@@ -85,7 +86,10 @@ pub(super) fn wire(
                     w.set_lan_message(m);
                 }
             };
-            if let Some(lan) = lan.as_ref() {
+            if lan.is_none() {
+                lan = MY_ID.with_borrow(Clone::clone).map(start_lan);
+            }
+            if let Some(Some(lan)) = lan.as_ref() {
                 // Show this device's current code in both windows.
                 let code = SharedString::from(lan.code());
                 if let Some(w) = lock_w.upgrade() {

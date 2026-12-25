@@ -1,12 +1,12 @@
-//! The app's own clocks: idle lock, snapping, remembering where windows are, and the
-//! one-shot that gives the first windows their icon.
+//! The app's own clocks: idle lock, snapping, remembering where windows are, the times in the
+//! list, the daily update check and a sync daemon that has died.
 
 use slint::{ComponentHandle, TimerMode};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
-use crate::icon::set_window_icon;
+use crate::list::refresh_list;
 use crate::lock::lock_now;
 use crate::state::{Ctx, Ui};
 use crate::sticky::{self, snap_tick, GEOMETRY_INTERVAL, SNAP_INTERVAL};
@@ -20,7 +20,9 @@ pub(crate) struct Timers {
     _idle: slint::Timer,
     _snap: slint::Timer,
     _geometry: slint::Timer,
-    _icon: slint::Timer,
+    _times: slint::Timer,
+    _updates: slint::Timer,
+    _daemon: slint::Timer,
 }
 
 /// Starts every timer; see [`Timers`].
@@ -29,8 +31,18 @@ pub(crate) fn start(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> Timers {
         _idle: idle_lock(ctx, ui, unlocked),
         _snap: snapping(ctx),
         _geometry: geometry(ctx, ui),
-        _icon: first_icons(ui),
+        _times: row_times(ctx, ui),
+        _updates: updates(ctx),
+        _daemon: daemon(ctx),
     }
+}
+
+/// How long the machine slept between two ticks, from the two clocks' accounts of it. Linux
+/// stops `Instant` during a suspend, so a laptop left shut all night had been idle for
+/// minutes. Seconds of difference are the wall clock being corrected, not sleep.
+fn asleep(monotonic: Duration, wall: Duration) -> Duration {
+    let gap = wall.saturating_sub(monotonic);
+    if gap < IDLE_CHECK_INTERVAL { Duration::ZERO } else { gap }
 }
 
 /// Idle auto-lock.
@@ -40,7 +52,13 @@ fn idle_lock(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> slint::Timer {
     let lock_weak = ui.lock.as_weak();
     let list_weak = ui.list.as_weak();
     let unlocked = unlocked.clone();
+    let last_tick = Cell::new((Instant::now(), SystemTime::now()));
     timer.start(TimerMode::Repeated, IDLE_CHECK_INTERVAL, move || {
+        let (tick, wall) = last_tick.replace((Instant::now(), SystemTime::now()));
+        let slept = asleep(tick.elapsed(), wall.elapsed().unwrap_or_default());
+        if let Some(earlier) = ctx.last_activity.get().checked_sub(slept) {
+            ctx.last_activity.set(earlier);
+        }
         let minutes = ctx.settings.borrow().idle_lock_minutes;
         if minutes <= 0 || !unlocked.get() {
             return;
@@ -107,20 +125,58 @@ fn geometry(ctx: &Ctx, ui: &Ui) -> slint::Timer {
     timer
 }
 
-/// Window icons only apply once the event loop has created the winit windows: a one-shot
-/// covers the lock and list windows, and later windows get theirs where they are shown
-/// (`open_sticky`, the tray toggle).
-fn first_icons(ui: &Ui) -> slint::Timer {
+/// Keeps "just now" and "3 hours ago" in the list true. The list was only rewritten when
+/// something changed, so on a quiet desk a memo stayed "just now" for as long as it was open.
+fn row_times(ctx: &Ctx, ui: &Ui) -> slint::Timer {
     let timer = slint::Timer::default();
-    let lock_w = ui.lock.as_weak();
-    let list_w = ui.list.as_weak();
-    timer.start(TimerMode::SingleShot, Duration::from_millis(100), move || {
-        if let Some(w) = lock_w.upgrade() {
-            set_window_icon(w.window());
+    let ctx = ctx.clone();
+    let list_weak = ui.list.as_weak();
+    let day = Cell::new(chrono::Local::now().date_naive());
+    timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
+        let today = chrono::Local::now().date_naive();
+        if day.replace(today) != today {
+            sticky::refresh_dates(&ctx);
         }
-        if let Some(w) = list_w.upgrade() {
-            set_window_icon(w.window());
+        if list_weak.upgrade().is_some_and(|l| l.window().is_visible()) {
+            if let Some(v) = ctx.vault_ref() {
+                refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
+            }
         }
     });
     timer
+}
+
+/// Asks for updates while the app stays up. It lives in the tray for weeks, and only a restart
+/// used to ask.
+fn updates(ctx: &Ctx) -> slint::Timer {
+    let timer = slint::Timer::default();
+    let ctx = ctx.clone();
+    timer.start(TimerMode::Repeated, Duration::from_secs(60 * 60), move || {
+        crate::update::check_if_due(&ctx);
+    });
+    timer
+}
+
+/// Notices a sync daemon that has died and starts it again.
+fn daemon(ctx: &Ctx) -> slint::Timer {
+    let timer = slint::Timer::default();
+    let ctx = ctx.clone();
+    timer.start(TimerMode::Repeated, Duration::from_secs(30), move || {
+        crate::sync::keep_running(&ctx);
+    });
+    timer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_suspend_counts_as_idle_time_and_a_clock_correction_does_not() {
+        let secs = Duration::from_secs;
+        assert_eq!(asleep(secs(20), secs(20)), Duration::ZERO);
+        assert_eq!(asleep(secs(20), secs(22)), Duration::ZERO);
+        assert_eq!(asleep(secs(20), secs(0)), Duration::ZERO);
+        assert_eq!(asleep(secs(20), secs(20 + 3600)), secs(3600));
+    }
 }

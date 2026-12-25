@@ -2,11 +2,14 @@ package dev.ymemo.ymemo_mobile
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import dev.ymemo.ymemo_mobile.widget.Launch
@@ -15,7 +18,10 @@ import dev.ymemo.ymemo_mobile.widget.Widgets
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import kotlin.concurrent.thread
 
 /**
  * The things Dart cannot do for itself.
@@ -107,6 +113,7 @@ class MainActivity : FlutterFragmentActivity() {
                         publishToWidgets(call.arguments as? String)
                         result.success(null)
                     }
+                    "widgetPinned" -> result.success(Widgets.pinned(applicationContext))
                     "takeWidgetAction" -> {
                         result.success(pendingAction)
                         pendingAction = null
@@ -117,6 +124,7 @@ class MainActivity : FlutterFragmentActivity() {
                         call.argument<ByteArray>("bytes") ?: ByteArray(0),
                         result,
                     )
+                    "toJpeg" -> toJpeg(call.arguments as? ByteArray ?: ByteArray(0), result)
                     "shareText" -> result.success(
                         shareText(call.argument<String>("title") ?: "", call.argument<String>("text") ?: ""),
                     )
@@ -136,7 +144,7 @@ class MainActivity : FlutterFragmentActivity() {
     private fun saveAs(name: String, mime: String, bytes: ByteArray, result: MethodChannel.Result) {
         if (pendingSaveResult != null) {
             // A second dialog would strand the first call, which Dart is still awaiting.
-            result.success(false)
+            result.success("failed")
             return
         }
         pendingSave = bytes
@@ -148,7 +156,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
         runCatching { startActivityForResult(intent, SAVE_AS_REQUEST) }.onFailure {
             // No file picker on this device: answer rather than leaving Dart waiting.
-            finishSave(false)
+            finishSave("failed")
         }
     }
 
@@ -158,13 +166,38 @@ class MainActivity : FlutterFragmentActivity() {
         val uri = data?.data
         val bytes = pendingSave
         if (resultCode != RESULT_OK || uri == null || bytes == null) {
-            finishSave(false)
+            finishSave("cancelled")
             return
         }
-        val written = runCatching {
-            contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
-        }.getOrDefault(false)
-        finishSave(written)
+        // Off the UI thread: the place picked may be a cloud drive, and a photo is megabytes.
+        thread {
+            val written = runCatching {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+            }.getOrDefault(false)
+            runOnUiThread { finishSave(if (written) "saved" else "failed") }
+        }
+    }
+
+    /** Re-encodes a HEIC or AVIF picture, the right way up; null when it cannot be decoded. */
+    private fun toJpeg(bytes: ByteArray, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < 28) {
+            result.success(null)
+            return
+        }
+        thread {
+            // Throwable: a very large picture runs out of memory, and is then kept as it is.
+            val jpeg = try {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+                val bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                    .toByteArray()
+            } catch (e: Throwable) {
+                null
+            }
+            runOnUiThread { result.success(jpeg) }
+        }
     }
 
     /**
@@ -188,9 +221,9 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     /** Answers the waiting Dart call and lets go of the bytes, whichever way it went. */
-    private fun finishSave(ok: Boolean) {
+    private fun finishSave(outcome: String) {
         pendingSave = null
-        pendingSaveResult?.success(ok)
+        pendingSaveResult?.success(outcome)
         pendingSaveResult = null
     }
 
@@ -254,14 +287,20 @@ class MainActivity : FlutterFragmentActivity() {
     private fun watchNetwork() {
         val cm = connectivity() ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
-            private fun push() {
-                val unmetered = isUnmetered()
+            private var last: Boolean? = null
+
+            // Only a flip: capabilities also change with every bar of signal, and each push
+            // has the daemon asked about all of its folders.
+            private fun push(unmetered: Boolean) {
+                if (unmetered == last) return
+                last = unmetered
                 // The callback is not on the UI thread and a MethodChannel must be.
                 runOnUiThread { channel?.invokeMethod("networkChanged", unmetered) }
             }
-            override fun onAvailable(network: Network) = push()
-            override fun onLost(network: Network) = push()
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = push()
+            override fun onAvailable(network: Network) = push(isUnmetered())
+            override fun onLost(network: Network) = push(isUnmetered())
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                push(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
         }
         try {
             cm.registerDefaultNetworkCallback(cb)
@@ -299,7 +338,7 @@ class MainActivity : FlutterFragmentActivity() {
             Launch.EXTRA_FILE to "file",
             Launch.EXTRA_MIME to "mime",
         )) {
-            intent.getStringExtra(extra)?.let { out[key] = it }
+            intent.getStringExtra(extra)?.takeIf { key != "file" || isSharedCopy(it) }?.let { out[key] = it }
             intent.removeExtra(extra)
         }
         intent.removeExtra(Launch.EXTRA_ACTION)
@@ -307,6 +346,14 @@ class MainActivity : FlutterFragmentActivity() {
         intent.action = Intent.ACTION_MAIN
         return out
     }
+
+    /**
+     * Whether [path] is a picture `ShareActivity` copied. Any app can start this activity, and
+     * Dart deletes the file it is handed: a path into the vault would have lost a piece of it.
+     */
+    private fun isSharedCopy(path: String): Boolean = runCatching {
+        File(path).canonicalFile.parentFile == File(cacheDir, "shared").canonicalFile
+    }.getOrDefault(false)
 
     /** Stores the snapshot Dart just built and redraws whatever is on the home screen. */
     private fun publishToWidgets(json: String?) {

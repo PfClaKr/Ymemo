@@ -1,6 +1,9 @@
 package dev.ymemo.ymemo_mobile.widget
 
 import android.content.Context
+import android.content.res.Configuration
+import android.os.Build
+import android.widget.RemoteViews
 import dev.ymemo.ymemo_mobile.R
 
 /**
@@ -92,5 +95,30 @@ internal data class Chrome(
         }
 
         private fun alpha(color: Int, a: Int): Int = (color and 0x00FFFFFF) or (a shl 24)
+    }
+}
+
+/**
+ * One list widget's [Chrome] by day and by night. Both go into the views, for the launcher to
+ * change over with the system: a colour alone stayed until the next memo was edited.
+ */
+internal class Chromes(context: Context, key: String) {
+    private val now = Chrome.of(context, key)
+    private val day = Chrome.of(at(context, Configuration.UI_MODE_NIGHT_NO), key)
+    private val night = Chrome.of(at(context, Configuration.UI_MODE_NIGHT_YES), key)
+
+    /** Calls [method] of the view with the colour [pick] takes. Android 12 carries both. */
+    fun paint(views: RemoteViews, id: Int, method: String, pick: (Chrome) -> Int) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            views.setColorInt(id, method, pick(day), pick(night))
+        } else {
+            views.setInt(id, method, pick(now))
+        }
+    }
+
+    private fun at(context: Context, night: Int): Context {
+        val config = Configuration(context.resources.configuration)
+        config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+        return context.createConfigurationContext(config)
     }
 }

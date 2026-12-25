@@ -4,15 +4,23 @@
 use anyhow::Result;
 use std::path::Path;
 
-use super::Syncthing;
+use super::{is_not_found, Syncthing};
 
 impl Syncthing {
     /// Registers the vault directory as a shared folder. An existing folder is left alone,
     /// so its peer list is not overwritten.
     pub fn ensure_folder(&self, folder_id: &str, label: &str, path: &Path) -> Result<()> {
+        let released = path.join(crate::vault::RELEASED);
+        if released.exists() {
+            self.remove_folder(folder_id)?;
+            std::fs::remove_file(released)?;
+        }
         let url = format!("{}/rest/config/folders/{folder_id}", self.base_url);
-        if self.agent.get(&url).header("X-API-Key", &self.api_key).call().is_ok() {
-            return Ok(()); // already registered
+        match self.agent.get(&url).header("X-API-Key", &self.api_key).call() {
+            Ok(_) => return Ok(()), // already registered
+            Err(e) if is_not_found(&e) => {}
+            // Registering over a folder that is there would drop every device it is shared with.
+            Err(e) => return Err(e.into()),
         }
         self.agent.put(&url)
             .header("X-API-Key", &self.api_key)
@@ -141,7 +149,9 @@ impl Syncthing {
                     .map(|a| a.iter().filter_map(|d| d["deviceID"].as_str().map(String::from)).collect())
                     .unwrap_or_default()
             }
-            Err(_) => return Ok(()), // never registered, nothing to remove
+            Err(e) if is_not_found(&e) => return Ok(()), // never registered, nothing to remove
+            // The wipe that follows would reach the other devices, so it must not go ahead.
+            Err(e) => return Err(e.into()),
         };
 
         self.agent.delete(&url).header("X-API-Key", &self.api_key).call()?;
@@ -154,5 +164,18 @@ impl Syncthing {
                 .call();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::is_not_found;
+
+    /// Only the daemon saying "no such folder" may be read as one that was never shared.
+    #[test]
+    fn a_failure_is_not_a_missing_folder() {
+        assert!(is_not_found(&ureq::Error::StatusCode(404)));
+        assert!(!is_not_found(&ureq::Error::StatusCode(403)));
+        assert!(!is_not_found(&ureq::Error::ConnectionFailed));
     }
 }

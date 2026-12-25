@@ -58,6 +58,15 @@ mod imp {
         entry().is_some_and(|p| p.exists())
     }
 
+    /// Where the program is installed. Once an update has replaced the file under a running
+    /// app, Linux reports the old one as `… (deleted)`, a path nothing can start.
+    pub(super) fn installed(exe: PathBuf) -> PathBuf {
+        match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+            Some(path) if !exe.exists() => PathBuf::from(path),
+            _ => exe,
+        }
+    }
+
     pub(super) fn set(on: bool) -> Result<()> {
         let path = entry().context("no config directory to write an autostart entry into")?;
         if !on {
@@ -66,7 +75,7 @@ mod imp {
             }
             return Ok(());
         }
-        let exe = std::env::current_exe()?;
+        let exe = installed(std::env::current_exe()?);
         std::fs::create_dir_all(path.parent().expect("the entry has a directory"))?;
         // `Name` is not translated here: the file is read by the session, and the app's own
         // .desktop in the packages is where the translated one lives.
@@ -194,10 +203,19 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    //! The Linux half is a file and needs no test to believe. The Windows half is raw
+    //! The Linux half is a file; only the path in it needs a test. The Windows half is raw
     //! registry FFI that nothing else in this workspace exercises, so it gets one — run it
     //! with `cargo test -p ymemo-desktop --target x86_64-pc-windows-gnullvm`, which WSL will
     //! execute on Windows for you.
+
+    /// The entry names the installed program, also after an update replaced it underneath us.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_replaced_program_is_started_from_where_it_is_installed() {
+        let installed = |p: &str| super::imp::installed(p.into()).display().to_string();
+        assert_eq!(installed("/usr/bin/ymemo (deleted)"), "/usr/bin/ymemo");
+        assert_eq!(installed("/usr/bin/ymemo"), "/usr/bin/ymemo");
+    }
 
     /// Turning it on is visible to `enabled`, turning it off is not, and whatever the machine
     /// had before is put back.

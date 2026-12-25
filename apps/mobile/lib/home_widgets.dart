@@ -74,12 +74,27 @@ class WidgetRequest {
 /// being dropped, and the memo opens once there is a vault to open it from.
 final pendingWidgetRequest = ValueNotifier<WidgetRequest?>(null);
 
+/// Shares a later request came in on top of. Dropping one would lose what was shared.
+final _earlierShares = <WidgetRequest>[];
+
+List<WidgetRequest> takeEarlierShares() {
+  final shares = [..._earlierShares];
+  _earlierShares.clear();
+  return shares;
+}
+
+void _receive(WidgetRequest? request) {
+  if (request == null) return;
+  final waiting = pendingWidgetRequest.value;
+  if (waiting?.action == WidgetAction.share) _earlierShares.add(waiting!);
+  pendingWidgetRequest.value = request;
+}
+
 /// Starts listening for widget taps, and picks up the one that launched the app if there
 /// was one. Called once, before anything is drawn.
 Future<void> startWidgetRequests() async {
-  host.onWidgetAction((raw) => pendingWidgetRequest.value = WidgetRequest.parse(raw));
-  final launched = WidgetRequest.parse(await host.takeWidgetAction());
-  if (launched != null) pendingWidgetRequest.value = launched;
+  host.onWidgetAction((raw) => _receive(WidgetRequest.parse(raw)));
+  _receive(WidgetRequest.parse(await host.takeWidgetAction()));
 }
 
 /// How much of a body is published, in code points. Enough to fill a sticky widget at any
@@ -87,12 +102,17 @@ Future<void> startWidgetRequests() async {
 /// vault.
 const _previewLength = 400;
 
-/// How many memos are published. A home screen is not an archive.
+/// How many memos are published, besides the ones a widget is set to. A home screen is not an
+/// archive.
 const _memoLimit = 100;
 
 /// The last snapshot handed over, so the 15s merge timer does not redraw every widget on
 /// the home screen every 15 seconds to show it exactly what it is already showing.
 String? _published;
+
+/// Which publish is the newest. One that was still reading memos when the vault was closed
+/// would otherwise put them back on the home screen after [hideWidgets] took them off.
+int _serial = 0;
 
 /// Publishes what the widgets draw. Called after anything that changes a memo or folder.
 ///
@@ -105,7 +125,10 @@ String? _published;
 /// folder it is in — so a list widget can be set to one folder instead
 /// (`ListConfigureActivity`). The default view still draws the top level, by filtering on
 /// `parent` over there; publishing the whole tree only makes the choice available.
-Future<void> publishWidgets() async {
+///
+/// [memos] is every memo, for a caller that has just read them.
+Future<void> publishWidgets([List<FfiMemo>? memos]) async {
+  final serial = ++_serial;
   try {
     // Two calls, not one per folder: `groupList` is every folder, and `groupChildren('')` is
     // the top level **as the core resolves it** — a folder whose parent was deleted on
@@ -114,8 +137,15 @@ Future<void> publishWidgets() async {
     final all = await groupList();
     final atRoot = {for (final folder in await groupChildren(parentId: '')) folder.id};
     final known = {for (final folder in all) folder.id};
-    final memos = await memoList(); // already most recently updated first
+    memos ??= await memoList(); // already most recently updated first
     final name = await vaultName();
+    final pinned = await host.widgetPinned();
+    Set<Object?> ids(String kind) => {...?(pinned?[kind] as List<Object?>?)};
+    final picked = ids('memos'), folders = ids('folders');
+    // What the snapshot calls the memo's folder: one whose folder is gone is at the top level,
+    // which is where the app's own folder screen puts it. Anything else reads as data loss.
+    String parentOf(FfiMemo memo) => known.contains(memo.groupId) ? memo.groupId : '';
+    if (serial != _serial) return; // a newer one is on its way, or the vault was closed
     await _publish(jsonEncode({
       'vault': name,
       'hidden': false,
@@ -131,7 +161,8 @@ Future<void> publishWidgets() async {
           },
       ],
       'memos': [
-        for (final memo in memos.take(_memoLimit))
+        for (final (i, memo) in memos.indexed)
+          if (i < _memoLimit || picked.contains(memo.id) || folders.contains(parentOf(memo)))
           {
             'id': memo.id,
             // The same title fallback the list uses, so an untitled memo has a name here
@@ -145,17 +176,25 @@ Future<void> publishWidgets() async {
             'preview': _preview(memo.body),
             'line': _preview(rowPreview(memo)),
             'color': memo.color,
-            // A memo whose folder is gone belongs to the top level, which is where the app's
-            // own folder screen puts it (`memos_in_group`). Anything else reads as data loss.
-            'parent': known.contains(memo.groupId) ? memo.groupId : '',
+            'parent': parentOf(memo),
           },
       ],
     }));
+    _publishedPins = jsonEncode(pinned);
   } catch (e) {
     // The vault closing under a reload is the ordinary way here; a home screen that keeps
     // showing what it showed a second ago is not worth interrupting anyone over.
     debugPrint('could not publish the widget snapshot: $e');
   }
+}
+
+/// What the widgets were set to at the last publish that went through.
+String? _publishedPins;
+
+/// For when nothing in the vault moved: publishes only if a widget was set to another memo or
+/// folder, or the last publish failed.
+Future<void> publishIfPinsChanged() async {
+  if (jsonEncode(await host.widgetPinned()) != _publishedPins) await publishWidgets();
 }
 
 /// Empties the widgets, because the vault has been closed.
@@ -164,7 +203,11 @@ Future<void> publishWidgets() async {
 /// same reasoning as `FLAG_SECURE` on the app-switcher thumbnail. It is unconditional:
 /// closing the vault is the only thing that gets here, whether it was the lock button or the
 /// app being left with "lock when the app is left" on.
-Future<void> hideWidgets() => _publish(jsonEncode({'hidden': true, 'lang': widgetLang}));
+Future<void> hideWidgets() {
+  _serial++;
+  _publishedPins = null;
+  return _publish(jsonEncode({'hidden': true, 'lang': widgetLang}));
+}
 
 /// The language the app was set to in its own settings — `ko`, `en`, or `auto` for the
 /// system's. Carried in every snapshot so the widgets and their settings screens speak it

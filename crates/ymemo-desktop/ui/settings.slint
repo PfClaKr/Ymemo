@@ -387,7 +387,7 @@ export component SettingsWindow inherits Window {
     changed update-check => { root.edited(); }
     // A new page starts at its top, and a message about the last one is not about this one.
     changed page => {
-        scroll.viewport-y = 0px;
+        scroll.content-y = 0px;
         root.status = "";
     }
 
@@ -501,8 +501,8 @@ export component SettingsWindow inherits Window {
                 // it runs under the bar and the wrapping descriptions have a width to wrap at.
                 scroll := ScrollView {
                     vertical-stretch: 1;
-                    viewport-width: self.visible-width;
-                    viewport-height: content.preferred-height;
+                    content-width: self.visible-width;
+                    content-height: content.preferred-height;
 
                     content := VerticalLayout {
                         width: scroll.visible-width - Scroll.gutter;

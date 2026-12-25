@@ -30,6 +30,22 @@ internal object Widgets {
         }
     }
 
+    /** The memos and folders widgets are set to, which the app publishes however old they are. */
+    fun pinned(context: Context): Map<String, List<String>> {
+        val manager = AppWidgetManager.getInstance(context) ?: return emptyMap()
+        val memos = mutableSetOf<String>()
+        val folders = mutableSetOf<String>()
+        forEach(context, manager, NoteWidget::class.java) { memos += WidgetStore.noteMemo(context, it) }
+        forEach(context, manager, MemoListWidget::class.java) {
+            when (val folder = WidgetStore.listFolder(context, it)) {
+                WidgetStore.EVERYTHING -> {}
+                WidgetStore.PICKED -> memos += WidgetStore.listPicks(context, it)
+                else -> folders += folder
+            }
+        }
+        return mapOf("memos" to memos.toList(), "folders" to folders.toList())
+    }
+
     private fun forEach(
         context: Context,
         manager: AppWidgetManager,

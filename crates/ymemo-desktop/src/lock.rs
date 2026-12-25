@@ -1,6 +1,6 @@
 //! Lock and unlock flow, plus applying language and settings across every window.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use slint::{ComponentHandle, SharedString};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -66,6 +66,7 @@ pub(crate) fn lock_now(ctx: &Ctx, lock: &LockWindow, list: &ListWindow, unlocked
     ctx.model.set_vec(Vec::new());
     unlocked.set(false);
     session::clear_session(&ctx.dir);
+    close_other_windows(ctx);
     // A pending undo holds the removed memo's title and body. A locked vault leaves no memo
     // text behind it, and the offer must not outlive the session either: unlocking used to
     // find the bar still there, ready to write a memo from before the lock back — into
@@ -84,7 +85,25 @@ pub(crate) fn lock_now(ctx: &Ctx, lock: &LockWindow, list: &ListWindow, unlocked
     // The size of the password prompt: nothing else would set it, since the panel was already
     // the prompt, and the window came back at its bare minimum.
     lock.invoke_apply_size();
-    crate::window::present_centered(lock, over);
+    // Left alone too long after a quiet start: still nothing the user asked to see.
+    if !ctx.quiet_start.get() {
+        crate::window::present_centered(lock, over);
+    }
+}
+
+/// Empties and closes everything besides the notes and the list that shows or changes what
+/// is in the vault: the versions of a memo, a password half typed, the settings.
+fn close_other_windows(ctx: &Ctx) {
+    crate::list::clear_search(ctx);
+    crate::list::forget_folder_choices();
+    crate::state::APP.with(|a| {
+        if let Some(app) = a.borrow().as_ref() {
+            crate::history::close(&app.history, &app.history_subject);
+            crate::security::close(&app.ctx, &app.security);
+            app.settings.set_unlocked(false);
+            let _ = app.settings.hide();
+        }
+    });
 }
 
 /// Wipes this device's vault, cache and session: the way out of a forgotten password when
@@ -92,8 +111,12 @@ pub(crate) fn lock_now(ctx: &Ctx, lock: &LockWindow, list: &ListWindow, unlocked
 ///
 /// **Unsharing comes first and is not optional.** Syncthing propagates deletions, so
 /// emptying a folder it still carries would delete the memos on every paired device too.
-/// If the folder cannot be released, nothing is deleted at all.
+/// If the folder cannot be released, nothing is deleted at all — nor while a daemon is still
+/// starting, which may be carrying the folder already.
 pub(crate) fn reset_vault(ctx: &Ctx, syncthing: &Rc<RefCell<Option<Syncthing>>>) -> Result<()> {
+    if crate::sync::is_starting() {
+        bail!(t!("msg.unshare_before_reset"));
+    }
     if let Some(st) = syncthing.borrow().as_ref() {
         st.remove_folder(SYNC_FOLDER_ID)
             .context(t!("msg.unshare_before_reset"))?;
@@ -106,8 +129,19 @@ pub(crate) fn reset_vault(ctx: &Ctx, syncthing: &Rc<RefCell<Option<Syncthing>>>)
     session::clear_session(&ctx.dir);
 
     *ctx.vault.borrow_mut() = None;
+    crate::pairing::forget_decided();
     ctx.model.set_vec(Vec::new());
     ctx.collapsed.borrow_mut().clear();
+
+    // The now empty folder goes back, shared with nobody: "link to another device" is one of
+    // the two ways on from here, and pairing needs a folder to share.
+    if let Some(st) = syncthing.borrow().as_ref() {
+        match st.ensure_folder(SYNC_FOLDER_ID, "Ymemo Vault", &ctx.dir.join("vault")) {
+            Ok(()) => {}
+            Err(e) => diag!("could not register the shared folder after a reset: {e}"),
+        }
+    }
+    crate::sync::apply_folder_settings(syncthing, &ctx.settings.borrow());
     Ok(())
 }
 
@@ -168,6 +202,8 @@ pub(crate) fn apply_opened_vault(
     refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
     let name = v.name();
     *ctx.vault.borrow_mut() = Some(v);
+    // Decided here or merged in while locked, the removed devices are only known now.
+    crate::pairing::settle_decided(ctx);
     unlocked.set(true);
     let _ = lock.hide();
     if let Some(list) = list_weak.upgrade() {
@@ -191,6 +227,10 @@ pub(crate) fn apply_opened_vault(
 /// **not** to exist, since a quiet start with nowhere to click is an app nobody can reach.
 pub(crate) fn show_desk(ctx: &Ctx, list_weak: &slint::Weak<ListWindow>) {
     ctx.quiet_start.set(false);
+    // Locked, there is no desk yet: the list came up empty beside the password prompt.
+    if ctx.vault.borrow().is_none() {
+        return;
+    }
     if let Some(list) = list_weak.upgrade() {
         let (saved, screen) = {
             let settings = ctx.settings.borrow();
@@ -230,9 +270,10 @@ pub(crate) fn wire(
     wire_unlock(ctx, ui, unlocked);
     wire_create_vault(ctx, ui, unlocked, syncthing, pending_vault, created_here);
     wire_resize(ui);
+    wire_close(ctx, ui);
     wire_recovery_ack(ctx, ui, unlocked, pending_vault);
     wire_recover(ctx, ui, unlocked);
-    wire_reset(ctx, ui, syncthing);
+    wire_reset(ctx, ui, syncthing, created_here);
 }
 
 /// Open: derive the key from vault.json's salt; a diverged key heals inside open.
@@ -355,6 +396,15 @@ fn wire_resize(ui: &Ui) {
     });
 }
 
+/// Closing the prompt on a desktop with no tray: nothing would be left to bring the app back.
+fn wire_close(ctx: &Ctx, ui: &Ui) {
+    let ctx = ctx.clone();
+    ui.lock.window().on_close_requested(move || {
+        crate::sticky::quit_if_last_window(&ctx);
+        slint::CloseRequestResponse::HideWindow
+    });
+}
+
 /// Recovery code written down: open the vault that was waiting for it.
 fn wire_recovery_ack(
     ctx: &Ctx,
@@ -421,17 +471,25 @@ fn wire_recover(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) {
 }
 
 /// Forgotten password, no recovery code: wipe and start over.
-fn wire_reset(ctx: &Ctx, ui: &Ui, syncthing: &Rc<RefCell<Option<Syncthing>>>) {
+fn wire_reset(
+    ctx: &Ctx,
+    ui: &Ui,
+    syncthing: &Rc<RefCell<Option<Syncthing>>>,
+    created_here: &Rc<Cell<bool>>,
+) {
     let lock = &ui.lock;
     let ctx = ctx.clone();
     let lock_weak = lock.as_weak();
     let syncthing = syncthing.clone();
+    let created_here = created_here.clone();
     lock.on_reset_vault(move || {
         let lock = lock_weak.unwrap();
         match reset_vault(&ctx, &syncthing) {
             Ok(()) => {
                 lock.invoke_leave_recovery();
                 lock.invoke_clear_password();
+                // The next vault here may come from another device, which the watch announces.
+                created_here.set(false);
                 lock.set_vault_exists(false);
                 lock.set_has_recovery(false);
                 lock.set_lock_message(SharedString::from(t!("msg.reset_done")));

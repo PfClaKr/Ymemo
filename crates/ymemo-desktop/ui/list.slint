@@ -131,8 +131,8 @@ export component ListWindow inherits Window {
     // right-click menu's "Move to" offers. Kept up to date by `refresh_list`.
     in property <[FolderChoice]> folder-choices;
     callback move-to-folder(string, bool, string); // id, is-group, destination folder ("" = top)
-    callback move-row(int, int);           // source row, drop row (out of range = top level)
-    callback reorder-row(int, int);        // source row, gap to drop it in (0 = above everything)
+    callback move-row(string, int);        // dragged row's id, drop row (out of range = top level)
+    callback reorder-row(string, int);     // dragged row's id, gap to drop it in (0 = above everything)
     callback add-peer(string);
     callback get-sync();
     // Pairing panel open/close; Rust resizes the window, as in LockWindow.
@@ -149,9 +149,10 @@ export component ListWindow inherits Window {
     // Ctrl+F asking the find box for the focus; the box clears it once it has taken it.
     private property <bool> want-find: false;
     changed show-sync => { root.sync-toggled(self.show-sync); }
-    // Drag state: the grabbed row and where the pointer is, in row units — 3.5 is the middle
-    // of row 3. Rows are uniform, so this is the whole geometry the drop needs. -1 = no drag.
-    private property <int> drag-source: -1;
+    // Drag state: the grabbed row's id ("" = no drag; not its number, which changes when a
+    // folder opens or a merge lands) and where the pointer is, in row units — 3.5 is the
+    // middle of row 3. Rows are uniform, so this is the whole geometry the drop needs.
+    private property <string> drag-id: "";
     private property <float> drag-at: -1;
     // Whether the row being dragged is a folder. Folders keep the old behaviour — dropped
     // *on* a row, never *between* two — because what is being arranged here is the memos
@@ -163,13 +164,13 @@ export component ListWindow inherits Window {
     // Dropping into a folder rather than between two rows: the pointer has to be in the
     // middle of a folder's row. The outer quarters are the gaps above and below it, so a
     // folder never swallows a drop meant to land next to it.
-    private property <bool> drag-into-folder: root.drag-source != -1 && !root.drag-is-group
+    private property <bool> drag-into-folder: root.drag-id != "" && !root.drag-is-group
         && root.drag-under >= 0 && root.drag-under < root.rows.length
         && root.rows[root.drag-under].is-group
         && root.drag-frac > 0.25 && root.drag-frac < 0.75;
     // The row a drop would go *into*, and the gap it would go *between*; one or the other.
     private property <int> drag-into: root.drag-into-folder ? root.drag-under : -1;
-    private property <int> drag-gap: root.drag-source == -1 || root.drag-is-group
+    private property <int> drag-gap: root.drag-id == "" || root.drag-is-group
         || root.drag-into-folder ? -1
         : (root.drag-frac >= 0.5 ? root.drag-under + 1 : root.drag-under);
 
@@ -200,8 +201,8 @@ export component ListWindow inherits Window {
     private property <length> row-h: 34px;
     // Which row the keyboard is on; -1 for none, which is where it starts and where Escape
     // puts it back. Not a "current folder" or anything the rest of the app reads — only this
-    // window's idea of where the arrow keys are.
-    private property <int> selected: -1;
+    // window's idea of where the arrow keys are. Rust moves it along when the rows change.
+    in-out property <int> selected: -1;
 
     // Up and down, with nothing selected meaning "start at the near end".
     function move-selection(delta: int) {
@@ -290,7 +291,8 @@ export component ListWindow inherits Window {
         key-pressed(ev) => {
             // Starting a note without reaching for the mouse. The same key works on a
             // sticky, so it means the same thing wherever the app has the focus.
-            if (ev.modifiers.control && ev.text == "n") {
+            // Lowercased: with Caps Lock on the key arrives as "N".
+            if (ev.modifiers.control && ev.text.to-lowercase() == "n") {
                 root.new-memo();
                 return accept;
             }
@@ -298,10 +300,22 @@ export component ListWindow inherits Window {
             // inside an `if`, and an id declared there cannot be reached from out here — so
             // this raises a flag the box itself watches (see `want-find`), and closes the
             // device panel first, since the box is not on screen while that is open.
-            if (ev.modifiers.control && ev.text == "f") {
+            if (ev.modifiers.control && ev.text.to-lowercase() == "f") {
                 root.show-sync = false;
                 root.want-find = true;
                 return accept;
+            }
+            // Take the delete back. Only while the bar is up — this is that bar's button, not
+            // an undo history, and a Ctrl+Z that silently did nothing would suggest there was
+            // one.
+            if (ev.modifiers.control && ev.text.to-lowercase() == "z" && root.undo-message != "") {
+                root.undo-delete();
+                return accept;
+            }
+            // The rest act on the selected row, which the device panel hides: Delete there took
+            // a memo nobody could see.
+            if (root.show-sync) {
+                return reject;
             }
             // Walking the list without the mouse. The find box gets these first while it has
             // the caret, which is what lets someone type a search and then step through what
@@ -329,13 +343,6 @@ export component ListWindow inherits Window {
                 root.commit-edit();
                 root.delete-row(root.rows[root.selected].id,
                                 root.rows[root.selected].is-group);
-                return accept;
-            }
-            // Take the delete back. Only while the bar is up — this is that bar's button, not
-            // an undo history, and a Ctrl+Z that silently did nothing would suggest there was
-            // one.
-            if (ev.modifiers.control && ev.text == "z" && root.undo-message != "") {
-                root.undo-delete();
                 return accept;
             }
             // The ends of the list, for the same reason every list has them.
@@ -399,6 +406,8 @@ export component ListWindow inherits Window {
                     if (ev.text == Key.Escape) {
                         self.text = root.vault-name;
                         root.naming = false;
+                        // As in `finish-naming`: the field that had the focus is gone.
+                        keys.focus();
                         return accept;
                     }
                     return reject;
@@ -534,8 +543,8 @@ export component ListWindow inherits Window {
         // window, so nothing in it runs under the bar.
         if root.show-sync: sync-scroll := ScrollView {
             vertical-stretch: 1;
-            viewport-width: self.visible-width;
-            viewport-height: sync-content.preferred-height;
+            content-width: self.visible-width;
+            content-height: sync-content.preferred-height;
             sync-content := VerticalLayout {
                 width: sync-scroll.visible-width - Scroll.gutter;
                 alignment: start;
@@ -739,7 +748,7 @@ export component ListWindow inherits Window {
             // Never wider than the window: nothing in a row is meant to be scrolled to, and
             // left to itself the view measured the rows' natural widths — a long title's,
             // say — and grew a horizontal scrollbar along the bottom of the list.
-            viewport-width: self.visible-width;
+            content-width: self.visible-width;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
             // A local mirror of the selection, so its `changed` can fire in here: this view
             // is inside an `if`, and nothing outside a conditional can reach an id declared
@@ -747,14 +756,14 @@ export component ListWindow inherits Window {
             // arrow keys that cause it.
             //
             // Only written when the row is actually out of sight, so the wheel still works:
-            // binding `viewport-y` outright would take the scrollbar away from the user.
+            // binding `content-y` outright would take the scrollbar away from the user.
             property <int> sel: root.selected;
             changed sel => {
                 if (self.sel >= 0) {
-                    if (self.sel * root.row-h + root.row-h > -self.viewport-y + self.visible-height) {
-                        self.viewport-y = self.visible-height - (self.sel + 1) * root.row-h;
-                    } else if (self.sel * root.row-h < -self.viewport-y) {
-                        self.viewport-y = -self.sel * root.row-h;
+                    if (self.sel * root.row-h + root.row-h > -self.content-y + self.visible-height) {
+                        self.content-y = self.visible-height - (self.sel + 1) * root.row-h;
+                    } else if (self.sel * root.row-h < -self.content-y) {
+                        self.content-y = -self.sel * root.row-h;
                     }
                 }
             }
@@ -787,7 +796,7 @@ export component ListWindow inherits Window {
                 }
                 border-radius: 6px;
                 // The dragged row dims, a folder about to swallow it highlights.
-                opacity: root.drag-source == idx ? 0.45 : 1;
+                opacity: root.drag-id == row.id ? 0.45 : 1;
                 animate opacity { duration: 120ms; easing: ease-out; }
                 // Nothing at rest: only the hover and a folder about to take a drop are
                 // filled. Every folder and everything in one used to carry its own shade,
@@ -829,30 +838,26 @@ export component ListWindow inherits Window {
                 // here — except while renaming, where the LineEdit on top takes it first.
                 ta := TouchArea {
                     pointer-event(ev) => {
-                        if (ev.kind == PointerEventKind.down) {
+                        if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.cancel) {
                             root.did-drag = false;
-                        }
-                        if (ev.kind == PointerEventKind.up) {
-                            if (root.drag-source != -1) {
-                                if (root.drag-is-group) {
-                                    // Unchanged: a folder is dropped on a row, and past the
-                                    // end of the list means the top level.
-                                    if (root.drag-under != root.drag-source) {
-                                        root.move-row(root.drag-source, root.drag-under);
-                                    }
-                                } else if (root.drag-into != -1) {
-                                    if (root.drag-into != root.drag-source) {
-                                        root.move-row(root.drag-source, root.drag-into);
-                                    }
-                                // The two gaps touching the memo are where it already is, so
-                                // a drop there is not a move and must not write anything.
-                                } else if (root.drag-gap != root.drag-source
-                                        && root.drag-gap != root.drag-source + 1) {
-                                    root.reorder-row(root.drag-source, root.drag-gap);
-                                }
-                            }
-                            root.drag-source = -1;
+                            root.drag-id = "";
                             root.drag-at = -1;
+                        }
+                        if (ev.kind == PointerEventKind.up && root.drag-id != "") {
+                            // Let go of first: the move below may remove this very element.
+                            let id = root.drag-id;
+                            let under = root.drag-is-group ? root.drag-under : root.drag-into;
+                            let gap = root.drag-gap;
+                            let is-group = root.drag-is-group;
+                            root.drag-id = "";
+                            root.drag-at = -1;
+                            // A folder is dropped on a row, and past the end of the list means
+                            // the top level; a memo goes into a folder or between two rows.
+                            if (is-group || under != -1) {
+                                root.move-row(id, under);
+                            } else {
+                                root.reorder-row(id, gap);
+                            }
                         }
                     }
                     moved => {
@@ -861,12 +866,13 @@ export component ListWindow inherits Window {
                         // a place in a list that is not the one being arranged.
                         if (root.query != "") { return; }
                         // Small movements stay clicks; past the threshold it is a drag.
-                        if (self.mouse-y - self.pressed-y > 4px || self.pressed-y - self.mouse-y > 4px) {
+                        if (!root.did-drag
+                            && (self.mouse-y - self.pressed-y > 4px || self.pressed-y - self.mouse-y > 4px)) {
                             root.did-drag = true;
-                            root.drag-source = idx;
+                            root.drag-id = row.id;
                             root.drag-is-group = row.is-group;
                         }
-                        if (root.drag-source != -1) {
+                        if (root.drag-id != "") {
                             // Rows are uniform, and `mouse-y` is measured from this row's top,
                             // so this is the pointer's position in row units — fraction and
                             // all, which is what tells a gap from the middle of a folder.
@@ -875,14 +881,18 @@ export component ListWindow inherits Window {
                     }
                     clicked => {
                         if (!root.did-drag) {
-                            root.commit-edit();
+                            // Read before saving, here and below: a folder's new name sorts
+                            // the rows again, and `row` is then whichever one landed here.
+                            let id = row.id;
+                            let is-group = row.is-group;
                             // So the arrows carry on from whatever was last touched, rather
                             // than from wherever they happened to be left.
                             root.selected = idx;
-                            if (row.is-group) {
-                                root.toggle-group(row.id);
+                            root.commit-edit();
+                            if (is-group) {
+                                root.toggle-group(id);
                             } else {
-                                root.open-memo(row.id);
+                                root.open-memo(id);
                             }
                         }
                     }
@@ -951,8 +961,9 @@ export component ListWindow inherits Window {
                             accessible-role: button;
                             accessible-label: Strings.ui_sticky_color;
                             clicked => {
+                                let id = row.id;
                                 root.commit-edit();
-                                root.coloring-id = root.coloring-id == row.id ? "" : row.id;
+                                root.coloring-id = root.coloring-id == id ? "" : id;
                             }
                         }
                     }
@@ -981,11 +992,15 @@ export component ListWindow inherits Window {
                     // The name turns into a LineEdit only for the group being renamed.
                     if root.coloring-id != row.id && root.editing-id == row.id: Field {
                         horizontal-stretch: 1;
-                        text: row.title;
+                        // What was typed, when a refresh moved the row and made this box anew.
+                        text: root.editing-text;
                         // Selected as well as focused: a new folder arrives here already
                         // called "New folder", and with only the caret placed, typing a name
                         // produced "WorkNew folder".
-                        init => { self.focus(); self.select-all(); }
+                        init => {
+                            self.focus();
+                            if (self.text == row.title) { self.select-all(); }
+                        }
                         edited(t) => { root.editing-text = t; }
                         accepted => { root.commit-edit(); }
                         // Escape backs out, the way it does on the heading's own name field.
@@ -1155,8 +1170,9 @@ export component ListWindow inherits Window {
                                     accessible-role: button;
                                     accessible-label: Strings.ui_list_tip_new_memo_here;
                                     clicked => {
+                                        let id = row.id;
                                         root.commit-edit();
-                                        root.new-memo-in(row.id);
+                                        root.new-memo-in(id);
                                     }
                                 }
                             }
@@ -1177,8 +1193,10 @@ export component ListWindow inherits Window {
                                     accessible-role: button;
                                     accessible-label: Strings.ui_sticky_history;
                                     clicked => {
+                                        let id = row.id;
+                                        let is-group = row.is-group;
                                         root.commit-edit();
-                                        root.show-history(row.id, row.is-group);
+                                        root.show-history(id, is-group);
                                     }
                                 }
                             }
@@ -1198,7 +1216,12 @@ export component ListWindow inherits Window {
                                         || add-ta.has-hover) ? 0
                                         : del-ta.has-hover ? 1 : 0.4;
                                 }
-                                clicked => { root.commit-edit(); root.delete-row(row.id, row.is-group); }
+                                clicked => {
+                                    let id = row.id;
+                                    let is-group = row.is-group;
+                                    root.commit-edit();
+                                    root.delete-row(id, is-group);
+                                }
                             }
                         }
                 }
@@ -1208,23 +1231,37 @@ export component ListWindow inherits Window {
                 // list or a touchpad was the fiddliest thing in the window. Last child, so it
                 // sits on top; it takes only the right button and lets everything else through
                 // to the row below.
-                ContextMenuArea {
+                row-menu := ContextMenuArea {
                     enabled: root.editing-id != row.id;
+                    // A sync can put another memo in this place while the menu is open, and
+                    // Delete would then take that one.
+                    property <string> shown: row.id;
+                    changed shown => { row-menu.close(); }
                     Menu {
                         if !row.is-group: MenuItem {
                             title: Strings.ui_list_menu_open;
-                            activated => { root.commit-edit(); root.open-memo(row.id); }
+                            activated => {
+                                let id = row.id;
+                                root.commit-edit();
+                                root.open-memo(id);
+                            }
                         }
                         if row.is-group: MenuItem {
                             title: Strings.ui_list_tip_new_memo_here;
-                            activated => { root.commit-edit(); root.new-memo-in(row.id); }
+                            activated => {
+                                let id = row.id;
+                                root.commit-edit();
+                                root.new-memo-in(id);
+                            }
                         }
                         if row.is-group: MenuItem {
                             title: Strings.ui_list_menu_rename;
                             activated => {
+                                let id = row.id;
+                                let title = row.title;
                                 root.commit-edit();
-                                root.editing-text = row.title;
-                                root.editing-id = row.id;
+                                root.editing-text = title;
+                                root.editing-id = id;
                             }
                         }
                         Menu {
@@ -1234,19 +1271,32 @@ export component ListWindow inherits Window {
                                 // Not into itself; Rust also refuses its own subtree.
                                 enabled: folder.id != row.id;
                                 activated => {
+                                    let id = row.id;
+                                    let is-group = row.is-group;
+                                    let to = folder.id;
                                     root.commit-edit();
-                                    root.move-to-folder(row.id, row.is-group, folder.id);
+                                    root.move-to-folder(id, is-group, to);
                                 }
                             }
                         }
                         MenuItem {
                             title: Strings.ui_sticky_history;
-                            activated => { root.commit-edit(); root.show-history(row.id, row.is-group); }
+                            activated => {
+                                let id = row.id;
+                                let is-group = row.is-group;
+                                root.commit-edit();
+                                root.show-history(id, is-group);
+                            }
                         }
                         MenuSeparator {}
                         MenuItem {
                             title: Strings.ui_list_tip_delete;
-                            activated => { root.commit-edit(); root.delete-row(row.id, row.is-group); }
+                            activated => {
+                                let id = row.id;
+                                let is-group = row.is-group;
+                                root.commit-edit();
+                                root.delete-row(id, is-group);
+                            }
                         }
                     }
                 }

@@ -107,6 +107,13 @@ void main() {
     expect(styleOf('```\njust words\n```', 'just words').fontFamily, isNull);
   });
 
+  test('code on a line of its own is not a fence', () {
+    expect(codeBlockRanges('run\n```npm install```\nthen this'), isEmpty);
+    expect(fenceTag('  ```rust '), 'rust');
+    expect(fenceTag('````'), '');
+    expect(fenceTag('``x'), isNull);
+  });
+
   test('an unclosed named fence takes the rest of the memo', () {
     // Nothing in these lines is a C keyword, so each stays one run and can be looked up.
     const text = 'prose\n```c\nstill code\nand more of it';
@@ -171,6 +178,13 @@ void main() {
       // The second line is still inside the comment it opened.
       final second = scanner.scan('still comment */ code');
       expect(second.first.kind, CodeKind.comment);
+    });
+
+    test('one very long line is coloured at once', () {
+      final line = '{"key": 12, "b": [true, null]}, ' * 6400; // 200 KB, as pasted JSON is
+      final took = Stopwatch()..start();
+      expect(runs(line, 'json').length, greaterThan(6400));
+      expect(took.elapsedMilliseconds, lessThan(2000));
     });
 
     test('markup colours its tags and attributes', () {
@@ -286,5 +300,40 @@ void main() {
         1.3,
       );
     });
+  });
+
+  /// A phone keyboard composes the word being typed, and the styling stood down for it.
+  testWidgets('the styling stands while the keyboard is composing', (tester) async {
+    late BuildContext context;
+    await tester.pumpWidget(Builder(builder: (c) {
+      context = c;
+      return const SizedBox();
+    }));
+    final body = MarkdownEditingController(
+      marker: const Color(0xFF888888),
+      codeBackground: const Color(0x11000000),
+    );
+    addTearDown(body.dispose);
+    const text = '```\n# 회의\n**굵게** ~~지움~~';
+    for (final word in ['회의', '게** ~~지']) {
+      final at = text.indexOf(word);
+      body.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: at + word.length),
+        composing: TextRange(start: at, end: at + word.length),
+      );
+      final drawn = body
+          .buildTextSpan(context: context, style: _base, withComposing: true)
+          .children!
+          .cast<TextSpan>();
+      expect(drawn.map((s) => s.text).join(), text);
+      final under = drawn.where(
+          (s) => s.style!.decoration?.contains(TextDecoration.underline) ?? false);
+      expect(under.map((s) => s.text).join(), word);
+      final title = drawn.firstWhere((s) => s.text == '회의').style!;
+      expect(title.fontWeight, FontWeight.w700);
+      final gone = drawn.lastWhere((s) => s.text!.contains('지')).style!;
+      expect(gone.decoration!.contains(TextDecoration.lineThrough), isTrue);
+    }
   });
 }

@@ -42,7 +42,12 @@ pub fn markdown_zip(vault: &Vault) -> Result<Vec<u8>> {
     let mut stack = vec![(String::new(), root.clone())];
     while let Some((id, path)) = stack.pop() {
         for g in children.get(&id).map(Vec::as_slice).unwrap_or_default() {
-            let name = unique(&mut taken, &path, &safe_name(&g.name), "");
+            // A name made only of dots or spaces leaves nothing to call the folder.
+            let name = match safe_name(&g.name) {
+                name if name.is_empty() => t!("core.export_untitled"),
+                name => name,
+            };
+            let name = unique(&mut taken, &path, &name, "");
             let child = format!("{path}/{name}");
             folder_path.insert(g.id.clone(), child.clone());
             stack.push((g.id.clone(), child));
@@ -82,7 +87,7 @@ pub fn markdown_zip(vault: &Vault) -> Result<Vec<u8>> {
 /// A file name for a memo: its title, or its first line, or the word for "untitled".
 fn memo_name(memo: &Memo) -> String {
     let title = if memo.title.trim().is_empty() {
-        memo.body.lines().find(|l| !l.trim().is_empty()).unwrap_or("")
+        crate::title::title_line(&memo.body)
     } else {
         &memo.title
     };
@@ -94,13 +99,18 @@ fn memo_name(memo: &Memo) -> String {
 
 /// `name` made safe as one path component on Windows, macOS and Linux alike: the characters
 /// any of them refuses become `_`, surrounding dots and spaces go (Windows drops a trailing
-/// one silently, and a leading dot hides the file), and it is cut to a length every file
-/// system takes — by characters, so a Korean title is never cut inside a syllable.
+/// one silently, and a leading dot hides the file), and it is cut to 80 characters and 200
+/// bytes — Linux allows 255 bytes, and a number and an extension still have to fit.
 fn safe_name(name: &str) -> String {
+    let mut bytes = 0;
     let cleaned: String = name
         .chars()
         .map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c })
         .take(80)
+        .take_while(|c| {
+            bytes += c.len_utf8();
+            bytes <= 200
+        })
         .collect();
     let trimmed = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
     // Names Windows reserves for devices, whatever the extension.
@@ -256,7 +266,8 @@ mod tests {
         assert_eq!(safe_name("con"), "_con");
         assert_eq!(safe_name("com1.txt"), "_com1.txt");
         assert_eq!(safe_name("회의록"), "회의록");
-        assert_eq!(safe_name(&"가".repeat(200)).chars().count(), 80);
+        assert_eq!(safe_name(&"a".repeat(200)).len(), 80);
+        assert_eq!(safe_name(&"가".repeat(200)).len(), 198);
     }
 
     #[test]
@@ -308,9 +319,17 @@ mod tests {
         let mut a = Memo::new("장보기", "장보기\n- 우유");
         a.group_id = work.id.clone();
         v.upsert(&a).unwrap();
+        // Named as the list names it, not "```sh".
+        assert_eq!(memo_name(&Memo::new("", "```sh\nls -l\n```")), "ls -l");
         let mut b = Memo::new("", "");
         b.group_id = inner.id.clone();
         v.upsert(&b).unwrap();
+        // A folder whose name has nothing in it a file system would take.
+        let dots = Group::new("...");
+        v.upsert_group(&dots).unwrap();
+        let mut c = Memo::new("점", "점");
+        c.group_id = dots.id.clone();
+        v.upsert(&c).unwrap();
         // Same title as another memo in the same place.
         v.upsert(&Memo::new("할 일", "할 일\n1")).unwrap();
         v.upsert(&Memo::new("할 일", "할 일\n2")).unwrap();
@@ -325,7 +344,8 @@ mod tests {
         assert_eq!(text(&format!("집/업무/회의/{}.md", t!("core.export_untitled"))), "");
         assert!(files.contains_key("집/할 일.md"));
         assert!(files.contains_key("집/할 일 (2).md"));
-        assert_eq!(files.len(), 5);
+        assert!(files.contains_key(&format!("집/{}/점.md", t!("core.export_untitled"))));
+        assert_eq!(files.len(), 6);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

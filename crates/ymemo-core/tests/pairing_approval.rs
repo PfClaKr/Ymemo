@@ -304,3 +304,52 @@ fn a_removed_device_can_be_connected_again() {
     wait_for("A and B to connect again", || connected(&a, &b.id) && connected(&b, &a.id));
     assert!(listed(&a, &b.id), "B should be back in A's list");
 }
+
+#[test]
+#[ignore = "spawns a syncthing daemon; needs YMEMO_SYNCTHING_BIN"]
+fn a_device_is_not_linked_to_itself() {
+    let Some(binary) = std::env::var_os("YMEMO_SYNCTHING_BIN").map(PathBuf::from) else {
+        eprintln!("YMEMO_SYNCTHING_BIN not set; skipping");
+        return;
+    };
+    let only = start(&binary, "only");
+    assert!(only.st.share_folder_with(VAULT_FOLDER_ID, &only.st.device_id().unwrap()).is_err());
+}
+
+/// A vault reset while the daemon was down: the next one still had the old folder, stopped by
+/// its missing marker, so nothing linked afterwards ever synced.
+#[test]
+#[ignore = "spawns two syncthing daemons; needs YMEMO_SYNCTHING_BIN"]
+fn a_vault_reset_while_the_daemon_is_down_can_be_linked_again() {
+    let Some(binary) = std::env::var_os("YMEMO_SYNCTHING_BIN").map(PathBuf::from) else {
+        eprintln!("YMEMO_SYNCTHING_BIN not set; skipping");
+        return;
+    };
+    let b = start(&binary, "B");
+    let (home, vault) = (temp_dir("sthome"), temp_dir("vault"));
+    let up = || {
+        let st = Syncthing::spawn(&binary, &home).unwrap();
+        st.ensure_folder(VAULT_FOLDER_ID, "Ymemo Vault", &vault).unwrap();
+        st
+    };
+    let link = |a: &Syncthing| {
+        a.share_folder_with(VAULT_FOLDER_ID, &b.id).unwrap();
+        b.st.share_folder_with(VAULT_FOLDER_ID, &a.device_id().unwrap()).unwrap();
+    };
+    std::fs::write(b.vault.join("vault.json"), "header").unwrap();
+    let a = up();
+    link(&a);
+    wait_for("the vault to reach A", || vault.join("vault.json").is_file());
+
+    a.shutdown().unwrap();
+    ymemo_core::vault::wipe(&vault).unwrap();
+    let a = up();
+    assert!(a.shared_devices(VAULT_FOLDER_ID).unwrap().is_empty(), "A should be unlinked");
+
+    link(&a);
+    wait_for("the vault to reach A again", || vault.join("vault.json").is_file());
+    assert!(b.vault.join("vault.json").is_file(), "the reset must not reach B");
+    drop(a);
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&vault);
+}

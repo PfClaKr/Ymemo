@@ -9,6 +9,13 @@ license = "GPL-3.0-only"
 repository = "https://github.com/PfClaKr/Ymemo"
 authors = ["PfClaKr"]
 
+# What ships. Measured: the desktop binary goes from 61 MB to 40 and the phone's library from
+# 10.7 to 8.0, for a longer release build. Unwinding stays: a panic must not lose the vault.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
 # Shared dependencies; crates pull them in with `xxx.workspace = true`.
 [workspace.dependencies]
 ymemo-core = { path = "crates/ymemo-core" }
@@ -16,15 +23,16 @@ ymemo-i18n = { path = "crates/ymemo-i18n" }
 
 # Desktop GUI.
 # slint and i-slint-backend-winit must stay on the same version (shared internal crates).
+# Not below 1.19.1: older ones divide by a monitor's refresh rate, which can be 0.
 # renderer-software is the CPU fallback renderer, used instead of femtovg where the GL
 # driver is weak (Windows VMs, RDP, old drivers).
-slint = { version = "1.17", features = ["renderer-software"] }
-slint-build = "1.17"
-i-slint-backend-winit = "1.17" # native drag_window for frameless windows
+slint = { version = "1.19.1", features = ["renderer-software"] }
+slint-build = "1.19.1"
+i-slint-backend-winit = "1.19.1" # native drag_window for frameless windows
 qrcode = { version = "0.14", default-features = false } # pairing QR, rendered into a slint image
-# Decodes attached photos to RGBA for Slint. Only the two codecs phones and cameras
-# produce; the default feature set drags in formats we never use.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Decodes attached photos to RGBA for Slint: what cameras, screenshots and saved web pictures
+# come in. The default feature set drags in formats we never use.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 # File picker: xdg-desktop-portal on Linux (pure Rust, no system GTK) and the native
 # dialog on Windows, so CI needs no extra system packages.
 # It must be async-std: with tokio, rfd -> ashpd -> zbus pulls in the tokio backend, and
@@ -69,8 +77,12 @@ ureq = { version = "3", default-features = false, features = ["json", "rustls"] 
 #  - unix: prctl(PR_SET_PDEATHSIG) on the child, and flock for the single-instance lock
 #  - windows: a job object with KILL_ON_JOB_CLOSE, and a named mutex for that same lock
 libc = "0.2"
+# Every interface's address: a pairing request has to leave through all of them.
+if-addrs = "0.16"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    # The interface language, for "auto". See settings.rs.
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
@@ -79,6 +91,8 @@ windows-sys = { version = "0.61", features = [
     # WS_EX_TOOLWINDOW on the sticky windows: the shell's own "not an application", and the
     # only way to keep it from handing one a taskbar button in the first place.
     "Win32_UI_WindowsAndMessaging",
+    # Opening a link or a folder (ShellExecuteW). See update.rs.
+    "Win32_UI_Shell",
     # The title bar's colour on the dark windows (DWMWA_CAPTION_COLOR). See window/windows_impl.rs.
     "Win32_Graphics_Dwm",
 ] }

@@ -22,8 +22,8 @@ use ymemo_core::{
 use ymemo_core::diag;
 
 use crate::globals::{
-    lan_lock, rejected_lock, relock, remember_delete, sync_lock, vault_lock, with_sync, with_vault,
-    LAST_DELETE, LAST_PHOTO_REMOVAL,
+    decide_device, lan_lock, rejected_lock, relock, remember_delete, settle_decided, sync_lock,
+    vault_lock, with_sync, with_vault, DECIDED, LAST_DELETE, LAST_HISTORY, LAST_PHOTO_REMOVAL,
 };
 use ymemo_i18n::t;
 
@@ -630,6 +630,7 @@ pub fn vault_close() -> Result<()> {
     // vault the user has just shut.
     remember_delete(None);
     relock(&LAST_PHOTO_REMOVAL).take();
+    relock(&LAST_HISTORY).take();
     Ok(())
 }
 
@@ -709,8 +710,8 @@ pub fn vault_reset(vault_dir: String, cache_db_path: String) -> Result<()> {
     // The cache is a plaintext copy of everything the vault held, so it goes with it — and so
     // do the sidecars WAL mode keeps beside it, or a reset hands the memos back.
     Store::delete_file(&cache_db_path)?;
-    *vault_lock() = None;
-    Ok(())
+    relock(&DECIDED).clear();
+    vault_close()
 }
 
 /// Memos, most recently updated first.
@@ -826,7 +827,7 @@ pub fn memo_history(id: String) -> Result<Vec<FfiRevision>> {
     with_vault(|v| {
         let this_device = v.device_id().to_string();
         let revisions = v.history(ymemo_core::history::Entity::Memo, &id)?;
-        Ok(revisions
+        let rows = revisions
             .iter()
             .enumerate()
             .rev()
@@ -857,22 +858,23 @@ pub fn memo_history(id: String) -> Result<Vec<FfiRevision>> {
                 color: r.field("color").to_string(),
                 restorable: r.kind != RevisionKind::Deleted,
             })
-            .collect())
+            .collect();
+        *relock(&LAST_HISTORY) = Some((id, revisions));
+        Ok(rows)
     })
 }
 
 /// Writes one past version back as a new edit; `index` comes from [`FfiRevision::index`].
 ///
-/// The history is re-read rather than trusted from the caller: the list the phone is holding
-/// may be a merge old, and the index is into the core's ordering.
+/// It is looked up in the history last read for this memo, the one on the screen: a merge
+/// since then may have put other versions in between.
 pub fn memo_restore(id: String, index: i32) -> Result<()> {
     with_vault(|v| {
-        let revisions = v.history(ymemo_core::history::Entity::Memo, &id)?;
-        let revision = usize::try_from(index)
-            .ok()
-            .and_then(|i| revisions.get(i))
-            .ok_or_else(|| anyhow!(t!("msg.history_gone")))?
-            .clone();
+        let revision = relock(&LAST_HISTORY)
+            .as_ref()
+            .filter(|(of, _)| *of == id)
+            .and_then(|(_, revisions)| revisions.get(usize::try_from(index).ok()?).cloned())
+            .ok_or_else(|| anyhow!(t!("msg.history_gone")))?;
         v.restore(ymemo_core::history::Entity::Memo, &id, &revision)
     })
 }
@@ -1014,7 +1016,10 @@ fn body_of_attachment(v: &mut Vault, attachment_id: &str) -> Result<String> {
 /// photo into the writing.
 pub fn attachment_remove(id: String) -> Result<String> {
     with_vault(|v| {
-        let memo_id = v.store().get_attachment(&id)?.map(|a| a.memo_id).unwrap_or_default();
+        // Already gone is an error, not an empty body: the editor would take that for the memo.
+        let Some(memo_id) = v.store().get_attachment(&id)?.map(|a| a.memo_id) else {
+            return Err(anyhow!(t!("core.attachment_not_found", id = id)));
+        };
         let removed = v.remove_attachment(&id)?;
         *relock(&LAST_PHOTO_REMOVAL) = removed;
         Ok(v.store().get(&memo_id)?.map(|m| m.body).unwrap_or_default())
@@ -1146,7 +1151,10 @@ pub fn group_delete(id: String) -> Result<()> {
 /// Merges the other devices' logs into the local state; call it after the transport has
 /// delivered new logs.
 pub fn sync_rebuild() -> Result<()> {
-    with_vault(|v| v.rebuild())?;
+    with_vault(|v| {
+        settle_decided(v);
+        v.rebuild()
+    })?;
     apply_revocations();
     Ok(())
 }
@@ -1181,6 +1189,8 @@ fn apply_revocations() {
             return;
         }
     };
+    // The daemon can take seconds to answer, and saving a memo needs this lock.
+    drop(vault_guard);
     if let Err(e) = st.apply_revocations(VAULT_FOLDER_ID, &ids) {
         diag!("could not apply the removed devices: {e}");
     }
@@ -1318,7 +1328,7 @@ pub fn sync_pair_with(code: String) -> Result<String> {
     with_sync(|st| st.share_folder_with(VAULT_FOLDER_ID, &peer))?;
     // Deliberately pairing with a device again lifts an earlier removal, or the other devices
     // would go on dropping it.
-    let _ = with_vault(|v| v.unrevoke_device(&peer));
+    let _ = decide_device(&peer, true);
     Ok(peer)
 }
 
@@ -1340,7 +1350,8 @@ pub fn sync_devices() -> Result<Vec<FfiSharedDevice>> {
 /// device being removed keeps the memos it already has — this is not a remote wipe, and not
 /// a lock either; see `RevokedDevice`.
 pub fn sync_unpair(device_id: String) -> Result<()> {
-    with_vault(|v| v.revoke_device(&device_id))?;
+    // Also reachable from the lock screen, where it is written down once the vault opens.
+    decide_device(&device_id, false)?;
     with_sync(|st| st.unshare_folder_with(VAULT_FOLDER_ID, &device_id))?;
     // Straight away, rather than on the next merge: the peer's entry is parked so a
     // re-introduction in the meantime lands on nothing live.
@@ -1399,7 +1410,7 @@ pub fn sync_approve_device(device_id: String) -> Result<()> {
     with_sync(|st| st.share_folder_with(VAULT_FOLDER_ID, &device_id))?;
     // Allowing a device that had been removed lifts the removal, or the next merge would
     // apply the list and park it again.
-    let _ = with_vault(|v| v.unrevoke_device(&device_id));
+    let _ = decide_device(&device_id, true);
     Ok(())
 }
 
@@ -1440,7 +1451,10 @@ pub fn sync_verification_code(peer_device_id: String) -> Result<String> {
 /// touched from a Dart timer and a Dart button at the same time, and one consistent order is
 /// what keeps that from deadlocking.
 fn share_with_peer(peer_id: &str) -> Result<()> {
-    with_sync(|st| st.share_folder_with(VAULT_FOLDER_ID, peer_id))
+    with_sync(|st| st.share_folder_with(VAULT_FOLDER_ID, peer_id))?;
+    // As with a scanned code: pairing again on purpose lifts an earlier removal.
+    let _ = decide_device(peer_id, true);
+    Ok(())
 }
 
 /// Enters pairing mode and returns the code to show. Needs the daemon, since the code's whole
@@ -1473,10 +1487,17 @@ pub fn lan_poll_paired() -> Result<Vec<String>> {
         let Some(listener) = guard.as_ref() else { return Ok(Vec::new()) };
         std::iter::from_fn(|| listener.next_paired_peer()).collect()
     };
-    for peer in &peers {
-        share_with_peer(peer)?;
-    }
-    Ok(peers)
+    // Taken off the listener already, so one that fails must not take the rest with it.
+    Ok(peers
+        .into_iter()
+        .filter(|peer| match share_with_peer(peer) {
+            Ok(()) => true,
+            Err(e) => {
+                diag!("could not share the vault with a paired device: {e}");
+                false
+            }
+        })
+        .collect())
 }
 
 /// Pairs with the device showing `code`: broadcasts for it, and on an answer shares the vault
@@ -1491,142 +1512,6 @@ pub fn lan_join(code: String, timeout_secs: u64) -> Result<Option<String>> {
         share_with_peer(peer)?;
     }
     Ok(found)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Mutex;
-
-    /// The vault is process-global, so tests that open one would clobber each other in
-    /// parallel; they take this lock instead. A poisoned lock is reused as-is, since it only
-    /// isolates tests.
-    static VAULT_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn lock_vault_for_test() -> std::sync::MutexGuard<'static, ()> {
-        VAULT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Round-trip over the FFI surface: open, upsert, list, update, delete, close. It is one
-    /// test because the vault is global.
-    #[test]
-    fn ffi_surface_roundtrip() {
-        let _guard = lock_vault_for_test();
-        let base = std::env::temp_dir().join(format!("ymemo-ffi-{}", uuid_like()));
-        std::fs::create_dir_all(&base).unwrap();
-        let vault_dir = base.join("vault");
-        let db = base.join("cache.db");
-
-        vault_open(
-            vault_dir.to_string_lossy().into(),
-            db.to_string_lossy().into(),
-            "pw".into(),
-        )
-        .unwrap();
-
-        let id = memo_upsert(None, "mobile memo".into(), "body".into()).unwrap();
-        assert_eq!(memo_list().unwrap().len(), 1);
-
-        memo_upsert(Some(id.clone()), "edited".into(), "body".into()).unwrap();
-        let all = memo_list().unwrap();
-        assert_eq!(all[0].title, "edited");
-        assert_eq!(all[0].id, id);
-
-        sync_rebuild().unwrap();
-        assert_eq!(memo_list().unwrap().len(), 1);
-
-        memo_delete(id).unwrap();
-        assert!(memo_list().unwrap().is_empty());
-
-        vault_close().unwrap();
-        // Once closed, calls must fail with the catalog's message — a hardcoded string would
-        // be caught here.
-        for code in ["en", "ko"] {
-            set_language(code.into());
-            let lang = ymemo_i18n::Lang::parse(code).unwrap();
-            let Err(e) = memo_list() else {
-                panic!("closed vault still listed memos");
-            };
-            assert_eq!(e.to_string(), ymemo_i18n::raw(lang, "core.vault_not_open").unwrap());
-        }
-
-        // Reopen: restored from the logs, empty because the delete is in there too.
-        vault_open(
-            vault_dir.to_string_lossy().into(),
-            db.to_string_lossy().into(),
-            "pw".into(),
-        )
-        .unwrap();
-        assert!(memo_list().unwrap().is_empty());
-        vault_close().unwrap();
-
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    /// Attachment surface: add, list, resize, read bytes, remove.
-    #[test]
-    fn attachment_surface_roundtrip() {
-        let _guard = lock_vault_for_test();
-        let base = std::env::temp_dir().join(format!("ymemo-ffi-att-{}", uuid_like()));
-        std::fs::create_dir_all(&base).unwrap();
-        vault_open(
-            base.join("vault").to_string_lossy().into(),
-            base.join("cache.db").to_string_lossy().into(),
-            "pw".into(),
-        )
-        .unwrap();
-
-        let memo_id = memo_upsert(None, "photo memo".into(), "".into()).unwrap();
-        let photo = b"fake jpeg bytes".repeat(20);
-        let a = attachment_add(
-            memo_id.clone(),
-            photo.clone(),
-            "p.jpg".into(),
-            "image/jpeg".into(),
-            1200,
-            800,
-        )
-        .unwrap();
-        assert!(attachment_has_blob(a.hash.clone()).unwrap());
-        assert_eq!(attachment_bytes(a.hash.clone()).unwrap(), photo);
-
-        let listed = attachment_list(memo_id.clone()).unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].width_em_milli, ymemo_core::DEFAULT_WIDTH_EM_MILLI);
-
-        // Moving and resizing at once is one call, and comes back on the next list.
-        attachment_set_layout(a.id.clone(), 250, 750, 12_000).unwrap();
-        let placed = &attachment_list(memo_id.clone()).unwrap()[0];
-        assert_eq!((placed.x_permille, placed.y_permille), (250, 750));
-        assert_eq!(placed.width_em_milli, 12_000);
-
-        attachment_remove(a.id).unwrap();
-        assert!(attachment_list(memo_id).unwrap().is_empty());
-
-        vault_close().unwrap();
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    /// Rejecting is the local answer, so it must not depend on the daemon being up.
-    ///
-    /// It runs with no daemon here, which is exactly the case the "best effort" dismissal
-    /// exists for: an app that was backgrounded between the prompt and the tap still has to
-    /// record the refusal, or the request would come straight back.
-    #[test]
-    fn rejecting_works_without_a_running_daemon() {
-        let id = format!("TESTDEV-{}", uuid_like());
-        sync_reject_device(id.clone()).unwrap();
-        assert!(rejected_lock().as_ref().is_some_and(|s| s.contains(&id)));
-
-        // Approving the same device has to lift the refusal, or a change of mind would leave
-        // it filtered out of the list forever.
-        let _ = sync_approve_device(id.clone());
-        assert!(!rejected_lock().as_ref().is_some_and(|s| s.contains(&id)));
-    }
-
-    fn uuid_like() -> String {
-        format!("{}-{}", std::process::id(), now_millis())
-    }
 }
 
 // ===========================================================================
@@ -1845,4 +1730,212 @@ pub fn diag_log(message: String) {
 /// file manager worth sending someone to, so this is how a bug report gets one.
 pub fn diag_tail(max_bytes: u32) -> String {
     ymemo_core::diag::tail(max_bytes as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The vault is process-global, so tests that open one would clobber each other in
+    /// parallel; they take this lock instead. A poisoned lock is reused as-is, since it only
+    /// isolates tests.
+    static VAULT_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_vault_for_test() -> std::sync::MutexGuard<'static, ()> {
+        VAULT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Round-trip over the FFI surface: open, upsert, list, update, delete, close. It is one
+    /// test because the vault is global.
+    #[test]
+    fn ffi_surface_roundtrip() {
+        let _guard = lock_vault_for_test();
+        let base = std::env::temp_dir().join(format!("ymemo-ffi-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        let vault_dir = base.join("vault");
+        let db = base.join("cache.db");
+
+        vault_open(
+            vault_dir.to_string_lossy().into(),
+            db.to_string_lossy().into(),
+            "pw".into(),
+        )
+        .unwrap();
+
+        let id = memo_upsert(None, "mobile memo".into(), "body".into()).unwrap();
+        assert_eq!(memo_list().unwrap().len(), 1);
+
+        memo_upsert(Some(id.clone()), "edited".into(), "body".into()).unwrap();
+        let all = memo_list().unwrap();
+        assert_eq!(all[0].title, "edited");
+        assert_eq!(all[0].id, id);
+
+        sync_rebuild().unwrap();
+        assert_eq!(memo_list().unwrap().len(), 1);
+
+        memo_delete(id).unwrap();
+        assert!(memo_list().unwrap().is_empty());
+
+        vault_close().unwrap();
+        // Once closed, calls must fail with the catalog's message — a hardcoded string would
+        // be caught here.
+        for code in ["en", "ko"] {
+            set_language(code.into());
+            let lang = ymemo_i18n::Lang::parse(code).unwrap();
+            let Err(e) = memo_list() else {
+                panic!("closed vault still listed memos");
+            };
+            assert_eq!(e.to_string(), ymemo_i18n::raw(lang, "core.vault_not_open").unwrap());
+        }
+
+        // Reopen: restored from the logs, empty because the delete is in there too.
+        vault_open(
+            vault_dir.to_string_lossy().into(),
+            db.to_string_lossy().into(),
+            "pw".into(),
+        )
+        .unwrap();
+        assert!(memo_list().unwrap().is_empty());
+        vault_close().unwrap();
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Attachment surface: add, list, resize, read bytes, remove.
+    #[test]
+    fn attachment_surface_roundtrip() {
+        let _guard = lock_vault_for_test();
+        let base = std::env::temp_dir().join(format!("ymemo-ffi-att-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        vault_open(
+            base.join("vault").to_string_lossy().into(),
+            base.join("cache.db").to_string_lossy().into(),
+            "pw".into(),
+        )
+        .unwrap();
+
+        let memo_id = memo_upsert(None, "photo memo".into(), "".into()).unwrap();
+        let photo = b"fake jpeg bytes".repeat(20);
+        let a = attachment_add(
+            memo_id.clone(),
+            photo.clone(),
+            "p.jpg".into(),
+            "image/jpeg".into(),
+            1200,
+            800,
+        )
+        .unwrap();
+        assert!(attachment_has_blob(a.hash.clone()).unwrap());
+        assert_eq!(attachment_bytes(a.hash.clone()).unwrap(), photo);
+
+        let listed = attachment_list(memo_id.clone()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].width_em_milli, ymemo_core::DEFAULT_WIDTH_EM_MILLI);
+
+        // Moving and resizing at once is one call, and comes back on the next list.
+        attachment_set_layout(a.id.clone(), 250, 750, 12_000).unwrap();
+        let placed = &attachment_list(memo_id.clone()).unwrap()[0];
+        assert_eq!((placed.x_permille, placed.y_permille), (250, 750));
+        assert_eq!(placed.width_em_milli, 12_000);
+
+        attachment_remove(a.id.clone()).unwrap();
+        assert!(attachment_list(memo_id.clone()).unwrap().is_empty());
+        // Twice, as a double tap does: no empty body to show, and the way back stays.
+        assert!(attachment_remove(a.id).is_err());
+        assert!(attachment_restore().unwrap().is_some());
+        assert_eq!(attachment_list(memo_id).unwrap().len(), 1);
+
+        vault_close().unwrap();
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// The version picked on the screen is the one put back, whatever a merge brought since.
+    #[test]
+    fn a_restore_takes_the_version_that_was_on_the_screen() {
+        let _guard = lock_vault_for_test();
+        let base = std::env::temp_dir().join(format!("ymemo-ffi-hist-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.join("vault");
+        vault_open(
+            dir.to_string_lossy().into(),
+            base.join("cache.db").to_string_lossy().into(),
+            "pw".into(),
+        )
+        .unwrap();
+        let id = memo_upsert(None, "".into(), "first".into()).unwrap();
+        let mut other = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+        memo_upsert(Some(id.clone()), "".into(), "second".into()).unwrap();
+        memo_upsert(Some(id.clone()), "".into(), "third".into()).unwrap();
+        let shown = memo_history(id.clone()).unwrap();
+
+        // Another device, which has not seen the last two, wrote as well.
+        for color in ["blue", "pink", "green"] {
+            let mut memo = other.store().get(&id).unwrap().unwrap();
+            memo.color = color.into();
+            other.upsert(&memo).unwrap();
+        }
+        sync_rebuild().unwrap();
+        for picked in shown {
+            memo_restore(id.clone(), picked.index).unwrap();
+            let now = memo_list().unwrap().into_iter().find(|m| m.id == id).unwrap();
+            assert_eq!((now.body, now.color), (picked.body, picked.color));
+        }
+
+        vault_close().unwrap();
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Rejecting is the local answer, so it must not depend on the daemon being up.
+    ///
+    /// It runs with no daemon here, which is exactly the case the "best effort" dismissal
+    /// exists for: an app that was backgrounded between the prompt and the tap still has to
+    /// record the refusal, or the request would come straight back.
+    #[test]
+    fn rejecting_works_without_a_running_daemon() {
+        let id = format!("TESTDEV-{}", uuid_like());
+        sync_reject_device(id.clone()).unwrap();
+        assert!(rejected_lock().as_ref().is_some_and(|s| s.contains(&id)));
+
+        // Approving the same device has to lift the refusal, or a change of mind would leave
+        // it filtered out of the list forever.
+        let _ = sync_approve_device(id.clone());
+        assert!(!rejected_lock().as_ref().is_some_and(|s| s.contains(&id)));
+    }
+
+    /// Removed or let in again on the lock screen, the vault is told once it opens.
+    #[test]
+    fn a_device_decided_on_while_locked_is_written_down_later() {
+        let _guard = lock_vault_for_test();
+        let base = std::env::temp_dir().join(format!("ymemo-ffi-dev-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        let open = || {
+            vault_open(
+                base.join("vault").to_string_lossy().into(),
+                base.join("cache.db").to_string_lossy().into(),
+                "pw".into(),
+            )
+            .unwrap();
+            sync_rebuild().unwrap();
+        };
+        let removed = || with_vault(|v| v.revoked_devices()).unwrap().len();
+
+        open();
+        vault_close().unwrap();
+        // No daemon here to drop the peer from, but the decision stands.
+        assert!(sync_unpair("PEER".into()).is_err());
+        open();
+        assert_eq!(removed(), 1);
+        vault_close().unwrap();
+        decide_device("PEER", true).unwrap();
+        open();
+        assert_eq!(removed(), 0);
+
+        vault_close().unwrap();
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    fn uuid_like() -> String {
+        format!("{}-{}", std::process::id(), now_millis())
+    }
 }

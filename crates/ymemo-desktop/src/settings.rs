@@ -411,8 +411,26 @@ impl Settings {
 
     /// Resolves `"auto"` against the system locale.
     pub fn effective_lang(&self) -> Lang {
-        Lang::parse(&self.lang).unwrap_or_else(ymemo_i18n::system_lang)
+        Lang::parse(&self.lang).or_else(windows_lang).unwrap_or_else(ymemo_i18n::system_lang)
     }
+}
+
+/// The language Windows shows its own interface in. It sets none of the variables
+/// [`ymemo_i18n::system_lang`] reads, so "auto" came out Korean on every Windows.
+#[cfg(windows)]
+fn windows_lang() -> Option<Lang> {
+    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    // The low ten bits are the language, the rest its region.
+    match id & 0x3ff {
+        0x12 => Some(Lang::Ko),
+        0x09 => Some(Lang::En),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn windows_lang() -> Option<Lang> {
+    None
 }
 
 #[cfg(test)]

@@ -16,8 +16,8 @@
 // different salt and the two would never converge.
 
 import 'dart:async';
-import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 
 import 'errors.dart';
@@ -100,7 +100,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     // Walking out of the house is exactly when this matters, so it is a subscription rather
     // than something checked on the next start.
-    host.onNetworkChanged((_) => applyNetworkPolicy());
+    host.onNetworkChanged((unmetered) => applyNetworkPolicy(unmetered: unmetered));
     _binaryPath = await _findBinary();
     if (_binaryPath == null) {
       notifyListeners(); // available == false; the UI explains it
@@ -130,11 +130,40 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// What the app last asked for, and the one run bringing the daemon to it. Leaving and
+  /// coming back within a start's few seconds used to run both at once, and whichever ended
+  /// last decided — a daemon left up in the background, or down in the foreground.
+  bool _wanted = false;
+  Future<void>? _settling;
+
   /// Starts the daemon if it is not already running. Safe to call repeatedly — the Rust side
   /// is idempotent — which is what makes it usable straight from the lifecycle callback.
-  Future<void> start() async {
+  Future<void> start() {
+    _wanted = true;
+    return _settling ??= _settle();
+  }
+
+  /// Stops the daemon. Errors are swallowed: this runs while the app is going away.
+  Future<void> stop() {
+    _wanted = false;
+    return _settling ??= _settle();
+  }
+
+  Future<void> _settle() async {
+    try {
+      bool want;
+      do {
+        want = _wanted;
+        await (want ? _bringUp() : _takeDown());
+      } while (want != _wanted);
+    } finally {
+      _settling = null;
+    }
+  }
+
+  Future<void> _bringUp() async {
     final binary = _binaryPath;
-    if (binary == null || _starting) return;
+    if (binary == null) return;
     _starting = true;
     notifyListeners();
     try {
@@ -197,10 +226,10 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
   ///
   /// Called when the daemon starts, when the network changes and when the switch is flipped —
   /// all three change the answer, and none of them is more authoritative than the others, so
-  /// each just recomputes it.
-  Future<void> applyNetworkPolicy() async {
+  /// each just recomputes it. A network change brings its own answer in [unmetered].
+  Future<void> applyNetworkPolicy({bool? unmetered}) async {
     final wifiOnly = readWifiOnly?.call() ?? false;
-    final shouldPause = wifiOnly && !await host.isUnmetered();
+    final shouldPause = wifiOnly && !(unmetered ?? await host.isUnmetered());
     try {
       await ffi.syncSetPaused(paused: shouldPause);
     } catch (e) {
@@ -230,12 +259,29 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       // Offline or shutting down; the next tick tries again.
       debugPrint('could not read the pending devices: $e');
+      await _reviveIfGone();
       return;
     }
+    _unanswered = 0;
+    if (!running) return; // stopped while asking
     final same = next.length == _pending.length &&
         List.generate(next.length, (i) => next[i].id == _pending[i].id).every((v) => v);
     _pending = next;
     if (!same) notifyListeners();
+  }
+
+  int _unanswered = 0;
+  DateTime? _revivedAt;
+
+  /// Starts the daemon again once it has stopped answering. Until the app was left and come
+  /// back to, a dead one kept showing as running. At most once a minute.
+  Future<void> _reviveIfGone() async {
+    if (!_wanted || _starting || ++_unanswered < 3) return;
+    final last = _revivedAt, now = DateTime.now();
+    if (last != null && now.difference(last) < const Duration(minutes: 1)) return;
+    _revivedAt = now;
+    _unanswered = 0;
+    await start();
   }
 
   /// Re-registers the vault directory with the daemon.
@@ -243,11 +289,15 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
   /// [start] does it too, but it is idempotent by short-circuiting on an already running
   /// daemon, so the folder a reset removed would stay removed for the rest of the session.
   /// Called after a vault is created, which is the one moment that can follow a reset.
-  Future<void> ensureFolder() => ffi.syncEnsureFolder(vaultDir: paths.vaultDir);
+  /// The folder is a new one, so what is set on it has to be set again.
+  Future<void> ensureFolder() async {
+    await ffi.syncEnsureFolder(vaultDir: paths.vaultDir);
+    await _applyTiming();
+    await applyNetworkPolicy();
+  }
 
-  /// Stops the daemon. Errors are swallowed: this runs while the app is going away.
-  Future<void> stop() async {
-    if (_code == null && !_starting) return;
+  Future<void> _takeDown() async {
+    if (_binaryPath == null) return;
     // Pairing mode goes with it. The socket is moot once Android freezes us, but the wifi
     // multicast lock would keep the radio awake in the background for nothing.
     await lanStop();
@@ -263,8 +313,6 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Registers a scanned or typed code. Only half of pairing: the other device has to add
-  /// this one's code too.
   /// Registers a scanned or typed code and returns the peer's device id.
   ///
   /// Only this device's half of the link. It now starts dialling a device that has never
@@ -344,7 +392,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The daemon's path, or null where there is none to run.
   Future<String?> _findBinary() async {
-    if (!Platform.isAndroid) return null; // iOS cannot exec a bundled binary at all
+    if (defaultTargetPlatform != TargetPlatform.android) return null; // iOS cannot exec a bundled binary at all
     return host.syncBinaryPath();
   }
 }

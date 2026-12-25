@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'errand.dart';
 import 'home_widgets.dart' as widgets;
 import 'host.dart' as host;
 import 'pending_edits.dart';
@@ -130,12 +131,19 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
 
   late FfiStrings _strings = widget.strings;
   bool _unlocked = false;
+
+  /// Whether the vault is about to be opened with the stored key, and whether it is right now.
   bool _restoring = true;
+  bool _opening = false;
+
+  /// The close under way, if any.
+  Future<void>? _closing;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    Errand.onOverdue = _lockIfOverdue;
     // The app-switcher thumbnail is taken as the app leaves, so the flag has to be on well
     // before that — not at the moment of leaving.
     host.setScreenshotBlock(widget.settings.value.lockOnBackground);
@@ -157,24 +165,50 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden;
     if (leaving) unawaited(_leaving());
+    if (state == AppLifecycleState.resumed) _reopenIfBack();
   }
 
   Future<void> _leaving() async {
     // Written first, whatever else happens: Android may kill a process in the background,
     // and an open editor otherwise only saves on the way back.
-    await PendingEdits.flush();
+    await PendingEdits.flush(closing: false);
+    // Not for the camera or a file picker the app itself put up: what comes back from it
+    // needs the memo it was for.
+    if (!Errand.running) await _lockIfLeft();
+  }
+
+  /// Closes the vault when the settings say leaving the app does.
+  Future<void> _lockIfLeft() async {
     if (_unlocked && widget.settings.value.lockOnBackground) {
       // The session is deliberately **kept**: this closes the vault so the memos are not
       // sitting open behind the app switcher, but it is not the user saying "ask me again".
       // Manual lock is what clears the session, exactly as on the desktop.
-      await _closeVault();
+      await _closeVault(reopen: true);
+    }
+  }
+
+  /// Back from an errand that took too long. While the session lasts, coming back would only
+  /// open the vault again, and the photo just taken would be lost with its editor.
+  Future<void> _lockIfOverdue() async {
+    if (await _session.read() == null) await _lockIfLeft();
+  }
+
+  /// Opens a vault that leaving the app closed, now that the app is back. With no session
+  /// left this ends at the password.
+  void _reopenIfBack() {
+    if (_restoring &&
+        !_opening &&
+        _closing == null &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      unawaited(_restoreSession());
     }
   }
 
   /// Opens the vault straight away when a stored key is still valid, so "stay unlocked for N
-  /// days" means what it says. Any failure — a diverged key, a keystore that will not decrypt
-  /// — drops the session and falls back to the password.
+  /// days" means what it says, at the start and on the way back alike. A failure falls back to
+  /// the password and keeps the key: a full disk is no reason to forget it.
   Future<void> _restoreSession() async {
+    _opening = true;
     final session = await _session.read();
     if (session != null) {
       try {
@@ -183,13 +217,14 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
           cacheDbPath: widget.cacheDbPath,
           key: Uint8List.fromList(session.key),
         );
-        if (mounted) setState(() => _unlocked = true);
+        _unlocked = true;
       } catch (e) {
         debugPrint('stored key did not open the vault, asking for the password: $e');
-        await _session.clear();
       }
     }
+    _opening = false;
     if (mounted) setState(() => _restoring = false);
+    await _lockIfAway();
   }
 
   /// Switches the language everywhere at once: the core's messages and the screens come from
@@ -206,24 +241,49 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
   /// A password unlock succeeded: keep the key for as long as the settings allow.
   Future<void> _onUnlocked() async {
     try {
-      await _session.write(await vaultKey(), widget.settings.value.unlockDays);
+      final key = await vaultKey();
+      await _session.write(key, widget.settings.value.unlockDays);
+      // A key the fingerprint releases can go stale; this is the one that just worked.
+      const biometric = BiometricStore();
+      if (widget.settings.value.biometricUnlock && await biometric.enrolled) {
+        await biometric.enable(key);
+      }
     } catch (e) {
       debugPrint('could not store the session key: $e');
     }
-    setState(() => _unlocked = true);
+    if (mounted) setState(() => _unlocked = true);
+    await _lockIfAway();
+  }
+
+  /// The app was left while the vault was still opening, when there was nothing to close yet:
+  /// it stayed open in the background until the app was left once more.
+  Future<void> _lockIfAway() async {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      await _lockIfLeft();
+    }
   }
 
   /// The user asked to lock: close the vault **and** forget the key, or the lock button would
   /// mean nothing on the next start.
   Future<void> _lockNow() async {
-    await _session.clear();
+    await _session.forget();
     await _closeVault();
   }
 
-  Future<void> _closeVault() async {
+  /// One close at a time: leaving reports itself twice (hidden, then paused), and a second
+  /// close still on its way shut the vault that coming back had just opened.
+  Future<void> _closeVault({bool reopen = false}) async {
+    await (_closing ??= _close(reopen: reopen).whenComplete(() => _closing = null));
+    _reopenIfBack();
+  }
+
+  /// [reopen] when the vault may open by itself on the way back; the screen then waits for
+  /// that instead of asking for a password first.
+  Future<void> _close({required bool reopen}) async {
     // Whatever the open editor holds goes into the vault before the vault goes. Closing it
     // first, then popping the editor, lost every word typed since the editor opened.
-    await PendingEdits.flush();
+    await PendingEdits.flush(closing: true);
     try {
       await vaultClose();
     } catch (e) {
@@ -234,7 +294,12 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
     // Whatever was pushed over the list goes with it; an editor left on top would be showing
     // a memo from a vault that is no longer open.
     _navigator.currentState?.popUntil((route) => route.isFirst);
-    if (mounted) setState(() => _unlocked = false);
+    if (mounted) {
+      setState(() {
+        _unlocked = false;
+        _restoring = reopen;
+      });
+    }
   }
 
   @override

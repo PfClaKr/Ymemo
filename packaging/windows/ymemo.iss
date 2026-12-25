@@ -22,6 +22,7 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+#define RunKey "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 
 [Setup]
 AppId={{7C1D6E2A-3B4F-4E8A-9C0D-59A1B2C3D4E5}
@@ -94,19 +95,31 @@ Source: "..\..\LICENSE";  DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: igno
 [Icons]
 Name: "{group}\Ymemo"; Filename: "{app}\Ymemo.exe"
 Name: "{group}\{cm:UninstallIcon}"; Filename: "{uninstallexe}"
-Name: "{autostartup}\Ymemo"; Filename: "{app}\Ymemo.exe"; Tasks: startup
+
+[InstallDelete]
+; What the startup task used to make: started with a window, and unknown to the app's settings.
+Type: files; Name: "{autostartup}\Ymemo.lnk"
 
 [Run]
-; Inbound firewall rules; a failure does not stop the install.
+; Inbound firewall rules; a failure does not stop the install. Deleted first: `add` never
+; replaces, so every update left one more of each.
 ;   Ymemo Sync — the sync daemon's transfers.
 ;   Ymemo LAN Pairing — the app's own UDP 21029 listener, which would otherwise pop the
 ;   Windows firewall dialog at first launch, right when the user is trying to pair.
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Ymemo Sync"""; Flags: runhidden
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Ymemo LAN Pairing"""; Flags: runhidden
 Filename: "netsh"; \
   Parameters: "advfirewall firewall add rule name=""Ymemo Sync"" dir=in action=allow program=""{app}\ymemo-sync.exe"" enable=yes profile=any"; \
   Flags: runhidden; StatusMsg: "{cm:FirewallStatus}"
 Filename: "netsh"; \
   Parameters: "advfirewall firewall add rule name=""Ymemo LAN Pairing"" dir=in action=allow program=""{app}\Ymemo.exe"" protocol=UDP localport=21029 enable=yes profile=any"; \
   Flags: runhidden; StatusMsg: "{cm:FirewallStatus}"
+; The startup task writes the value the app's own switch does (autostart.rs), so the two agree.
+Filename: "{sys}\reg.exe"; \
+  Parameters: "add ""{#RunKey}"" /v Ymemo /t REG_SZ /d ""\""{app}\Ymemo.exe\"" --hidden"" /f"; \
+  Flags: runhidden runasoriginaluser; Tasks: startup; Check: SetsStartup
+Filename: "{sys}\reg.exe"; Parameters: "delete ""{#RunKey}"" /v Ymemo /f"; \
+  Flags: runhidden runasoriginaluser; Tasks: not startup; Check: SetsStartup
 ; Optionally launch after install. runasoriginaluser: Setup runs elevated, but Ymemo is a
 ; per-user tray app — started elevated it would put its vault in the elevating account's
 ; profile and stand apart from the copy the user starts later.
@@ -126,6 +139,44 @@ Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Ymemo LA
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+var
+  StartupRead, StartsAtLogin, Updating: Boolean;
+
+{ Reads once, before anything is replaced, whether Ymemo starts at login now — as the user who
+  is logged in, who need not be the one Setup runs as. }
+procedure ReadStartup;
+var
+  Code: Integer;
+begin
+  if StartupRead then
+    Exit;
+  StartupRead := True;
+  Updating := FileExists(AddBackslash(WizardDirValue) + 'Ymemo.exe');
+  StartsAtLogin := FileExists(ExpandConstant('{autostartup}\Ymemo.lnk'));
+  if not StartsAtLogin then
+    StartsAtLogin := ExecAsOriginalUser(ExpandConstant('{sys}\reg.exe'),
+      'query "{#RunKey}" /v Ymemo', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+{ An update offers the box as things are, not as they were at the last install. }
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID <> wpSelectTasks) or StartupRead then
+    Exit;
+  ReadStartup;
+  if Updating then
+    if StartsAtLogin then
+      WizardSelectTasks('startup')
+    else
+      WizardSelectTasks('!startup');
+end;
+
+{ A silent update asked nothing, so it changes nothing — beyond replacing the old shortcut. }
+function SetsStartup: Boolean;
+begin
+  Result := not (Updating and WizardSilent) or (WizardIsTaskSelected('startup') and StartsAtLogin);
+end;
+
 { Stops a running Ymemo before its files are replaced or removed.
 
   Three steps, each a fallback for the one before:
@@ -168,6 +219,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  ReadStartup;
   WizardForm.PreparingLabel.Caption := ExpandConstant('{cm:StoppingApp}');
   StopYmemo(ExpandConstant('{app}\Ymemo.exe'), True);
   Result := '';
@@ -181,6 +233,8 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if CurUninstallStep = usPostUninstall then
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Ymemo');
   { Someone removing the app usually means all of it, so **Yes is the default** and an
     uninstall that is simply confirmed leaves nothing behind. It still asks, because the
     memos are the user's and no other copy of them may exist: the vault is E2E encrypted

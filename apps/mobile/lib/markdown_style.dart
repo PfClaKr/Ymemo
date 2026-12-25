@@ -40,6 +40,16 @@ class _Run {
 /// How much bigger a heading is than the body, by level (1..6).
 const List<double> _headingScale = [1.45, 1.30, 1.18, 1.10, 1.05, 1.0];
 
+/// What a fence line names, "" for a bare one; null when it is no fence. With backticks
+/// further on it is code on its own line, "```npm i```": read as a fence it made code of all
+/// that followed. **Same rule as `fence_tag` in `markdown.rs`.**
+String? fenceTag(String line) {
+  final left = line.trimLeft();
+  if (!left.startsWith('```')) return null;
+  final tag = left.replaceFirst(RegExp('^`+'), '').trim();
+  return tag.contains('`') ? null : tag;
+}
+
 /// Splits `text` into styled runs. Every character of `text` appears exactly once, in order,
 /// so the result can back an editable field.
 ///
@@ -71,7 +81,7 @@ List<TextSpan> markdownSpans(
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i];
     final end = offset + line.length;
-    final trimmed = line.trimLeft();
+    final tag = fenceTag(line);
     // The newline between two lines is a character of the memo like any other, and the runs
     // have to account for it or every multi-line note falls back to plain text.
     void endLine(TextStyle style) {
@@ -81,7 +91,7 @@ List<TextSpan> markdownSpans(
 
     // A fence line toggles the block. The line itself is drawn as code, so an unclosed
     // fence looks unfinished rather than looking like ordinary writing.
-    if (trimmed.startsWith('```')) {
+    if (tag != null) {
       if (inFence) {
         inFence = false;
         scanner = null;
@@ -90,7 +100,6 @@ List<TextSpan> markdownSpans(
         inFence = true;
         // Only the opening fence names a language; the closing one is bare. A bare fence is
         // not code at all — it is where the markdown marks start meaning something.
-        final tag = trimmed.substring(3).trim();
         markdownRegion = tag.isEmpty;
         scanner = markdownRegion ? null : CodeScanner(tag);
       }
@@ -166,15 +175,15 @@ List<TextRange> codeBlockRanges(String text) {
   int? start;
   for (final line in _lines(text)) {
     final end = offset + line.length;
-    final trimmed = line.trimLeft();
-    if (trimmed.startsWith('```')) {
+    final tag = fenceTag(line);
+    if (tag != null) {
       if (inFence) {
         if (start != null) ranges.add(TextRange(start: start, end: end));
         inFence = false;
         start = null;
       } else {
         inFence = true;
-        if (trimmed.substring(3).trim().isNotEmpty) start = offset;
+        if (tag.isNotEmpty) start = offset;
       }
     }
     offset = end + 1;
@@ -212,9 +221,12 @@ class CodeBlockPainter extends CustomPainter {
   final double inset;
   final List<TextRange> ranges;
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (ranges.isEmpty) return;
+  /// Top and bottom of each block, kept: scrolling repaints this every frame, and laying the
+  /// whole memo out again each time is what made a long one stutter.
+  List<(double, double)>? _bands;
+  double _bandsWidth = 0;
+
+  List<(double, double)> _measure(double width) {
     final base = text.style;
     final painter = TextPainter(
       text: text,
@@ -225,10 +237,8 @@ class CodeBlockPainter extends CustomPainter {
       // heading line came out taller here than on screen and every block under it was
       // painted half a line low.
       strutStyle: base == null ? null : StrutStyle.fromTextStyle(base, forceStrutHeight: true),
-    )..layout(maxWidth: size.width);
-    final controller = scroll;
-    final dy = controller != null && controller.hasClients ? controller.offset : 0.0;
-    final paint = Paint()..color = color;
+    )..layout(maxWidth: width);
+    final bands = <(double, double)>[];
     for (final range in ranges) {
       final boxes = painter.getBoxesForSelection(
         TextSelection(baseOffset: range.start, extentOffset: range.end),
@@ -236,13 +246,30 @@ class CodeBlockPainter extends CustomPainter {
       if (boxes.isEmpty) continue;
       final top = boxes.map((b) => b.top).reduce(math.min);
       final bottom = boxes.map((b) => b.bottom).reduce(math.max);
+      bands.add((top, bottom));
+    }
+    painter.dispose();
+    return bands;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (ranges.isEmpty) return;
+    var bands = _bands;
+    if (bands == null || _bandsWidth != size.width) {
+      bands = _bands = _measure(size.width);
+      _bandsWidth = size.width;
+    }
+    final controller = scroll;
+    final dy = controller != null && controller.hasClients ? controller.offset : 0.0;
+    final paint = Paint()..color = color;
+    for (final (top, bottom) in bands) {
       canvas.drawRRect(
         RRect.fromLTRBR(-inset, top - dy - 2, size.width + inset, bottom - dy + 2,
             const Radius.circular(6)),
         paint,
       );
     }
-    painter.dispose();
   }
 
   @override
@@ -393,24 +420,45 @@ class MarkdownEditingController extends TextEditingController {
     required bool withComposing,
   }) {
     final base = style ?? const TextStyle();
-    // While an IME is composing, the field must draw exactly what the framework asked for,
-    // underline and all — restyling mid-composition drops the Korean syllable being built.
-    if (withComposing && !value.composing.isCollapsed && value.isComposingRangeValid) {
-      return super.buildTextSpan(
-        context: context,
-        style: style,
-        withComposing: withComposing,
-      );
-    }
+    final spans = markdownSpans(
+      text,
+      base: base,
+      marker: marker,
+      codeBackground: codeBackground,
+      blockBackground: blockBackground,
+    );
+    // A phone keyboard composes nearly every word, so the styling has to stand while it
+    // does; only the framework's own underline goes on top.
+    final composing =
+        withComposing && !value.composing.isCollapsed && value.isComposingRangeValid;
     return TextSpan(
       style: base,
-      children: markdownSpans(
-        text,
-        base: base,
-        marker: marker,
-        codeBackground: codeBackground,
-        blockBackground: blockBackground,
-      ),
+      children: composing ? _underlined(spans, value.composing) : spans,
     );
   }
+}
+
+/// [spans] with what falls inside [range] underlined, the way a field marks what the
+/// keyboard is still composing.
+List<TextSpan> _underlined(List<TextSpan> spans, TextRange range) {
+  final out = <TextSpan>[];
+  var at = 0;
+  for (final span in spans) {
+    final text = span.text!, style = span.style;
+    final from = (range.start - at).clamp(0, text.length);
+    final to = (range.end - at).clamp(0, text.length);
+    at += text.length;
+    if (from >= to) {
+      out.add(span);
+      continue;
+    }
+    final had = style?.decoration;
+    final marked = (style ?? const TextStyle()).copyWith(
+      decoration: TextDecoration.combine([if (had != null) had, TextDecoration.underline]),
+    );
+    if (from > 0) out.add(TextSpan(text: text.substring(0, from), style: style));
+    out.add(TextSpan(text: text.substring(from, to), style: marked));
+    if (to < text.length) out.add(TextSpan(text: text.substring(to), style: style));
+  }
+  return out;
 }

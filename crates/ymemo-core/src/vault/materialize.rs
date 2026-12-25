@@ -1,12 +1,11 @@
 //! Writing the merged document into the SQLite cache.
 
 use anyhow::Result;
-use automerge::{transaction::Transactable, ObjId, ObjType, ReadDoc, Value, ROOT};
 
 use crate::{clamp_permille, clamp_width_em_milli, Attachment, Group, Memo};
 
 use super::Vault;
-use super::doc::{get_i64, get_i64_or, get_str_or, get_text, get_text_or};
+use super::doc::{entries, get_i64, get_i64_or, get_str_or, get_text, get_text_or};
 
 impl Vault {
     /// Materializes the document into the SQLite cache.
@@ -33,37 +32,30 @@ impl Vault {
         // Clears memos, groups **and** attachments, so every one of them has to be written
         // back below — returning early on any of them would leave the cache short.
         self.store.clear_memos()?;
-        // A vault can hold groups and no memos at all: a folder made before the first note.
-        // Skipping the loop is right; skipping the rest of the rebuild is what used to delete
-        // those folders on every merge.
-        if let Some((Value::Object(ObjType::Map), memos)) = self.doc.get(ROOT, "memos")? {
-            let ids: Vec<String> = self.doc.keys(&memos).collect();
-            for id in ids {
-                let Some((Value::Object(ObjType::Map), obj)) = self.doc.get(&memos, &id)? else {
-                    continue;
-                };
-                let memo = Memo {
-                    id: id.clone(),
-                    title: get_text(&self.doc, &obj, "title")?,
-                    body: get_text(&self.doc, &obj, "body")?,
-                    // color/opacity came later, so old changes may not carry them.
-                    color: get_str_or(&self.doc, &obj, "color", crate::DEFAULT_COLOR),
-                    opacity: crate::clamp_opacity(get_i64_or(
-                        &self.doc,
-                        &obj,
-                        "opacity",
-                        crate::DEFAULT_OPACITY,
-                    )),
-                    group_id: get_str_or(&self.doc, &obj, "group_id", ""),
-                    // Absent on a memo written before folders could be arranged, and on one
-                    // from a device that has not been updated. Empty sorts to the top, where
-                    // `updated_at` then orders it — exactly the old behaviour.
-                    order_key: get_str_or(&self.doc, &obj, "order_key", ""),
-                    created_at: get_i64(&self.doc, &obj, "created_at")?,
-                    updated_at: get_i64(&self.doc, &obj, "updated_at")?,
-                };
-                self.store.upsert(&memo)?;
-            }
+        // A vault can hold groups and no memos at all — a folder made before the first note —
+        // so nothing here may return early and skip the rest of the rebuild.
+        for (id, obj) in entries(&self.doc, "memos")? {
+            let memo = Memo {
+                id: id.clone(),
+                title: get_text(&self.doc, &obj, "title")?,
+                body: get_text(&self.doc, &obj, "body")?,
+                // color/opacity came later, so old changes may not carry them.
+                color: get_str_or(&self.doc, &obj, "color", crate::DEFAULT_COLOR),
+                opacity: crate::clamp_opacity(get_i64_or(
+                    &self.doc,
+                    &obj,
+                    "opacity",
+                    crate::DEFAULT_OPACITY,
+                )),
+                group_id: get_str_or(&self.doc, &obj, "group_id", ""),
+                // Absent on a memo written before folders could be arranged, and on one
+                // from a device that has not been updated. Empty sorts to the top, where
+                // `updated_at` then orders it — exactly the old behaviour.
+                order_key: get_str_or(&self.doc, &obj, "order_key", ""),
+                created_at: get_i64(&self.doc, &obj, "created_at")?,
+                updated_at: get_i64(&self.doc, &obj, "updated_at")?,
+            };
+            self.store.upsert(&memo)?;
         }
         self.materialize_groups()?;
         self.materialize_revoked()?;
@@ -76,15 +68,7 @@ impl Vault {
         // Cleared first, not merged into: this runs after an un-revoke too, and a row that is
         // no longer in the document has to leave the cache with it.
         self.store.clear_revoked()?;
-        let Some((Value::Object(ObjType::Map), revoked)) = self.doc.get(ROOT, "revoked")? else {
-            return Ok(()); // nothing has ever been removed
-        };
-        let ids: Vec<String> = self.doc.keys(&revoked).collect();
-        for device_id in ids {
-            let Some((Value::Object(ObjType::Map), obj)) = self.doc.get(&revoked, &device_id)?
-            else {
-                continue;
-            };
+        for (device_id, obj) in entries(&self.doc, "revoked")? {
             self.store.upsert_revoked(&crate::RevokedDevice {
                 device_id,
                 at: get_i64_or(&self.doc, &obj, "at", 0),
@@ -95,15 +79,7 @@ impl Vault {
     }
 
     pub(super) fn materialize_attachments(&mut self) -> Result<()> {
-        let Some((Value::Object(ObjType::Map), attachments)) = self.doc.get(ROOT, "attachments")?
-        else {
-            return Ok(()); // no attachments yet
-        };
-        let ids: Vec<String> = self.doc.keys(&attachments).collect();
-        for id in ids {
-            let Some((Value::Object(ObjType::Map), obj)) = self.doc.get(&attachments, &id)? else {
-                continue;
-            };
+        for (id, obj) in entries(&self.doc, "attachments")? {
             let a = Attachment {
                 id: id.clone(),
                 memo_id: get_str_or(&self.doc, &obj, "memo_id", ""),
@@ -148,14 +124,7 @@ impl Vault {
 
     /// Materializes `ROOT.groups` into the cache.
     pub(super) fn materialize_groups(&mut self) -> Result<()> {
-        let Some((Value::Object(ObjType::Map), groups)) = self.doc.get(ROOT, "groups")? else {
-            return Ok(()); // no groups yet
-        };
-        let ids: Vec<String> = self.doc.keys(&groups).collect();
-        for id in ids {
-            let Some((Value::Object(ObjType::Map), obj)) = self.doc.get(&groups, &id)? else {
-                continue;
-            };
+        for (id, obj) in entries(&self.doc, "groups")? {
             let group = Group {
                 id: id.clone(),
                 // Text now; `get_text_or` still reads the plain string older changes carry.
@@ -169,37 +138,5 @@ impl Vault {
             self.store.upsert_group(&group)?;
         }
         Ok(())
-    }
-
-    /// The `ROOT.memos` map, created on first use.
-    pub(super) fn memos_obj(&mut self) -> Result<ObjId> {
-        Ok(match self.doc.get(ROOT, "memos")? {
-            Some((Value::Object(ObjType::Map), id)) => id,
-            _ => self.doc.put_object(ROOT, "memos", ObjType::Map)?,
-        })
-    }
-
-    /// The `ROOT.attachments` map, created on first use.
-    pub(super) fn attachments_obj(&mut self) -> Result<ObjId> {
-        Ok(match self.doc.get(ROOT, "attachments")? {
-            Some((Value::Object(ObjType::Map), id)) => id,
-            _ => self.doc.put_object(ROOT, "attachments", ObjType::Map)?,
-        })
-    }
-
-    /// The `ROOT.revoked` map, created on first use.
-    pub(super) fn revoked_obj(&mut self) -> Result<ObjId> {
-        Ok(match self.doc.get(ROOT, "revoked")? {
-            Some((Value::Object(ObjType::Map), id)) => id,
-            _ => self.doc.put_object(ROOT, "revoked", ObjType::Map)?,
-        })
-    }
-
-    /// The `ROOT.groups` map, created on first use.
-    pub(super) fn groups_obj(&mut self) -> Result<ObjId> {
-        Ok(match self.doc.get(ROOT, "groups")? {
-            Some((Value::Object(ObjType::Map), id)) => id,
-            _ => self.doc.put_object(ROOT, "groups", ObjType::Map)?,
-        })
     }
 }

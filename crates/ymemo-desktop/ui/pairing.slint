@@ -57,7 +57,15 @@ export component PairingPanel inherits VerticalLayout {
 
     spacing: 8px;
 
-    if root.available: VerticalLayout {
+    // The daemon starts beside the windows and takes a few seconds the first time. Nothing
+    // below works before it, and with no code yet it read as another program holding the port.
+    if root.available && root.my-code == "": Text {
+        text: Strings.ui_pair_starting;
+        font-size: 12px;
+        color: root.ink;
+        wrap: word-wrap;
+    }
+    if root.available && root.my-code != "": VerticalLayout {
         spacing: 8px;
         Text {
             text: Strings.ui_pair_title;
@@ -98,7 +106,7 @@ export component PairingPanel inherits VerticalLayout {
             // anything else holding it leaves this device unable to *offer* a code. Joining
             // with the other device's code still works, and saying so keeps the half that
             // works usable instead of showing a dead row of dashes.
-            if root.available && root.lan-code == "": Text {
+            if root.lan-code == "": Text {
                 text: Strings.ui_pair_lan_no_code;
                 font-size: 10px;
                 color: #d9b48a;

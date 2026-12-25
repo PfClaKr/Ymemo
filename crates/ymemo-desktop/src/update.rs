@@ -26,6 +26,15 @@ thread_local! {
     static PENDING: RefCell<Option<Release>> = const { RefCell::new(None) };
 }
 
+/// The automatic check: at most once a day, and silent unless it finds something — an offline
+/// machine should not be told about its own network.
+pub(crate) fn check_if_due(ctx: &Ctx) {
+    let due = ctx.settings.borrow().update_check_due();
+    if due {
+        spawn_check(ctx, false);
+    }
+}
+
 /// Asks in the background whether there is a newer release.
 ///
 /// `announce` is what the settings window shows while waiting; the automatic check at startup
@@ -103,28 +112,35 @@ pub(crate) fn open_download() {
 
 /// Hands a URL to whatever the desktop uses for one.
 ///
-/// Two lines of platform code instead of a crate: `xdg-open` on Linux, and on Windows the
-/// shell's `start` through cmd — with `CREATE_NO_WINDOW`, since a GUI-subsystem parent makes
-/// a console child flash one up.
+/// A few lines of platform code instead of a crate: `xdg-open` on Linux, `ShellExecuteW` on
+/// Windows — not `cmd /C start`, which reads an `&` in the log folder's path as its own.
 pub(crate) fn open_url(url: &str) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // The empty argument is `start`'s title parameter: without it a quoted URL is taken
-        // as the window title and nothing opens.
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (verb, target) = (wide("open"), wide(url));
+        let none = std::ptr::null();
+        let done = unsafe {
+            ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), none, none, SW_SHOWNORMAL)
+        };
+        // Documented as a number, not a handle: 32 or less is what went wrong.
+        if done as isize <= 32 {
+            return Err(std::io::Error::last_os_error());
+        }
     }
     #[cfg(not(windows))]
     {
-        std::process::Command::new("xdg-open")
+        let mut child = std::process::Command::new("xdg-open")
             .arg(url)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()?;
+        // Waited for off the event loop, or each one stays a zombie until the app quits.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     Ok(())
 }

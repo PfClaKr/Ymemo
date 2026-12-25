@@ -23,6 +23,7 @@ use geometry::remember_one;
 use title::title_for;
 
 mod appearance;
+mod caret;
 mod desk;
 mod geometry;
 mod photos;
@@ -85,7 +86,11 @@ pub(crate) fn save_memo(ctx: &Ctx, id: &str, text: &str) -> bool {
     let mut memo = match v.store().get(id) {
         Ok(Some(m)) => m,
         // Deleted: the edits have nowhere to go and nothing is waiting to be written.
-        _ => return true,
+        Ok(None) => return true,
+        Err(e) => {
+            diag!("could not read the memo to save it: {e}");
+            return false;
+        }
     };
     let title = title_for(&memo, text);
     if memo.body == text && memo.title == title {
@@ -126,36 +131,45 @@ pub(crate) fn save_memo(ctx: &Ctx, id: &str, text: &str) -> bool {
     true
 }
 
+/// Stores what an open sticky holds that has not been saved yet, without waiting for its
+/// debounce. Still dirty afterwards when the write failed, as with any other save.
+pub(crate) fn save_pending(ctx: &Ctx, id: &str) {
+    // `save_memo` borrows the map itself, so nothing may hold it across the call.
+    let (text, dirty) = {
+        let map = ctx.stickies.borrow();
+        let Some(e) = map.get(id) else { return };
+        e.save_timer.stop();
+        if !e.dirty.get() {
+            return;
+        }
+        (e.window.get_memo_text().to_string(), e.dirty.clone())
+    };
+    if save_memo(ctx, id, &text) {
+        dirty.set(false);
+    }
+}
+
+/// [`save_pending`] for every open sticky. Before a merge: a note still being typed in is
+/// otherwise written over what the merge brought, and undoes the other device's edit.
+pub(crate) fn save_all_pending(ctx: &Ctx) {
+    let ids: Vec<String> = ctx.stickies.borrow().keys().cloned().collect();
+    for id in &ids {
+        save_pending(ctx, id);
+    }
+}
+
 /// Writes out every sticky's pending edit, stops its debounce timer and drops the notes that
 /// were never written on. Returns the ids of the open stickies, in no particular order.
 ///
 /// Called wherever the windows are about to stop existing — locking and quitting — because
 /// the autosave is debounced and the last keystrokes are otherwise still only in the widget.
-/// Two passes, since `save_memo` borrows the sticky map itself.
-///
 /// The blank ones go the same way they go when a note is closed by hand: a sticky opened and
 /// left empty is not a note, and locking used to leave "(empty memo)" in the list for good —
 /// the very row [`discard_if_blank`] exists to prevent.
 pub(crate) fn flush_dirty(ctx: &Ctx) -> Vec<String> {
     let ids: Vec<String> = ctx.stickies.borrow().keys().cloned().collect();
     for id in &ids {
-        let pending = {
-            let map = ctx.stickies.borrow();
-            match map.get(id) {
-                Some(e) if e.dirty.get() => {
-                    e.save_timer.stop();
-                    Some(e.window.get_memo_text().to_string())
-                }
-                Some(e) => {
-                    e.save_timer.stop();
-                    None
-                }
-                None => None,
-            }
-        };
-        if let Some(text) = pending {
-            save_memo(ctx, id, &text);
-        }
+        save_pending(ctx, id);
     }
     // After the saves, never before: a note whose only writing is still in the widget would
     // otherwise look blank and be thrown away with it.
@@ -254,6 +268,17 @@ pub(crate) fn note_date(millis: i64) -> String {
     }
 }
 
+/// Writes the date on every open note again: one made today says only the time, which is
+/// wrong from midnight on.
+pub(crate) fn refresh_dates(ctx: &Ctx) {
+    let Some(v) = ctx.vault_ref() else { return };
+    for (id, entry) in ctx.stickies.borrow().iter() {
+        if let Ok(Some(m)) = v.store().get(id) {
+            entry.window.set_created_at(note_date(m.created_at).into());
+        }
+    }
+}
+
 /// Sets a memo's title on its sticky, in both the places it appears.
 ///
 /// Two properties for one string: `memo-title` is drawn by Slint and goes through
@@ -271,7 +296,12 @@ pub(crate) fn set_title(window: &StickyWindow, title: &str) {
 /// read view is the same words, and showing yesterday's next to today's would be worse than
 /// showing none.
 pub(crate) fn set_body_text(window: &StickyWindow, text: &str) {
+    let old = window.get_memo_text();
     window.set_memo_text(SharedString::from(text));
+    if window.get_body_has_focus() && old != text {
+        let moved = |at: i32| caret::moved_caret(&old, text, at.max(0) as usize) as i32;
+        window.invoke_select_body(moved(window.get_anchor_byte()), moved(window.get_caret_byte()));
+    }
     window.set_blocks(slint::ModelRc::new(slint::VecModel::from(
         crate::markdown::blocks(text),
     )));
@@ -503,13 +533,20 @@ fn wire_close(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool>>
     let id = id.to_string();
     let dirty = dirty.clone();
     let weak = window.as_weak();
+    let refused = Cell::new(false);
     window.on_close_requested(move || {
         touch(&ctx);
         if let Some(w) = weak.upgrade() {
             // Where it was when it was closed, not where the last poll saw it.
             remember_one(&ctx, &id, w.window());
-            if dirty.get() && save_memo(&ctx, &id, w.get_memo_text().as_str()) {
-                dirty.set(false);
+            if dirty.get() {
+                if save_memo(&ctx, &id, w.get_memo_text().as_str()) {
+                    dirty.set(false);
+                } else if !refused.replace(true) {
+                    // What was typed exists nowhere but here: stay, saying why. A second
+                    // close is the user's answer to that.
+                    return;
+                }
             }
         }
         // A note that was opened and left blank is not a note. Closing one used to leave
@@ -578,6 +615,12 @@ fn wire_zoom(ctx: &Ctx, window: &StickyWindow) {
         };
         next.save(&ctx.dir);
         apply_text_size(&ctx);
+        // Open beside the notes, the settings window would write its old size back.
+        APP.with(|a| {
+            if let Some(app) = a.borrow().as_ref() {
+                app.settings.set_note_text_percent(next.note_text_percent);
+            }
+        });
     });
 }
 

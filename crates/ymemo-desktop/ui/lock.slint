@@ -96,6 +96,8 @@ export component LockWindow inherits Window {
     private property <bool> reset-armed: false;
     public function leave-recovery() {
         root.recovering = false;
+        // After a reset the first-run choice comes back, not the form picked the last time.
+        root.creating = false;
         root.reset-armed = false;
         root.lock-message = "";
     }
@@ -188,8 +190,8 @@ export component LockWindow inherits Window {
         // window, so nothing in it runs under the bar.
         if root.show-sync: sync-scroll := ScrollView {
             vertical-stretch: 1;
-            viewport-width: self.visible-width;
-            viewport-height: sync-content.preferred-height;
+            content-width: self.visible-width;
+            content-height: sync-content.preferred-height;
             sync-content := VerticalLayout {
                 width: sync-scroll.visible-width - Scroll.gutter;
                 alignment: start;

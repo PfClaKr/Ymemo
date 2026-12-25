@@ -297,7 +297,15 @@ export component Field inherits Rectangle {
         height: 100%;
         accepted(t) => { root.accepted(t); }
         edited(t) => { root.edited(t); }
-        key-pressed(ev) => { return root.key-pressed(ev); }
+        key-pressed(ev) => {
+            // Undo in a password field closes the app: Slint 1.19.1 cuts the masked text at
+            // where the caret used to be. Type, select all, type again, Ctrl+Z twice.
+            if (root.input-type == InputType.password && ev.modifiers.control
+                    && (ev.text.to-lowercase() == "z" || ev.text.to-lowercase() == "y")) {
+                return accept;
+            }
+            return root.key-pressed(ev);
+        }
     }
     // Where the std field draws its focus line: inset by its corner radius, 2px, at the foot.
     if le.has-focus && le.enabled: Rectangle {

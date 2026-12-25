@@ -94,9 +94,15 @@ pub(crate) fn lines_before(body: &str, n: usize) -> &str {
 
 pub(super) fn rows_of(v: &Vault, list: Vec<ymemo_core::Attachment>, prefix: &str) -> Vec<PhotoRow> {
     list.into_iter()
-        .map(|a| {
-            let (w, h) = a.display_size(BODY_FONT_PX);
+        .map(|mut a| {
             let image = photo_image(v, &a.hash);
+            // Measured before its orientation was honoured: the two sides are swapped.
+            if let Some(size) = image.as_ref().map(slint::Image::size) {
+                if (a.height_px, a.width_px) == (size.width as i64, size.height as i64) {
+                    std::mem::swap(&mut a.width_px, &mut a.height_px);
+                }
+            }
+            let (w, h) = a.display_size(BODY_FONT_PX);
             PhotoRow {
                 id: a.id.into(),
                 missing: image.is_none(),
@@ -179,9 +185,29 @@ pub(crate) fn forget_all_photos() {
     PHOTOS.with(|c| *c.borrow_mut() = PhotoCache::default());
 }
 
+/// The longest side, in pixels, a photo is kept at for drawing. One from a phone at full size
+/// is 48 MB of pixels on a note a few hundred wide. Saving a photo writes the original.
+const LONGEST_SIDE: u32 = 2048;
+
+/// Decodes a picture the way up it was taken. Phones store the sensor's own rows and say in
+/// the EXIF how to turn them, so without this a portrait photo lies on its side.
+fn load_upright(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut decoder =
+        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?.into_decoder()?;
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(decoder)?;
+    picture.apply_orientation(orientation);
+    Ok(picture)
+}
+
 /// Photo bytes to an RGBA8 Slint image; `None` for an unsupported format.
 pub(super) fn decode_image(bytes: &[u8]) -> Option<slint::Image> {
-    let decoded = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let mut picture = load_upright(bytes).ok()?;
+    if picture.width().max(picture.height()) > LONGEST_SIDE {
+        picture = picture.thumbnail(LONGEST_SIDE, LONGEST_SIDE);
+    }
+    let decoded = picture.into_rgba8();
     let (w, h) = decoded.dimensions();
     let buffer =
         slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(decoded.as_raw(), w, h);
@@ -244,7 +270,7 @@ pub(super) fn spawn_photo_picker(memo_id: String, title: String, picking: Arc<At
 /// (Worker thread) Picks a photo and reads it; `None` on cancel or a read error.
 pub(super) fn pick_photo(title: &str) -> Option<PhotoPick> {
     let path = rfd::FileDialog::new()
-        .add_filter("image", &["png", "jpg", "jpeg"])
+        .add_filter("image", &PHOTO_EXTENSIONS)
         .set_title(title)
         .pick_file()?; // cancelled
     read_photo(&path)
@@ -254,7 +280,7 @@ pub(super) fn pick_photo(title: &str) -> Option<PhotoPick> {
 ///
 /// The dialog filters by these and a drop is checked against them, so what a note can hold
 /// is decided in one place rather than two that can drift.
-pub(super) const PHOTO_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
+pub(super) const PHOTO_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 
 /// Whether a dropped file looks like a picture this app can read.
 ///
@@ -278,13 +304,17 @@ pub(super) fn read_photo(path: &Path) -> Option<PhotoPick> {
         }
     };
     // Measure the original size here; the core has no decoder.
-    let (width, height) = image::load_from_memory(&bytes)
+    let (width, height) = load_upright(&bytes)
         .map(|img| (img.width() as i64, img.height() as i64))
         .unwrap_or((0, 0));
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-    let mime = match path.extension().and_then(|e| e.to_str()) {
+    // A camera's `IMG_0001.JPG` as much as a `.jpg`.
+    let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let mime = match extension.as_deref() {
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
         _ => "",
     };
     Some(PhotoPick { bytes, name, mime, width, height })
@@ -319,7 +349,7 @@ pub(super) fn save_photo(ctx: &Ctx, photo_id: &str, title: String, saving: Arc<A
     let picked = {
         ctx.vault_ref().and_then(|v| match v.store().get_attachment(photo_id) {
             Ok(Some(a)) => match v.attachment_bytes(&a.hash) {
-                Ok(bytes) => Some((a.name, bytes)),
+                Ok(bytes) => Some((a.memo_id, a.name, bytes)),
                 // Not on this device yet: there is nothing to write.
                 Err(e) => {
                     diag!("could not read the photo to save it: {e}");
@@ -329,7 +359,7 @@ pub(super) fn save_photo(ctx: &Ctx, photo_id: &str, title: String, saving: Arc<A
             _ => None,
         })
     };
-    let Some((name, bytes)) = picked else {
+    let Some((memo_id, name, bytes)) = picked else {
         saving.store(false, Ordering::SeqCst);
         return;
     };
@@ -338,12 +368,18 @@ pub(super) fn save_photo(ctx: &Ctx, photo_id: &str, title: String, saving: Arc<A
             .set_title(&title)
             .set_file_name(if name.is_empty() { "photo.png" } else { &name })
             .save_file();
-        if let Some(path) = chosen {
-            if let Err(e) = std::fs::write(&path, &bytes) {
-                diag!("could not save the photo: {e}");
+        let failed = chosen.and_then(|path| std::fs::write(&path, &bytes).err());
+        let _ = slint::invoke_from_event_loop(move || {
+            saving.store(false, Ordering::SeqCst);
+            let Some(e) = failed else { return };
+            diag!("could not save the photo: {e}");
+            let ctx = APP.with(|a| a.borrow().as_ref().map(|app| app.ctx.clone()));
+            let Some(ctx) = ctx else { return };
+            let stickies = ctx.stickies.borrow();
+            if let Some(entry) = stickies.get(&memo_id) {
+                entry.window.set_notice(t!("msg.write_failed", error = e).into());
             }
-        }
-        let _ = slint::invoke_from_event_loop(move || saving.store(false, Ordering::SeqCst));
+        });
     });
 }
 
@@ -360,6 +396,7 @@ pub(super) fn attach_photo(memo_id: &str, pick: PhotoPick) {
         if let Err(e) = v.attach(memo_id, &pick.bytes, &pick.name, pick.mime, pick.width, pick.height)
         {
             diag!("could not attach the photo: {e}");
+            crate::list::report_write_failure(&e);
             return;
         }
     }
@@ -427,21 +464,33 @@ fn wire_attach(ctx: &Ctx, window: &StickyWindow, id: &str) {
 fn wire_place(ctx: &Ctx, window: &StickyWindow, id: &str) {
     let ctx = ctx.clone();
     let id = id.to_string();
+    let weak = window.as_weak();
     window.on_place_photo(move |photo_id, x_frac, y_frac, width_px| {
         touch(&ctx);
+        let Some(w) = weak.upgrade() else { return };
+        // The room of one in the writing changes in what is stored; see `wire_flow`.
+        if !saved_first(&ctx, &w, &id) {
+            return;
+        }
         {
             let Some(mut guard) = ctx.vault_mut() else { return };
             let v = &mut *guard;
             let em_milli = (width_px as f64 / BODY_FONT_PX * 1000.0).round() as i64;
-            if let Err(e) = v.set_attachment_layout(
+            let line = w.get_body_line_height();
+            let was = rows_for_photo(v, photo_id.as_str(), line);
+            let placed = v.set_attachment_layout(
                 photo_id.as_str(),
                 (x_frac as f64 * 1000.0).round() as i64,
                 (y_frac as f64 * 1000.0).round() as i64,
                 em_milli,
-            ) {
+            );
+            let now = rows_for_photo(v, photo_id.as_str(), line);
+            if let Err(e) = placed.and_then(|()| v.resize_room(photo_id.as_str(), was, now)) {
                 diag!("could not move the photo: {e}");
+                crate::list::report_write_failure(&e);
             }
         }
+        reload_body(&ctx, &w, &id);
         refresh_photos(&ctx, &id);
     });
 }
@@ -463,7 +512,9 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
             let Some(w) = weak.upgrade() else { return };
             // A photo in the writing takes its room with it, and the room is closed in what
             // is **stored**: save what is on screen first, as moving one in or out does.
-            save_memo(&ctx, &id, w.get_memo_text().as_str());
+            if !saved_first(&ctx, &w, &id) {
+                return;
+            }
             let removed = {
                 let Some(mut guard) = ctx.vault_mut() else { return };
                 match guard.remove_attachment(photo_id.as_str()) {
@@ -499,7 +550,9 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
         w.set_photo_undo(false);
         expiry.stop();
         let Some(removed) = last.borrow_mut().take() else { return };
-        save_memo(&ctx, &id, w.get_memo_text().as_str());
+        if !saved_first(&ctx, &w, &id) {
+            return;
+        }
         {
             let Some(mut guard) = ctx.vault_mut() else { return };
             if let Err(e) = guard.restore_attachment(&removed) {
@@ -515,6 +568,16 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
 /// How long a removed photo is offered back. Shorter than the list's undo: this bar sits over
 /// the bottom of the note, where the writing is.
 const PHOTO_UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Saves what is on the note before the core changes the body underneath. False when that
+/// failed: showing the stored body then would lose what was typed, so nothing is changed.
+fn saved_first(ctx: &Ctx, w: &StickyWindow, id: &str) -> bool {
+    let saved = save_memo(ctx, id, w.get_memo_text().as_str());
+    if !saved {
+        refresh_photos(ctx, id);
+    }
+    saved
+}
 
 /// Puts the stored body back into the note after the core changed it underneath — a room
 /// opened or closed. `refresh_photos` only carries the pictures.
@@ -553,7 +616,9 @@ fn wire_flow(ctx: &Ctx, window: &StickyWindow, id: &str) {
         // an older version of the writing and the pending save then closes it again,
         // leaving the photo anchored to a line nobody made room for. A save with nothing
         // to save costs nothing.
-        save_memo(&ctx, &id, w.get_memo_text().as_str());
+        if !saved_first(&ctx, &w, &id) {
+            return;
+        }
         {
             let Some(mut guard) = ctx.vault_mut() else { return };
             let v = &mut *guard;
@@ -586,6 +651,51 @@ fn wire_flow(ctx: &Ctx, window: &StickyWindow, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A photo off a phone: upright whatever way the sensor was held, and known for a JPEG
+    /// by a name in capitals.
+    #[test]
+    fn a_phone_photo_is_upright_and_has_a_type() {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&[128; 40 * 20 * 3], 40, 20, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        // EXIF orientation 6, "turn a quarter clockwise", right after the start marker.
+        let tiff = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let mut app1 = vec![0xff, 0xe1];
+        app1.extend_from_slice(&(tiff.len() as u16 + 2).to_be_bytes());
+        app1.extend_from_slice(tiff);
+        jpeg.splice(2..2, app1);
+
+        let path = std::env::temp_dir().join(format!("ymemo-photo-{}.JPG", std::process::id()));
+        std::fs::write(&path, &jpeg).unwrap();
+        let pick = read_photo(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!((pick.width, pick.height), (20, 40));
+        assert_eq!(pick.mime, "image/jpeg");
+    }
+
+    /// What a phone's gallery hands over besides JPEG: each was "missing" on the desktop.
+    #[test]
+    fn pictures_saved_from_the_web_are_drawn() {
+        let picture = image::DynamicImage::ImageRgba8(image::RgbaImage::new(6, 4));
+        for format in [image::ImageFormat::WebP, image::ImageFormat::Gif, image::ImageFormat::Png] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            picture.write_to(&mut bytes, format).unwrap();
+            let size = decode_image(bytes.get_ref()).expect("decoded").size();
+            assert_eq!((size.width, size.height), (6, 4), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn a_large_picture_is_kept_no_larger_than_a_note_can_show() {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&vec![128; 4000 * 1000 * 3], 4000, 1000, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let size = decode_image(&jpeg).expect("decoded").size();
+        assert_eq!((size.width, size.height), (2048, 512));
+    }
+
     /// Where a picture lands for a given caret: under what the caret sits after.
     #[test]
     fn a_picture_goes_on_the_line_under_what_the_caret_sits_after() {

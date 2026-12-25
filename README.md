@@ -114,7 +114,7 @@ Android, four crates in one Cargo workspace.
 
 **Requirements**
 
-- Rust **>= 1.87**
+- Rust **>= 1.95**
 - Linux: `libfontconfig1-dev` (Slint links fontconfig) and `fonts-noto-cjk` for Korean text
 - Android only: Flutter and the Android SDK/NDK — see
   [apps/mobile/README.md](apps/mobile/README.md)
