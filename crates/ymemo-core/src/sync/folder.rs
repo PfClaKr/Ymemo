@@ -17,7 +17,16 @@ impl Syncthing {
         }
         let url = format!("{}/rest/config/folders/{folder_id}", self.base_url);
         match self.agent.get(&url).header("X-API-Key", &self.api_key).call() {
-            Ok(_) => return Ok(()), // already registered
+            Ok(mut res) => {
+                let mut folder: serde_json::Value = res.body_mut().read_json()?;
+                // Registered where the vault was before it was moved with everything else: a
+                // renamed account, a restored backup. Nothing written here was sent any more.
+                if folder["path"].as_str().map(Path::new) != Some(path) {
+                    folder["path"] = serde_json::json!(path.to_string_lossy());
+                    self.agent.put(&url).header("X-API-Key", &self.api_key).send_json(&folder)?;
+                }
+                return Ok(());
+            }
             Err(e) if is_not_found(&e) => {}
             // Registering over a folder that is there would drop every device it is shared with.
             Err(e) => return Err(e.into()),

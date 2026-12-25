@@ -410,3 +410,39 @@ fn a_vault_reset_while_the_daemon_is_down_can_be_linked_again() {
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&vault);
 }
+
+/// The app's data moved to another place, daemon and all: the folder stayed registered at the
+/// old one, and nothing synced any more.
+#[test]
+#[ignore = "spawns two syncthing daemons; needs YMEMO_SYNCTHING_BIN"]
+fn a_vault_that_was_moved_goes_on_syncing() {
+    let Some(binary) = std::env::var_os("YMEMO_SYNCTHING_BIN").map(PathBuf::from) else {
+        eprintln!("YMEMO_SYNCTHING_BIN not set; skipping");
+        return;
+    };
+    let b = start(&binary, "B");
+    let (home, old, new) = (temp_dir("sthome"), temp_dir("vault"), temp_dir("vault"));
+    let up = |vault: &Path| {
+        let st = Syncthing::spawn(&binary, &home).unwrap();
+        st.ensure_folder(VAULT_FOLDER_ID, "Ymemo Vault", vault).unwrap();
+        st
+    };
+    let a = up(&old);
+    a.share_folder_with(VAULT_FOLDER_ID, &b.id).unwrap();
+    b.st.share_folder_with(VAULT_FOLDER_ID, &a.device_id().unwrap()).unwrap();
+    std::fs::write(b.vault.join("vault.json"), "header").unwrap();
+    wait_for("the vault to reach A", || old.join("vault.json").is_file());
+
+    a.shutdown().unwrap();
+    std::fs::remove_dir(&new).unwrap();
+    std::fs::rename(&old, &new).unwrap();
+    let a = up(&new);
+    std::fs::write(b.vault.join("later"), "x").unwrap();
+    wait_for("what B wrote next to reach A", || new.join("later").is_file());
+    std::fs::write(new.join("back"), "x").unwrap();
+    wait_for("what A wrote to reach B", || b.vault.join("back").is_file());
+    assert_eq!(a.shared_devices(VAULT_FOLDER_ID).unwrap().len(), 1);
+    drop(a);
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&new);
+}
