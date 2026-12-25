@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 use ymemo_i18n::t;
 
+use crate::blob::BlobStore;
 use crate::changelog::ChangeLog;
 use crate::crypto::{generate_salt, MasterKey, Salt, SALT_LEN};
 
@@ -90,7 +91,8 @@ impl Vault {
 /// `vault.sync-conflict-*.json`, so every device converges on the canonical salt.
 ///
 /// If our log does not open under `canonical_key` (already verified against the header),
-/// this looks for the old key among the conflict headers' salts and re-encrypts our log.
+/// this looks for the old key among the conflict headers' salts and re-encrypts our log and
+/// the photos sealed under it.
 /// Other devices' logs are left alone; each heals itself.
 ///
 /// Conflict files are never deleted: a device that has not healed yet may still need its
@@ -115,6 +117,8 @@ pub(super) fn heal_divergent_log(
     for header in conflict_headers(dir) {
         let Ok(old_key) = unlock_header(&header, password) else { continue };
         if ChangeLog::open(&own_path, old_key.clone()).read_all_strict().is_ok() {
+            // Before the log: once that opens, nothing looks for the old key again.
+            BlobStore::open(dir, canonical_key.clone()).adopt(&old_key);
             reencrypt_log(&own_path, &old_key, canonical_key)?;
             crate::diag!("diverged vault key: re-encrypted our log under the canonical key");
             return Ok(());

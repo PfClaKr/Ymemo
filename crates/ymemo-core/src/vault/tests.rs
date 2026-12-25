@@ -496,6 +496,35 @@ fn heals_divergent_vault_key_on_open() {
     fs::remove_file(&db).ok();
 }
 
+/// Healing the key has to take our photos along: they were sealed under the old one too.
+#[test]
+fn healing_a_diverged_key_keeps_the_photos() {
+    let dir = temp_dir();
+    let db = std::env::temp_dir().join(format!("ymemo-cache-{}.db", uuid::Uuid::new_v4()));
+    let hash = {
+        let mut v = Vault::create(&dir, b"pw", Store::open(&db).unwrap()).unwrap();
+        let memo = Memo::new("with a photo", "body");
+        v.upsert(&memo).unwrap();
+        v.attach(&memo.id, b"our picture", "p.png", "image/png", 4, 3).unwrap().hash
+    };
+    fs::rename(
+        dir.join(HEADER_FILE),
+        dir.join("vault.sync-conflict-20260101-120000-AAAAAAA.json"),
+    )
+    .unwrap();
+    let canonical_key = MasterKey::from_bytes(&crate::crypto::generate_key()).unwrap();
+    write_test_header(&dir, HEADER_FILE, b"pw", &generate_salt(), &canonical_key);
+    // One that came from the other device, already under its key.
+    let theirs = BlobStore::open(&dir, canonical_key).put(b"their picture").unwrap();
+
+    let v = Vault::open(&dir, b"pw", Store::open(&db).unwrap()).unwrap();
+    assert_eq!(v.attachment_bytes(&hash).unwrap(), b"our picture");
+    assert_eq!(v.attachment_bytes(&theirs).unwrap(), b"their picture");
+
+    fs::remove_dir_all(&dir).ok();
+    fs::remove_file(&db).ok();
+}
+
 /// A crash mid-append left half a record at the end of our log. Reopening must still
 /// show every memo before it, and what is written next must be readable — before, the
 /// whole log was skipped and every later append landed behind the torn bytes.

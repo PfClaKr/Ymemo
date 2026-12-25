@@ -65,6 +65,26 @@ impl BlobStore {
         self.key.decrypt(&data)
     }
 
+    /// Seals what only `old` opens under this store's key; the rest is left as it is. One that
+    /// cannot be written is skipped, not a reason to keep the vault shut.
+    pub(crate) fn adopt(&self, old: &MasterKey) {
+        for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some(BLOB_EXT) {
+                continue;
+            }
+            let (Some(hash), Ok(data)) = (path.file_stem().and_then(|s| s.to_str()), fs::read(&path))
+            else {
+                continue;
+            };
+            let Ok(plain) = old.decrypt(&data) else { continue };
+            let sealed = self.key.encrypt_with_nonce(&plain, &nonce_for(hash));
+            if let Err(e) = sealed.and_then(|s| Ok(crate::fsutil::write_atomic(&path, &s)?)) {
+                crate::diag!("a photo stays under the old key ({}): {e}", path.display());
+            }
+        }
+    }
+
     /// Whether the blob has arrived on this device; if not, the UI shows a placeholder.
     pub fn has(&self, hash: &str) -> bool {
         self.path(hash).exists()
