@@ -14,12 +14,13 @@ class _Strings implements FfiStrings {
 
 class _Vault implements RustLibApi {
   bool there = true;
+  bool recovery = false;
 
   @override
   Future<bool> crateApiVaultExists({required String vaultDir}) async => there;
 
   @override
-  Future<bool> crateApiVaultHasRecoveryCode({required String vaultDir}) async => false;
+  Future<bool> crateApiVaultHasRecoveryCode({required String vaultDir}) async => recovery;
 
   @override
   Future<int> crateApiPasswordMinChars() async => 8;
@@ -30,6 +31,11 @@ class _Vault implements RustLibApi {
       throw Exception('wrong');
 
   @override
+  Future<void> crateApiVaultResetPasswordWithRecovery(
+          {required String vaultDir, required String code, required String newPassword}) async =>
+      throw Exception('no such code');
+
+  @override
   Future<void> crateApiVaultReset({required String vaultDir, required String cacheDbPath}) async =>
       there = false;
 
@@ -38,10 +44,10 @@ class _Vault implements RustLibApi {
 }
 
 void main() {
-  setUpAll(() => RustLib.initMock(api: _Vault()));
+  final vault = _Vault();
+  setUpAll(() => RustLib.initMock(api: vault));
 
-  testWidgets('starting over says so and forgets the password that was tried', (tester) async {
-    FlutterSecureStorage.setMockInitialValues({});
+  Future<void> start(WidgetTester tester) async {
     await tester.pumpWidget(MaterialApp(
       home: LockScreen(
         strings: _Strings(),
@@ -68,6 +74,11 @@ void main() {
       ),
     ));
     await tester.pump();
+  }
+
+  testWidgets('starting over says so and forgets the password that was tried', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await start(tester);
     final s = _Strings();
     await tester.enterText(find.byType(TextField), 'not the password');
     await tester.pump();
@@ -87,6 +98,33 @@ void main() {
     await tester.tap(find.text(s.setupNewTitle));
     await tester.pump();
     expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('what was wrong with a recovery code does not follow back to the password',
+      (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    vault
+      ..there = true
+      ..recovery = true;
+    await start(tester);
+    final s = _Strings();
+    await tester.tap(find.text(s.forgotPassword));
+    await tester.pump();
+    for (final (i, text) in ['AAAA', 'a new password', 'a new password'].indexed) {
+      await tester.enterText(find.byType(TextField).at(i), text);
+      await tester.pump();
+    }
+    await tester.tap(find.text(s.resetPassword));
+    await tester.pump();
+    await tester.pump();
+    final wrong = find.textContaining('no such code');
+    expect(wrong, findsOneWidget);
+    await tester.ensureVisible(find.text(s.cancel));
+    await tester.tap(find.text(s.cancel));
+    await tester.pump();
+    expect(find.text(s.masterPassword), findsOneWidget);
+    expect(wrong, findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 }

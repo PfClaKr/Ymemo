@@ -348,7 +348,8 @@ class _LockScreenState extends State<LockScreen> {
     }
   }
 
-  /// Closes the panel and empties it; a recovery code must not be left in a field.
+  /// Closes the panel and empties it; a recovery code must not be left in a field, nor what
+  /// was wrong with one under the password.
   void _leaveRecovery() {
     _recoveryCode.clear();
     _recoveryPassword.clear();
@@ -357,6 +358,7 @@ class _LockScreenState extends State<LockScreen> {
       setState(() {
         _recovering = false;
         _confirmingReset = false;
+        _error = null;
       });
     }
   }
