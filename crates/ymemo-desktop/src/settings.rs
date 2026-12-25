@@ -202,14 +202,15 @@ impl Settings {
     }
 
     pub fn save(&self, dir: &Path) {
-        match serde_json::to_vec_pretty(self) {
-            Ok(bytes) => {
-                if let Err(e) = write_atomic(&dir.join(SETTINGS_FILE), &bytes) {
-                    diag!("could not save the settings: {e}");
-                }
-            }
-            Err(e) => diag!("could not serialize the settings: {e}"),
+        if let Err(e) = self.try_save(dir) {
+            diag!("could not save the settings: {e}");
         }
+    }
+
+    /// [`Settings::save`] for the settings window, which has somewhere to say that it failed.
+    pub fn try_save(&self, dir: &Path) -> anyhow::Result<()> {
+        write_atomic(&dir.join(SETTINGS_FILE), &serde_json::to_vec_pretty(self)?)?;
+        Ok(())
     }
 
     /// Clamps user input into usable ranges, whatever the UI sends.

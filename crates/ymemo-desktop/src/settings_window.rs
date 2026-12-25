@@ -222,15 +222,21 @@ fn wire_apply(
             return; // the window was only being filled in
         }
         touch(&ctx);
+        let mut failed = None;
         if autostart_moved {
             // A failure is reported and then read back when the window is refilled below,
             // which leaves the switch showing what is actually true rather than what was asked.
             if let Err(e) = autostart::set(login) {
                 diag!("could not change the start-at-login setting: {e}");
+                failed = Some(e);
             }
         }
         if next != prev {
-            next.save(&ctx.dir);
+            // Used all the same, but gone at the next start unless a later save lands.
+            if let Err(e) = next.try_save(&ctx.dir) {
+                diag!("could not save the settings: {e}");
+                failed = Some(e);
+            }
             *ctx.settings.borrow_mut() = next.clone();
         }
         // Write the sanitized values back, so out-of-range input never changes silently.
@@ -268,8 +274,13 @@ fn wire_apply(
         // violation of it, so drop the session and ask for the password next time.
         if next.unlock_days != prev.unlock_days {
             session::clear_session(&ctx.dir);
-            w.set_status(SharedString::from(t!("msg.settings_relock")));
         }
+        // Last, so that it is said in the language just chosen.
+        w.set_status(SharedString::from(match failed {
+            Some(e) => t!("msg.write_failed", error = e),
+            None if next.unlock_days != prev.unlock_days => t!("msg.settings_relock"),
+            None => String::new(),
+        }));
     };
     let pending = Rc::new(PendingApply { timer: slint::Timer::default(), apply: Box::new(apply) });
     let scheduled = Rc::downgrade(&pending);
