@@ -193,17 +193,19 @@ fn wire_undo(ctx: &Ctx, ui: &Ui) {
     let undo_timer = ctx.undo_timer.clone();
     list.on_undo_delete(move || {
         touch(&ctx);
-        let Some(deleted) = undo.borrow_mut().take() else { return };
-        undo_timer.stop();
-        if let Some(list) = list_weak.upgrade() {
-            list.set_undo_message(SharedString::new());
-        }
+        let Some(deleted) = undo.borrow().clone() else { return };
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
         if let Err(e) = v.undelete(&deleted) {
+            // The offer stands: this is the only copy left, and can be tried again.
             diag!("undo failed: {e}");
             list::report_write_failure(&e);
             return;
+        }
+        undo.borrow_mut().take();
+        undo_timer.stop();
+        if let Some(list) = list_weak.upgrade() {
+            list.set_undo_message(SharedString::new());
         }
         refresh_list(v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
         drop(guard);

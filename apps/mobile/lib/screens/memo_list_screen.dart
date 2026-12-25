@@ -431,17 +431,25 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// Writes a change and redraws from what is stored, whether or not it went in: a row moved
   /// or swiped away on screen comes back when the vault could not be written to, and why is
   /// said. Returns whether it went in.
-  Future<bool> _change(Future<void> Function() write) async {
+  Future<bool> _change(Future<void> Function() write, {void Function(Object)? onError}) async {
     var ok = true;
     try {
       await write();
     } catch (e) {
       ok = false;
-      if (mounted) showError(context, e);
+      if (mounted) onError == null ? showError(context, e) : onError(e);
     }
     if (mounted) await _reload();
     return ok;
   }
+
+  /// Offers the last delete back. One that could not be written is offered again, with why:
+  /// the core still has it, and it is nowhere else.
+  void _offerUndo(ScaffoldMessengerState messenger, String said) => showUndo(
+      messenger,
+      said,
+      widget.strings,
+      () => _change(memoUndelete, onError: (e) => _offerUndo(messenger, errorMessage(e))));
 
   /// Renames the vault, on every device that shares it.
   Future<void> _renameVault() async {
@@ -555,7 +563,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       // The same offer the swipe gets. Undoing gathers the folder's contents back into it —
       // except anything moved elsewhere in the meantime, which stays where it was put.
       // In a folder's own words: "memo deleted" read as if the memos inside had gone with it.
-      showUndo(messenger, s.deletedGroup, s, () => _change(memoUndelete));
+      _offerUndo(messenger, s.deletedGroup);
     }
   }
 
@@ -717,7 +725,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     // deleted comes back with the reload as a row of its own rather than as a gap.
     setState(() => _memos = [for (final m in _memos) if (m.id != id) m]);
     if (!await _change(() => memoDelete(id: id)) || !mounted) return;
-    showUndo(messenger, widget.strings.deleted, widget.strings, () => _change(memoUndelete));
+    _offerUndo(messenger, widget.strings.deleted);
   }
 
   /// Recolor, move, look back or delete, on a long press. Deleting is also the swipe, but a

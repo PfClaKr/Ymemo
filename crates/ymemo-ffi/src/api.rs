@@ -791,7 +791,8 @@ pub fn memo_undelete() -> Result<bool> {
     let Some(deleted) = relock(&LAST_DELETE).take() else {
         return Ok(false);
     };
-    with_vault(|v| v.undelete(&deleted))?;
+    // Kept when it could not be written: this is the only copy left, and can be tried again.
+    with_vault(|v| v.undelete(&deleted).inspect_err(|_| remember_delete(Some(deleted.clone()))))?;
     Ok(true)
 }
 
@@ -1033,7 +1034,9 @@ pub fn attachment_restore() -> Result<Option<String>> {
         return Ok(None);
     };
     with_vault(|v| {
-        v.restore_attachment(&removed)?;
+        // Kept when it could not be written, to be tried again.
+        v.restore_attachment(&removed)
+            .inspect_err(|_| *relock(&LAST_PHOTO_REMOVAL) = Some(removed.clone()))?;
         Ok(v.store().get(&removed.attachment.memo_id)?.map(|m| m.body))
     })
 }

@@ -297,8 +297,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       }
       await _changeBody(attachmentRestore);
     } catch (e) {
+      // Offered again: the core still has the photo, and it is nowhere else.
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errorMessage(e))));
+        showUndo(ScaffoldMessenger.of(context), errorMessage(e), widget.strings, _restorePhoto);
       }
       return;
     }

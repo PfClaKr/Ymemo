@@ -547,9 +547,7 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
     window.on_undo_photo(move || {
         touch(&ctx);
         let Some(w) = weak.upgrade() else { return };
-        w.set_photo_undo(false);
-        expiry.stop();
-        let Some(removed) = last.borrow_mut().take() else { return };
+        let Some(removed) = last.borrow().clone() else { return };
         if !saved_first(&ctx, &w, &id) {
             return;
         }
@@ -573,6 +571,9 @@ const PHOTO_UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 /// failed: showing the stored body then would lose what was typed, so nothing is changed.
 fn saved_first(ctx: &Ctx, w: &StickyWindow, id: &str) -> bool {
     let saved = save_memo(ctx, id, w.get_memo_text().as_str());
+        last.borrow_mut().take();
+        expiry.stop();
+        w.set_photo_undo(false);
     if !saved {
         refresh_photos(ctx, id);
     }
