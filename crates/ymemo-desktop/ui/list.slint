@@ -876,14 +876,18 @@ export component ListWindow inherits Window {
                     }
                     clicked => {
                         if (!root.did-drag) {
-                            root.commit-edit();
+                            // Read before saving, here and below: a folder's new name sorts
+                            // the rows again, and `row` is then whichever one landed here.
+                            let id = row.id;
+                            let is-group = row.is-group;
                             // So the arrows carry on from whatever was last touched, rather
                             // than from wherever they happened to be left.
                             root.selected = idx;
-                            if (row.is-group) {
-                                root.toggle-group(row.id);
+                            root.commit-edit();
+                            if (is-group) {
+                                root.toggle-group(id);
                             } else {
-                                root.open-memo(row.id);
+                                root.open-memo(id);
                             }
                         }
                     }
@@ -952,8 +956,9 @@ export component ListWindow inherits Window {
                             accessible-role: button;
                             accessible-label: Strings.ui_sticky_color;
                             clicked => {
+                                let id = row.id;
                                 root.commit-edit();
-                                root.coloring-id = root.coloring-id == row.id ? "" : row.id;
+                                root.coloring-id = root.coloring-id == id ? "" : id;
                             }
                         }
                     }
@@ -1160,8 +1165,9 @@ export component ListWindow inherits Window {
                                     accessible-role: button;
                                     accessible-label: Strings.ui_list_tip_new_memo_here;
                                     clicked => {
+                                        let id = row.id;
                                         root.commit-edit();
-                                        root.new-memo-in(row.id);
+                                        root.new-memo-in(id);
                                     }
                                 }
                             }
@@ -1182,8 +1188,10 @@ export component ListWindow inherits Window {
                                     accessible-role: button;
                                     accessible-label: Strings.ui_sticky_history;
                                     clicked => {
+                                        let id = row.id;
+                                        let is-group = row.is-group;
                                         root.commit-edit();
-                                        root.show-history(row.id, row.is-group);
+                                        root.show-history(id, is-group);
                                     }
                                 }
                             }
@@ -1203,7 +1211,12 @@ export component ListWindow inherits Window {
                                         || add-ta.has-hover) ? 0
                                         : del-ta.has-hover ? 1 : 0.4;
                                 }
-                                clicked => { root.commit-edit(); root.delete-row(row.id, row.is-group); }
+                                clicked => {
+                                    let id = row.id;
+                                    let is-group = row.is-group;
+                                    root.commit-edit();
+                                    root.delete-row(id, is-group);
+                                }
                             }
                         }
                 }
@@ -1218,18 +1231,28 @@ export component ListWindow inherits Window {
                     Menu {
                         if !row.is-group: MenuItem {
                             title: Strings.ui_list_menu_open;
-                            activated => { root.commit-edit(); root.open-memo(row.id); }
+                            activated => {
+                                let id = row.id;
+                                root.commit-edit();
+                                root.open-memo(id);
+                            }
                         }
                         if row.is-group: MenuItem {
                             title: Strings.ui_list_tip_new_memo_here;
-                            activated => { root.commit-edit(); root.new-memo-in(row.id); }
+                            activated => {
+                                let id = row.id;
+                                root.commit-edit();
+                                root.new-memo-in(id);
+                            }
                         }
                         if row.is-group: MenuItem {
                             title: Strings.ui_list_menu_rename;
                             activated => {
+                                let id = row.id;
+                                let title = row.title;
                                 root.commit-edit();
-                                root.editing-text = row.title;
-                                root.editing-id = row.id;
+                                root.editing-text = title;
+                                root.editing-id = id;
                             }
                         }
                         Menu {
@@ -1239,19 +1262,32 @@ export component ListWindow inherits Window {
                                 // Not into itself; Rust also refuses its own subtree.
                                 enabled: folder.id != row.id;
                                 activated => {
+                                    let id = row.id;
+                                    let is-group = row.is-group;
+                                    let to = folder.id;
                                     root.commit-edit();
-                                    root.move-to-folder(row.id, row.is-group, folder.id);
+                                    root.move-to-folder(id, is-group, to);
                                 }
                             }
                         }
                         MenuItem {
                             title: Strings.ui_sticky_history;
-                            activated => { root.commit-edit(); root.show-history(row.id, row.is-group); }
+                            activated => {
+                                let id = row.id;
+                                let is-group = row.is-group;
+                                root.commit-edit();
+                                root.show-history(id, is-group);
+                            }
                         }
                         MenuSeparator {}
                         MenuItem {
                             title: Strings.ui_list_tip_delete;
-                            activated => { root.commit-edit(); root.delete-row(row.id, row.is-group); }
+                            activated => {
+                                let id = row.id;
+                                let is-group = row.is-group;
+                                root.commit-edit();
+                                root.delete-row(id, is-group);
+                            }
                         }
                     }
                 }
