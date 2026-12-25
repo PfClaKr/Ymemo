@@ -324,8 +324,18 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   int _reloadSerial = 0;
 
   /// Reads the lists again. False when they are not up to date after it: a newer reload took
-  /// over, or this folder is gone and waits to be closed.
+  /// over, this folder is gone and waits to be closed, or they could not be read — the way
+  /// back from an editor that a lock closed ends here, with no vault open.
   Future<bool> _reload() async {
+    try {
+      return await _readLists();
+    } catch (e) {
+      debugPrint('could not read the memos: ${errorMessage(e)}');
+      return false;
+    }
+  }
+
+  Future<bool> _readLists() async {
     final serial = ++_reloadSerial;
     // Every memo with its text, so read once however many of the steps below want it.
     List<FfiMemo>? all;

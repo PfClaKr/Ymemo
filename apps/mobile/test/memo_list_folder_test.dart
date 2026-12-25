@@ -20,6 +20,7 @@ const _dir = '/tmp/ymemo-folder-test';
 class _Vault implements RustLibApi {
   final folders = <String, String>{'w': 'Work'};
   int reads = 0;
+  bool closed = false;
 
   /// Every change to a real vault is a record in a log, which is what the list goes by.
   void change(void Function() how) {
@@ -51,7 +52,7 @@ class _Vault implements RustLibApi {
   Future<List<FfiGroup>> crateApiGroupList() async => _all;
   @override
   Future<List<FfiGroup>> crateApiGroupChildren({required String parentId}) async =>
-      parentId.isEmpty ? _all : [];
+      closed ? throw StateError('no vault') : (parentId.isEmpty ? _all : []);
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
@@ -125,6 +126,21 @@ void main() {
       await settle(const Duration(seconds: 15));
     }
     expect(vault.reads, reads);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('coming back to a list the lock has closed under it is no error', (tester) async {
+    vault.folders['w'] = 'Work';
+    await tester.pumpWidget(_app());
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    vault.closed = true;
+    addTearDown(() => vault.closed = false);
+    await tester.tap(find.byType(BackButton));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
 
