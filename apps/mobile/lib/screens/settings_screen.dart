@@ -78,8 +78,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// The running version, asked once rather than on every redraw.
   late final Future<String> _version = appVersion();
 
-  /// Writes one changed field and redraws with whatever Rust kept.
-  Future<void> _save({
+  /// Writes one changed field and redraws with whatever Rust kept. False when it could not be
+  /// written, which it says.
+  Future<bool> _save({
     String? lang,
     int? unlockDays,
     bool? lockOnBackground,
@@ -92,7 +93,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     bool? wifiOnlySync,
     String? defaultColor,
   }) async {
-    await widget.settings.save(FfiSettings(
+    final next = FfiSettings(
       lang: lang ?? _s.lang,
       unlockDays: unlockDays ?? _s.unlockDays,
       lockOnBackground: lockOnBackground ?? _s.lockOnBackground,
@@ -105,7 +106,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       wifiOnlySync: wifiOnlySync ?? _s.wifiOnlySync,
       lastUpdateCheck: _s.lastUpdateCheck,
       defaultColor: defaultColor ?? _s.defaultColor,
-    ));
+    );
+    try {
+      await widget.settings.save(next);
+    } catch (e) {
+      if (mounted) _say(errorMessage(e));
+      return false;
+    }
     // Flipping the switch has to take effect now, not at the next daemon start.
     if (wifiOnlySync != null) {
       await widget.sync.applyNetworkPolicy();
@@ -135,22 +142,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (lockOnBackground != null) {
       await host.setScreenshotBlock(lockOnBackground);
     }
-    if (!mounted) return;
+    if (!mounted) return true;
     setState(() {});
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(widget.strings.saved), duration: const Duration(seconds: 1)),
     );
+    return true;
   }
 
   Future<void> _setLanguage(String lang) async {
-    await _save(lang: lang);
+    if (!await _save(lang: lang)) return;
     await widget.onLanguageChanged(lang);
   }
 
   /// Shortening the stay-unlocked window has to invalidate the key already stored under the
   /// old one, or the setting would be a suggestion rather than a rule.
   Future<void> _setUnlockDays(int days) async {
-    await _save(unlockDays: days);
+    if (!await _save(unlockDays: days)) return;
     try {
       await const SessionStore().clear();
     } catch (e) {
@@ -198,7 +206,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) _say(errorMessage(e));
       return;
     }
-    await _save(biometricUnlock: true);
+    // Off, there must be no key left for a fingerprint to release.
+    if (!await _save(biometricUnlock: true)) await store.forget();
   }
 
   /// One "N seconds" dropdown. A value outside the offered list — a hand-edited
