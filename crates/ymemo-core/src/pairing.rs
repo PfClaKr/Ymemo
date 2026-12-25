@@ -42,13 +42,15 @@ impl PairingCode {
         format!("{PREFIX}{}", self.syncthing_device_id)
     }
 
-    /// Parses a code; a bare device ID without the prefix is accepted too.
+    /// Parses a code, whatever its case and spacing; a bare device ID without the prefix is
+    /// accepted too.
     pub fn decode(s: &str) -> Result<Self> {
-        let id = s.trim().strip_prefix(PREFIX).unwrap_or(s.trim()).trim();
+        let typed: String = s.split_whitespace().collect::<String>().to_ascii_uppercase();
+        let id = typed.strip_prefix(PREFIX).unwrap_or(&typed);
         if id.len() < 7 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             bail!(t!("core.bad_pairing_code"));
         }
-        Ok(Self::new(id.to_ascii_uppercase()))
+        Ok(Self::new(id))
     }
 }
 
@@ -147,5 +149,14 @@ mod tests {
         assert!(PairingCode::decode("").is_err());
         assert!(PairingCode::decode("YMEMO1:").is_err());
         assert!(PairingCode::decode("hello world!").is_err());
+    }
+
+    // Typed by hand, or pasted from a message that wrapped it.
+    #[test]
+    fn a_code_is_read_whatever_its_case_and_spacing() {
+        let want = PairingCode::new("ABCDEFG-HIJKLMN");
+        for typed in ["ymemo1:abcdefg-hijklmn", "YMEMO1: ABCDEFG-\n HIJKLMN", "Ymemo1:abcdefg-hijklmn "] {
+            assert_eq!(PairingCode::decode(typed).unwrap(), want, "{typed:?}");
+        }
     }
 }
