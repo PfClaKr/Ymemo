@@ -33,6 +33,12 @@ pub(crate) fn wire(ctx: &Ctx, settings_win: &SettingsWindow, win: &SecurityWindo
             reset_window(&ctx, &w);
             let _ = w.hide();
         });
+        let weak = win.as_weak();
+        crate::window::on_wm_close(win.window(), move || {
+            if let Some(w) = weak.upgrade() {
+                w.invoke_close_requested();
+            }
+        });
     }
     {
         let ctx = ctx.clone();

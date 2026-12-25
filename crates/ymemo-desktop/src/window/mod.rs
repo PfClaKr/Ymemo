@@ -87,6 +87,15 @@ pub(crate) fn nudge<T: ComponentHandle + 'static>(component: &T) {
     });
 }
 
+/// Runs `close` when the window manager asks this window to go. Slint would only hide it, past
+/// everything the window's own way out does.
+pub(crate) fn on_wm_close(window: &slint::Window, close: impl Fn() + 'static) {
+    window.on_close_requested(move || {
+        close();
+        slint::CloseRequestResponse::KeepWindowShown
+    });
+}
+
 /// Shows a dialog window at its designed size, centred over `anchor` (or the middle of the
 /// screen when that is hidden).
 ///

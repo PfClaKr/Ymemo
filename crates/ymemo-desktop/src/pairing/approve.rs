@@ -141,6 +141,12 @@ pub(super) fn wire(
             *shown.borrow_mut() = None;
             let _ = win.hide();
         });
+        let weak = approve.as_weak();
+        crate::window::on_wm_close(approve.window(), move || {
+            if let Some(w) = weak.upgrade() {
+                w.invoke_close_requested();
+            }
+        });
     }
     pending_timer
 }

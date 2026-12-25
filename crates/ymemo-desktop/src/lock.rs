@@ -270,6 +270,7 @@ pub(crate) fn wire(
     wire_unlock(ctx, ui, unlocked);
     wire_create_vault(ctx, ui, unlocked, syncthing, pending_vault, created_here);
     wire_resize(ui);
+    wire_close(ctx, ui);
     wire_recovery_ack(ctx, ui, unlocked, pending_vault);
     wire_recover(ctx, ui, unlocked);
     wire_reset(ctx, ui, syncthing, created_here);
@@ -392,6 +393,15 @@ fn wire_resize(ui: &Ui) {
         if let Some(win) = weak.upgrade() {
             win.window().set_size(slint::LogicalSize::new(w, h));
         }
+    });
+}
+
+/// Closing the prompt on a desktop with no tray: nothing would be left to bring the app back.
+fn wire_close(ctx: &Ctx, ui: &Ui) {
+    let ctx = ctx.clone();
+    ui.lock.window().on_close_requested(move || {
+        crate::sticky::quit_if_last_window(&ctx);
+        slint::CloseRequestResponse::HideWindow
     });
 }
 
