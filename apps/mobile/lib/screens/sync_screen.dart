@@ -83,8 +83,9 @@ class _SyncScreenState extends State<SyncScreen> {
   /// rotates once a minute; this is only so the screen never shows a stale one.
   static const _lanPollInterval = Duration(seconds: 1);
 
-  /// How often the device we asked is checked for having answered.
-  static const _waitPollInterval = Duration(seconds: 2);
+  /// How often the devices are read again: a link comes up some seconds after it is allowed,
+  /// and the device we asked may have answered.
+  static const _devicePollInterval = Duration(seconds: 2);
 
   /// Consecutive polls the peer must look connected before this is called a link.
   ///
@@ -110,19 +111,21 @@ class _SyncScreenState extends State<SyncScreen> {
   String? _waitingPeer;
   String? _waitingCode;
   int _connectedPolls = 0;
-  Timer? _waitPoll;
+  Timer? _devicePoll;
+  bool _readingDevices = false;
 
   @override
   void initState() {
     super.initState();
     _reloadDevices();
+    _devicePoll = Timer.periodic(_devicePollInterval, (_) => _pollDevices());
     _startLan();
   }
 
   @override
   void dispose() {
     _lanPoll?.cancel();
-    _waitPoll?.cancel();
+    _devicePoll?.cancel();
     _lanInput.dispose();
     _peerInput.dispose();
     // Leaves pairing mode: closes the socket and drops the wifi multicast lock. Anything
@@ -276,13 +279,9 @@ class _SyncScreenState extends State<SyncScreen> {
       _connectedPolls = 0;
       _lanMessage = null;
     });
-    _waitPoll?.cancel();
-    _waitPoll = Timer.periodic(_waitPollInterval, (_) => _checkWaiting());
   }
 
   void _stopWaiting({String? message}) {
-    _waitPoll?.cancel();
-    _waitPoll = null;
     if (!mounted) return;
     setState(() {
       _waitingPeer = null;
@@ -292,23 +291,26 @@ class _SyncScreenState extends State<SyncScreen> {
     });
   }
 
-  /// Has the device we asked let us in yet?
-  Future<void> _checkWaiting() async {
+  /// Redraws who is connected, and sees whether the device we asked has let us in yet.
+  Future<void> _pollDevices() async {
+    // While the daemon restarts there is nothing to read, and the list stays as it was.
+    if (_readingDevices || !widget.sync.running) return;
+    _readingDevices = true;
     final peer = _waitingPeer;
-    if (peer == null) return;
-    final List<FfiSharedDevice> devices;
     try {
-      devices = await widget.sync.devices();
+      final devices = await widget.sync.devices();
+      if (!mounted) return;
+      setState(() => _devices = devices);
+      if (peer == null || _waitingPeer != peer) return;
+      final up = devices.any((d) => d.id == peer && d.connected);
+      _connectedPolls = up ? _connectedPolls + 1 : 0;
+      if (_connectedPolls >= _linkedPolls) {
+        _stopWaiting(message: widget.strings.pairConnected);
+      }
     } catch (e) {
       debugPrint('could not list devices: $e'); // the next poll asks again
-      return;
-    }
-    if (!mounted || _waitingPeer != peer) return;
-    final up = devices.any((d) => d.id == peer && d.connected);
-    _connectedPolls = up ? _connectedPolls + 1 : 0;
-    setState(() => _devices = devices);
-    if (_connectedPolls >= _linkedPolls) {
-      _stopWaiting(message: widget.strings.pairConnected);
+    } finally {
+      _readingDevices = false;
     }
   }
 

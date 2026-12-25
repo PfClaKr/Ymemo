@@ -1,0 +1,62 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ymemo_mobile/screens/sync_screen.dart';
+import 'package:ymemo_mobile/src/rust/api.dart';
+import 'package:ymemo_mobile/sync.dart';
+
+class _Strings implements FfiStrings {
+  @override
+  dynamic noSuchMethod(Invocation i) => 'x';
+}
+
+class _Sync extends SyncController {
+  _Sync() : super(const SyncPaths(homeDir: '/nowhere', vaultDir: '/nowhere/vault'));
+
+  bool up = false;
+  bool daemon = true;
+
+  @override
+  bool get running => daemon;
+
+  @override
+  String? get pairingCode => 'YMEMO1:ME';
+
+  @override
+  Future<List<FfiSharedDevice>> devices() async =>
+      daemon ? [FfiSharedDevice(id: 'PEER-1', name: 'desk', connected: up)] : const [];
+
+  @override
+  Future<String?> lanStart() async => '123456';
+  @override
+  Future<String?> lanCode() async => '123456';
+  @override
+  Future<List<String>> lanPollPaired() async => const [];
+  @override
+  Future<void> lanStop() async {}
+}
+
+void main() {
+  testWidgets('a device that connects while the screen is open is shown connected',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 4000);
+    addTearDown(tester.view.reset);
+    final sync = _Sync();
+    await tester.pumpWidget(MaterialApp(home: SyncScreen(strings: _Strings(), sync: sync)));
+    await tester.pump();
+    expect(find.text('desk'), findsOneWidget);
+    expect(find.byIcon(Icons.link_off), findsOneWidget);
+
+    sync.up = true;
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(find.byIcon(Icons.link_off), findsNothing);
+
+    // The daemon restarting does not empty the list.
+    sync.daemon = false;
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(find.text('desk'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+}
