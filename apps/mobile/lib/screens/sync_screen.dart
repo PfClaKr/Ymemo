@@ -102,6 +102,8 @@ class _SyncScreenState extends State<SyncScreen> {
   bool _adding = false;
   String? _lanCode;
   String? _lanMessage;
+  /// Why there is no code to show yet. Gone once there is one.
+  String? _lanError;
   bool _joining = false;
   Timer? _lanPoll;
   bool _polling = false;
@@ -143,7 +145,7 @@ class _SyncScreenState extends State<SyncScreen> {
       final code = await _enterLan();
       if (mounted) setState(() => _lanCode = code);
     } catch (e) {
-      if (mounted) setState(() => _lanMessage = errorMessage(e));
+      if (mounted) setState(() => _lanError = errorMessage(e));
     }
   }
 
@@ -165,7 +167,12 @@ class _SyncScreenState extends State<SyncScreen> {
         // Backgrounding the app leaves pairing mode; coming back re-enters it. Null again
         // just means the daemon is not up yet, and the next tick tries once more.
         final restarted = await _enterLan();
-        if (mounted && restarted != _lanCode) setState(() => _lanCode = restarted);
+        if (mounted && restarted != _lanCode) {
+          setState(() {
+            _lanCode = restarted;
+            _lanError = null;
+          });
+        }
         return;
       }
       final paired = await widget.sync.lanPollPaired();
@@ -387,7 +394,7 @@ class _SyncScreenState extends State<SyncScreen> {
             // Every section is a card, the easy one a shade stronger: the first was a card and
             // the other two plain text under dividers, which read as one section and a
             // leftover page.
-            if (_lanCode != null || _lanMessage != null) ...[
+            if (_lanCode != null || _lanMessage != null || _lanError != null) ...[
               const SizedBox(height: 8),
               _card(context, _lanSection(context), strong: true),
             ],
@@ -518,10 +525,10 @@ class _SyncScreenState extends State<SyncScreen> {
             ),
           ],
         ),
-        if (_lanMessage != null)
+        if (_lanMessage ?? _lanError case final message?)
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Text(_lanMessage!,
+            child: Text(message,
                 style: Theme.of(context).textTheme.bodySmall),
           ),
       ],

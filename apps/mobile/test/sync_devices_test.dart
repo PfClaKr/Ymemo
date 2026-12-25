@@ -14,6 +14,8 @@ class _Sync extends SyncController {
 
   bool up = false;
   bool daemon = true;
+  bool busy = false;
+  String? lan;
 
   @override
   bool get running => daemon;
@@ -26,9 +28,10 @@ class _Sync extends SyncController {
       daemon ? [FfiSharedDevice(id: 'PEER-1', name: 'desk', connected: up)] : const [];
 
   @override
-  Future<String?> lanStart() async => '123456';
+  Future<String?> lanStart() async =>
+      busy ? throw Exception('port in use') : lan = '123456';
   @override
-  Future<String?> lanCode() async => '123456';
+  Future<String?> lanCode() async => lan;
   @override
   Future<List<String>> lanPollPaired() async => const [];
   @override
@@ -56,6 +59,23 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await tester.pump();
     expect(find.text('desk'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('an error that kept the code away goes once the code is there', (tester) async {
+    tester.view.physicalSize = const Size(1200, 4000);
+    addTearDown(tester.view.reset);
+    final sync = _Sync()..busy = true;
+    await tester.pumpWidget(MaterialApp(home: SyncScreen(strings: _Strings(), sync: sync)));
+    await tester.pump();
+    expect(find.textContaining('port in use'), findsOneWidget);
+
+    sync.busy = false;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.textContaining('port in use'), findsNothing);
+    expect(find.textContaining('123'), findsWidgets);
 
     await tester.pumpWidget(const SizedBox());
   });
