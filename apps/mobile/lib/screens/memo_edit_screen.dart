@@ -184,6 +184,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   Future<void> _flushBeforeLeaving({required bool closing}) async {
     _autosave?.cancel();
     await _save();
+    if (!closing && _mergeWaits) await _onMerged();
     // The same as backing out of a new memo left blank (the list's `_add`), for the way out
     // that never returns to the list.
     if (closing && widget.isNew && _title.text.trim().isEmpty && _body.text.trim().isEmpty) {
@@ -225,10 +226,17 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
 
   void _scheduleAutosave() {
     _autosave?.cancel();
-    _autosave = Timer(const Duration(milliseconds: 800), () {
-      if (mounted) _save();
+    _autosave = Timer(const Duration(milliseconds: 800), () async {
+      if (!mounted) return;
+      await _save(typed: true);
+      if (mounted && _mergeWaits) await _onMerged();
     });
   }
+
+  bool get _typing => _autosave?.isActive ?? false;
+
+  /// A merge came in while typing and is shown once it stops.
+  bool _mergeWaits = false;
 
   @override
   void initState() {
@@ -245,7 +253,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       _followTimer?.cancel();
       _followTimer = Timer(const Duration(milliseconds: 700), () async {
         if (!mounted) return;
-        await _save();
+        await _save(typed: true);
         if (mounted) await _reloadPhotos();
       });
     });
@@ -314,7 +322,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// Runs a [change] the core makes to the stored body — a photo's room opened or closed —
   /// and takes the result into the field, null meaning no change. The field is written first,
   /// and what is typed while it runs is kept rather than overwritten with the answer.
-  Future<void> _changeBody(Future<String?> Function() change) => _inOrder(() async {
+  Future<void> _changeBody(Future<String?> Function() change) => OtherWrites.apart(() async {
         await _mergeStored();
         final title = _title.text;
         final sent = _body.text;
@@ -336,8 +344,17 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     if (merged == before) return;
     final caret = _body.selection;
     int moved(int offset) => movedCaret(offset, from: before, to: merged);
+    // Kept, or the keyboard starts anew: 하 and then ㄴ came out as 하ㄴ.
+    final was = _body.value.composing;
+    final composing = was.isValid && was.end <= before.length
+        ? TextRange(start: moved(was.start), end: moved(was.end))
+        : TextRange.empty;
+    final kept = composing.isNormalized &&
+        composing.isValid &&
+        composing.textInside(merged) == was.textInside(before);
     _body.value = TextEditingValue(
       text: merged,
+      composing: kept ? composing : TextRange.empty,
       selection: caret.isValid
           ? TextSelection(
               baseOffset: moved(caret.baseOffset), extentOffset: moved(caret.extentOffset))
@@ -347,12 +364,16 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
 
   /// Takes in what another device wrote to this memo while it was open here: a save writes
   /// the whole text, and would put the old words back over theirs. False when the memo is
-  /// gone, deleted on another device.
-  Future<bool> _mergeStored() async {
+  /// gone, deleted on another device; null when [typed] and typing has gone on, so theirs waits.
+  Future<bool?> _mergeStored({bool typed = false}) async {
     final writes = OtherWrites.settled;
     if (writes != null && writes == _writesSeen) return true;
     final memo = (await memoList()).where((m) => m.id == _id).firstOrNull;
     if (memo == null) return false;
+    if (typed && _typing && (memo.title != _savedTitle || memo.body != _savedBody)) {
+      _mergeWaits = true;
+      return null;
+    }
     if (memo.title != _savedTitle) {
       if (mounted && _title.text == _savedTitle) _title.text = memo.title;
       _savedTitle = memo.title;
@@ -369,26 +390,19 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// [OtherWrites.settled] when the stored memo was last read; none until the first save.
   int? _writesSeen;
 
-  /// A merge has just run: shows what it brought, the words and the photos.
+  /// A merge has just run: shows what it brought, the words and the photos. Not under the
+  /// typing: a letter on its way from the keyboard as the field is rewritten was lost.
   Future<void> _onMerged() async {
     _writesSeen = null;
+    _mergeWaits = _typing;
+    if (_mergeWaits) return;
     try {
-      await _inOrder(_mergeStored);
+      await OtherWrites.apart(() => _mergeStored(typed: true));
     } catch (e) {
       debugPrint('could not take in the merge: $e'); // the vault closed under the editor
       return;
     }
     if (mounted) await _reloadPhotos();
-  }
-
-  /// The last write asked for. They go one at a time: two on their way to the core at once
-  /// can arrive in either order, and an older text would end up stored over a newer one.
-  Future<void> _lastWrite = Future.value();
-
-  Future<T> _inOrder<T>(Future<T> Function() write) {
-    final run = _lastWrite.then((_) => write());
-    _lastWrite = run.then((_) {}, onError: (_) {});
-    return run;
   }
 
   /// Moves a photo into the writing at the caret, or takes it back out.
@@ -496,9 +510,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       final photo =
           await sharedPicture(await picked.readAsBytes(), picked.name, picked.mimeType ?? '');
       final size = await decodeImageSize(photo.bytes);
-      await _inOrder(() async {
+      await OtherWrites.apart(() async {
         // Deleted on another device while the picture was being taken.
-        if (!await _mergeStored()) await _writeNew(_title.text, _body.text);
+        if (await _mergeStored() == false) await _writeNew(_title.text, _body.text);
         await attachmentAdd(
           memoId: _id,
           data: photo.bytes,
@@ -565,15 +579,19 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// Reading the fields again afterwards marked anything typed while the write was in flight
   /// as saved without it ever being written — every later save then found nothing changed,
   /// and those letters were lost the moment the app went away.
-  Future<bool> _save() {
+  ///
+  /// [typed] for the save that typing asks for: it leaves the field to one that has gone on,
+  /// and the next one writes.
+  Future<bool> _save({bool typed = false}) {
     final messenger = ScaffoldMessenger.of(context);
-    return _inOrder(() => _write(messenger));
+    return OtherWrites.apart(() => _write(messenger, typed));
   }
 
-  Future<bool> _write(ScaffoldMessengerState messenger) async {
+  Future<bool> _write(ScaffoldMessengerState messenger, bool typed) async {
     if (_title.text == _savedTitle && _body.text == _savedBody) return true;
     try {
-      final exists = await _mergeStored();
+      final exists = await _mergeStored(typed: typed);
+      if (exists == null) return false;
       final title = _title.text;
       final body = _body.text;
       if (exists) {

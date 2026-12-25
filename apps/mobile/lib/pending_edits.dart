@@ -25,14 +25,31 @@ class OtherWrites {
   static int _running = 0;
   static int _done = 0;
 
-  static Future<T> run<T>(Future<T> Function() write) async {
-    _running++;
-    try {
-      return await write();
-    } finally {
-      _running--;
-      _done++;
+  static Future<T> run<T>(Future<T> Function() write) => apart(() async {
+        _running++;
+        try {
+          return await write();
+        } finally {
+          _running--;
+          _done++;
+        }
+      });
+
+  /// The last change asked for, null once it is done.
+  static Future<void>? _last;
+
+  /// Runs [change] when nothing else given here runs. Two saves at once can arrive in either
+  /// order; and the editor reads its memo and writes the whole text back, so what a merge
+  /// brought in between was written over, there and everywhere.
+  static Future<T> apart<T>(Future<T> Function() change) {
+    final run = _last?.then((_) => change()) ?? Future.sync(change);
+    late final Future<void> done;
+    void end([Object? _]) {
+      if (identical(_last, done)) _last = null;
     }
+
+    _last = done = run.then(end, onError: end);
+    return run;
   }
 
   /// How many there have been, or null while one runs: what is read then may be older than it.
