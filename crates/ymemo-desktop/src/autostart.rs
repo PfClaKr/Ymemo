@@ -55,7 +55,25 @@ mod imp {
     }
 
     pub(super) fn enabled() -> bool {
-        entry().is_some_and(|p| p.exists())
+        entry()
+            .and_then(|p| std::fs::read(p).ok())
+            .is_some_and(|text| switched_on(&String::from_utf8_lossy(&text)))
+    }
+
+    /// Whether the entry still starts the app: a desktop's own startup settings turn one off
+    /// by a line in it.
+    pub(super) fn switched_on(entry: &str) -> bool {
+        let mut ours = false;
+        !entry.lines().any(|line| {
+            if line.starts_with('[') {
+                ours = line.trim() == "[Desktop Entry]";
+            }
+            let (key, value) = line.split_once('=').unwrap_or_default();
+            ours && matches!(
+                (key.trim(), value.trim()),
+                ("Hidden", "true") | ("X-GNOME-Autostart-enabled", "false")
+            )
+        })
     }
 
     /// Where the program is installed. Once an update has replaced the file under a running
@@ -110,6 +128,9 @@ mod imp {
     };
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// Where the Task Manager's Startup tab turns an entry off, leaving the Run value there.
+    const APPROVED_KEY: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     /// The value's name, which is what the Task Manager's Startup tab shows.
     const VALUE: &str = "Ymemo";
 
@@ -118,22 +139,23 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// Opens the Run key with the given access. The key always exists on a live Windows.
-    fn open(access: u32) -> Result<HKEY> {
+    /// Opens one of the two keys with the given access. The Run key always exists on a live
+    /// Windows; the other appears with the first program turned off.
+    fn open(path: &str, access: u32) -> Result<HKEY> {
         let mut key: HKEY = std::ptr::null_mut::<std::ffi::c_void>() as HKEY;
         // SAFETY: `wide` is NUL-terminated and outlives the call; `key` is written only on
         // success, which is the one path that goes on to use it.
         let rc = unsafe {
-            RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, access, &mut key)
+            RegOpenKeyExW(HKEY_CURRENT_USER, wide(path).as_ptr(), 0, access, &mut key)
         };
         if rc != ERROR_SUCCESS {
-            bail!("could not open the Run key: error {rc}");
+            bail!("could not open {path}: error {rc}");
         }
         Ok(key)
     }
 
     pub(super) fn enabled() -> bool {
-        let Ok(key) = open(KEY_READ) else { return false };
+        let Ok(key) = open(RUN_KEY, KEY_READ) else { return false };
         let mut size: u32 = 0;
         // SAFETY: asking for the size only — every out pointer but `size` is null, which is
         // what the API documents for that question.
@@ -149,11 +171,43 @@ mod imp {
         };
         // SAFETY: `key` came from a successful open and is not used again.
         unsafe { RegCloseKey(key) };
-        rc == ERROR_SUCCESS
+        rc == ERROR_SUCCESS && !switched_off()
+    }
+
+    /// Whether the Startup tab has the entry turned off: an odd first byte of its record.
+    fn switched_off() -> bool {
+        let Ok(key) = open(APPROVED_KEY, KEY_READ) else { return false };
+        let mut record = [0u8; 12];
+        let mut size = record.len() as u32;
+        // SAFETY: `size` is the length of `record`, which outlives the call.
+        let rc = unsafe {
+            RegQueryValueExW(
+                key,
+                wide(VALUE).as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                record.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        // SAFETY: `key` came from a successful open and is not used again.
+        unsafe { RegCloseKey(key) };
+        rc == ERROR_SUCCESS && size > 0 && record[0] % 2 == 1
+    }
+
+    /// Drops the Startup tab's record, so that turning it on here is not overruled there.
+    fn forget_switched_off() {
+        let Ok(key) = open(APPROVED_KEY, KEY_WRITE) else { return };
+        // SAFETY: `key` came from a successful open and is not used after this.
+        unsafe {
+            RegDeleteValueW(key, wide(VALUE).as_ptr());
+            RegCloseKey(key);
+        }
     }
 
     pub(super) fn set(on: bool) -> Result<()> {
-        let key = open(KEY_WRITE)?;
+        forget_switched_off();
+        let key = open(RUN_KEY, KEY_WRITE)?;
         let result = if on {
             let exe = std::env::current_exe()?;
             // Quoted, because a path with a space in it is otherwise read as a command and
@@ -215,6 +269,17 @@ mod tests {
         let installed = |p: &str| super::imp::installed(p.into()).display().to_string();
         assert_eq!(installed("/usr/bin/ymemo (deleted)"), "/usr/bin/ymemo");
         assert_eq!(installed("/usr/bin/ymemo"), "/usr/bin/ymemo");
+    }
+
+    /// The desktop's own startup settings turn an entry off by a line in it, not by removing it.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_entry_the_desktop_switched_off_is_off() {
+        use super::imp::switched_on;
+        assert!(switched_on("[Desktop Entry]\nExec=ymemo\nX-GNOME-Autostart-enabled=true\n"));
+        assert!(!switched_on("[Desktop Entry]\nExec=ymemo\nX-GNOME-Autostart-enabled=false\n"));
+        assert!(!switched_on("[Desktop Entry]\nHidden = true\nExec=ymemo\n"));
+        assert!(switched_on("[Desktop Entry]\nExec=ymemo\n[Other]\nHidden=true\n"));
     }
 
     /// Turning it on is visible to `enabled`, turning it off is not, and whatever the machine
