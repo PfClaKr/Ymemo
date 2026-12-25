@@ -141,24 +141,25 @@ impl Syncthing {
     /// leave this device configured to receive it back the moment a new one is created.
     pub fn remove_folder(&self, folder_id: &str) -> Result<()> {
         let url = format!("{}/rest/config/folders/{folder_id}", self.base_url);
-        let peers: Vec<String> = match self.agent.get(&url).header("X-API-Key", &self.api_key).call() {
-            Ok(mut res) => {
-                let folder: serde_json::Value = res.body_mut().read_json()?;
-                folder["devices"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(|d| d["deviceID"].as_str().map(String::from)).collect())
-                    .unwrap_or_default()
-            }
+        match self.agent.get(&url).header("X-API-Key", &self.api_key).call() {
+            Ok(_) => {}
             Err(e) if is_not_found(&e) => return Ok(()), // never registered, nothing to remove
             // The wipe that follows would reach the other devices, so it must not go ahead.
             Err(e) => return Err(e.into()),
-        };
+        }
 
         self.agent.delete(&url).header("X-API-Key", &self.api_key).call()?;
 
-        // Best effort: an undeletable peer must not stop the folder from going away.
+        // Best effort: an undeletable peer must not stop the folder from going away. All of
+        // them, not only the folder's: one parked by a removal could never ask to pair again.
         let my_id = self.device_id().unwrap_or_default();
-        for id in peers.iter().filter(|id| **id != my_id) {
+        let known = self.agent.get(format!("{}/rest/config/devices", self.base_url))
+            .header("X-API-Key", &self.api_key)
+            .call()
+            .ok()
+            .and_then(|mut res| res.body_mut().read_json::<serde_json::Value>().ok())
+            .unwrap_or_default();
+        for id in known.as_array().into_iter().flatten().filter_map(|d| d["deviceID"].as_str()).filter(|id| *id != my_id) {
             let _ = self.agent.delete(format!("{}/rest/config/devices/{id}", self.base_url))
                 .header("X-API-Key", &self.api_key)
                 .call();

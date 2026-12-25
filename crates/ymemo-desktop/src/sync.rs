@@ -126,7 +126,7 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
 /// Tells the daemon about the removals the vault carries, in both directions.
 ///
 /// Two things, because a removal reaches this device as data and has to become configuration:
-/// the peers on the list are dropped, and a device that finds **itself** on the list stops
+/// the peers on the list are dropped (one off it again is woken), and a device that finds **itself** on the list stops
 /// syncing altogether rather than dialling machines that will not answer.
 ///
 /// Best effort by design. The device being removed may never see the change — it is usually
@@ -142,9 +142,6 @@ pub(crate) fn apply_revocations(ctx: &Ctx, vault: &ymemo_core::vault::Vault) {
             return;
         }
     };
-    if revoked.is_empty() {
-        return;
-    }
     match vault.is_revoked_here() {
         Ok(true) => {
             // Removed from the vault by another device: stop carrying the folder. The memos
@@ -160,7 +157,7 @@ pub(crate) fn apply_revocations(ctx: &Ctx, vault: &ymemo_core::vault::Vault) {
     let ids: Vec<String> = revoked.into_iter().map(|d| d.device_id).collect();
     match st.apply_revocations(SYNC_FOLDER_ID, &ids) {
         Ok(0) => {}
-        Ok(n) => diag!("stopped sharing the vault with {n} removed device(s)"),
+        Ok(n) => diag!("{n} change(s) made to follow the removed devices"),
         Err(e) => diag!("could not apply the removed devices: {e}"),
     }
 }

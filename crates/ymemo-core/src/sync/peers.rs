@@ -147,14 +147,17 @@ impl Syncthing {
     /// but a paused device is never dialled and never answers, so nothing flows either way.
     /// [`Syncthing::shared_devices`] hides them, so the list matches what is really shared.
     ///
+    /// The other way too: a parked device no longer on the list was let in again somewhere,
+    /// and is woken. An introduction puts it back in the folder but leaves it paused.
+    ///
     /// Idempotent and cheap when there is nothing to do, which is the normal case: it runs
     /// after every merge.
     pub fn apply_revocations(&self, folder_id: &str, revoked: &[String]) -> Result<usize> {
-        if revoked.is_empty() {
-            return Ok(0);
-        }
         let my_id = self.device_id()?;
         let mut acted = 0;
+        for id in self.parked_devices()?.iter().filter(|id| !revoked.contains(id)) {
+            acted += usize::from(self.set_device_paused(id, false)?);
+        }
         for id in revoked.iter().filter(|id| **id != my_id) {
             if self.set_device_paused(id, true)? {
                 acted += 1;
@@ -162,6 +165,21 @@ impl Syncthing {
             acted += usize::from(self.drop_from_folder(folder_id, id)?);
         }
         Ok(acted)
+    }
+
+    /// The devices kept paused. Only a removal pauses one.
+    fn parked_devices(&self) -> Result<Vec<String>> {
+        let mut res = self.agent.get(format!("{}/rest/config/devices", self.base_url))
+            .header("X-API-Key", &self.api_key)
+            .call()?;
+        let devices: serde_json::Value = res.body_mut().read_json()?;
+        Ok(devices
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["paused"] == serde_json::json!(true))
+            .filter_map(|d| d["deviceID"].as_str().map(String::from))
+            .collect())
     }
 
     /// Pauses or resumes a peer, creating the entry if it is not there. Returns whether
