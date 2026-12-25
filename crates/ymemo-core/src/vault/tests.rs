@@ -2282,3 +2282,9 @@ fn no_recovery_code_is_issued_into_another_vaults_header() {
     assert!(v.issue_recovery_code().is_err());
     reset_password_with_recovery(&dir, &code, b"new password").unwrap();
 }
+
+/// A damaged header is an error to show, not a panic to close the app with.
+#[test]
+fn hex_that_is_not_even_ascii_is_an_error() {
+    assert!(from_hex("a각").is_err());
+}

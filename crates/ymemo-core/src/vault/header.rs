@@ -273,7 +273,10 @@ pub(super) fn from_hex(s: &str) -> Result<Vec<u8>> {
     }
     (0..s.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| anyhow!(t!("core.hex_parse_failed", error = e))))
+        .map(|i| {
+            u8::from_str_radix(s.get(i..i + 2).unwrap_or_default(), 16)
+                .map_err(|e| anyhow!(t!("core.hex_parse_failed", error = e)))
+        })
         .collect()
 }
 
