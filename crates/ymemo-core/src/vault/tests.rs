@@ -2267,3 +2267,18 @@ fn a_photo_for_a_memo_that_is_gone_is_refused() {
     assert!(v.attach("gone", b"picture", "p.png", "image/png", 1, 1).is_err());
     assert!(!v.store().memos_with_attachments().unwrap().contains("gone"));
 }
+
+/// The header was replaced by another vault's while this one was open: a code wrapped around
+/// our key there would open nothing, and would take the place of one that does.
+#[test]
+fn no_recovery_code_is_issued_into_another_vaults_header() {
+    let dir = temp_dir();
+    let other = temp_dir();
+    let v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let theirs = Vault::create(&other, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let code = theirs.issue_recovery_code().unwrap();
+    fs::copy(other.join(HEADER_FILE), dir.join(HEADER_FILE)).unwrap();
+
+    assert!(v.issue_recovery_code().is_err());
+    reset_password_with_recovery(&dir, &code, b"new password").unwrap();
+}

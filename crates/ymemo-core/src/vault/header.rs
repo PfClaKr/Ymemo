@@ -69,6 +69,10 @@ impl Vault {
         let recovery_key = MasterKey::derive(crate::recovery::normalize(&code)?.as_bytes(), &salt)?;
 
         let mut header = read_header(&self.dir)?;
+        // Joined with another vault while open, the header may hold that one's key.
+        if verify_key(&header, &self.key).is_err() {
+            bail!(t!("core.vault_key_changed"));
+        }
         header.recovery_salt = to_hex(&salt);
         header.recovery_key = to_hex(&recovery_key.encrypt(&self.key.to_bytes())?);
         // `version` is left alone: adding a recovery wrapper does not move an unwrapped
