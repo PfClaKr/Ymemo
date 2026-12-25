@@ -410,7 +410,7 @@ impl Store {
     pub fn list_groups(&self) -> Result<Vec<Group>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, parent_id, color, created_at, updated_at FROM groups
-             ORDER BY name, created_at, id",
+             ORDER BY name COLLATE NOCASE, name, created_at, id",
         )?;
         let rows = stmt.query_map([], row_to_group)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

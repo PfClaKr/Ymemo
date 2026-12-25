@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::Group;
 
 /// Safe parent -> children map, keyed by parent id (`""` = top level) with children sorted
-/// by name.
+/// by name, whatever its case.
 ///
 /// Concurrent re-parenting on two devices can produce a cycle (A -> B, B -> A); the CRDT
 /// keeps both. Rendering that as-is would recurse forever, so any group whose ancestor
@@ -23,7 +23,7 @@ pub fn group_children(groups: &[Group]) -> HashMap<String, Vec<Group>> {
         out.entry(parent).or_default().push(g.clone());
     }
     for children in out.values_mut() {
-        children.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        children.sort_by_cached_key(|g| (g.name.to_lowercase(), g.name.clone(), g.id.clone()));
     }
     out
 }
@@ -82,6 +82,20 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    /// "apple" comes before "Zebra", as a person sorts them.
+    #[test]
+    fn folders_are_sorted_whatever_their_case() {
+        let named = |name: &str| Group { name: name.into(), ..Group::new(name) };
+        let groups = ["Zebra", "apple", "Banana", "가"].map(named);
+        let names = |g: &[Group]| g.iter().map(|g| g.name.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(names(&group_children(&groups)[""]), "apple Banana Zebra 가");
+        let store = crate::Store::open_in_memory().unwrap();
+        for g in &groups {
+            store.upsert_group(g).unwrap();
+        }
+        assert_eq!(names(&store.list_groups().unwrap()), "apple Banana Zebra 가");
     }
 
     #[test]
