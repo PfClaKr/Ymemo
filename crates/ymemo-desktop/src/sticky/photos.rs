@@ -267,13 +267,13 @@ pub(super) fn spawn_photo_picker(memo_id: String, title: String, picking: Arc<At
     });
 }
 
-/// (Worker thread) Picks a photo and reads it; `None` on cancel or a read error.
-pub(super) fn pick_photo(title: &str) -> Option<PhotoPick> {
+/// (Worker thread) Picks a photo and reads it; `None` on cancel.
+pub(super) fn pick_photo(title: &str) -> Option<Result<PhotoPick, String>> {
     let path = rfd::FileDialog::new()
         .add_filter("image", &PHOTO_EXTENSIONS)
         .set_title(title)
         .pick_file()?; // cancelled
-    read_photo(&path)
+    Some(read_photo(&path))
 }
 
 /// The picture types a note takes, whether it arrives through the dialog or off a drag.
@@ -294,20 +294,20 @@ pub(super) fn looks_like_a_photo(path: &Path) -> bool {
         .is_some_and(|e| PHOTO_EXTENSIONS.contains(&e.as_str()))
 }
 
-/// (Worker thread) Reads a picture off disk and measures it; `None` if it cannot be read.
-pub(super) fn read_photo(path: &Path) -> Option<PhotoPick> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            diag!("could not read the photo: {e}");
-            return None;
-        }
+/// (Worker thread) Reads a picture off disk and measures it, or says why it cannot be taken.
+/// One that does not decode is refused: attached, it would stay a frame saying the photo has
+/// not arrived yet.
+pub(super) fn read_photo(path: &Path) -> Result<PhotoPick, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let refused = |e: &dyn std::fmt::Display| {
+        diag!("could not read the photo: {e}");
+        t!("msg.photo_unreadable", name = name)
     };
+    let bytes = std::fs::read(path).map_err(|e| refused(&e))?;
     // Measure the original size here; the core has no decoder.
     let (width, height) = load_upright(&bytes)
         .map(|img| (img.width() as i64, img.height() as i64))
-        .unwrap_or((0, 0));
-    let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        .map_err(|e| refused(&e))?;
     // A camera's `IMG_0001.JPG` as much as a `.jpg`.
     let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     let mime = match extension.as_deref() {
@@ -317,7 +317,7 @@ pub(super) fn read_photo(path: &Path) -> Option<PhotoPick> {
         Some("gif") => "image/gif",
         _ => "",
     };
-    Some(PhotoPick { bytes, name, mime, width, height })
+    Ok(PhotoPick { bytes, name, mime, width, height })
 }
 
 /// Takes a file dragged onto a note, off the event loop.
@@ -330,7 +330,7 @@ pub(super) fn accept_dropped_photo(memo_id: String, path: PathBuf) {
         return; // a note holds pictures; anything else is quietly not for us
     }
     std::thread::spawn(move || {
-        let Some(pick) = read_photo(&path) else { return };
+        let pick = read_photo(&path);
         let _ = slint::invoke_from_event_loop(move || attach_photo(&memo_id, pick));
     });
 }
@@ -387,9 +387,19 @@ pub(super) fn save_photo(ctx: &Ctx, photo_id: &str, title: String, saving: Arc<A
 ///
 /// The idle auto-lock may have fired while the dialog was open; without a vault the photo is
 /// dropped silently, rather than written after locking.
-pub(super) fn attach_photo(memo_id: &str, pick: PhotoPick) {
+pub(super) fn attach_photo(memo_id: &str, pick: Result<PhotoPick, String>) {
     let ctx = APP.with(|a| a.borrow().as_ref().map(|app| app.ctx.clone()));
     let Some(ctx) = ctx else { return };
+    // On the note, where the photo was put: the list is often closed.
+    let say = |why: String| {
+        if let Some(entry) = ctx.stickies.borrow().get(memo_id) {
+            entry.window.set_notice(why.into());
+        }
+    };
+    let pick = match pick {
+        Ok(pick) => pick,
+        Err(why) => return say(why),
+    };
     {
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
@@ -397,9 +407,10 @@ pub(super) fn attach_photo(memo_id: &str, pick: PhotoPick) {
         {
             diag!("could not attach the photo: {e}");
             crate::list::report_write_failure(&e);
-            return;
+            return say(t!("msg.write_failed", error = e));
         }
     }
+    super::clear_notice(&ctx, memo_id);
     refresh_photos(&ctx, memo_id);
 }
 
@@ -553,11 +564,16 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
         }
         {
             let Some(mut guard) = ctx.vault_mut() else { return };
+            // The offer stands: this is the only copy left, and can be tried again.
             if let Err(e) = guard.restore_attachment(&removed) {
                 diag!("could not put the photo back: {e}");
                 crate::list::report_write_failure(&e);
+                return;
             }
         }
+        last.borrow_mut().take();
+        expiry.stop();
+        w.set_photo_undo(false);
         reload_body(&ctx, &w, &id);
         refresh_photos(&ctx, &id);
     });
@@ -571,9 +587,6 @@ const PHOTO_UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 /// failed: showing the stored body then would lose what was typed, so nothing is changed.
 fn saved_first(ctx: &Ctx, w: &StickyWindow, id: &str) -> bool {
     let saved = save_memo(ctx, id, w.get_memo_text().as_str());
-        last.borrow_mut().take();
-        expiry.stop();
-        w.set_photo_undo(false);
     if !saved {
         refresh_photos(ctx, id);
     }
@@ -673,6 +686,17 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert_eq!((pick.width, pick.height), (20, 40));
         assert_eq!(pick.mime, "image/jpeg");
+    }
+
+    /// Attached, it stood on the note as a photo that had not arrived yet, for good.
+    #[test]
+    fn a_file_that_is_no_picture_is_refused() {
+        let path = std::env::temp_dir().join(format!("ymemo-no-photo-{}.png", std::process::id()));
+        assert!(read_photo(&path).is_err());
+        std::fs::write(&path, b"<html>404</html>").unwrap();
+        let refused = read_photo(&path).is_err();
+        std::fs::remove_file(&path).ok();
+        assert!(refused);
     }
 
     /// What a phone's gallery hands over besides JPEG: each was "missing" on the desktop.

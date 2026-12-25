@@ -231,6 +231,7 @@
   "msg.pair_requested": "Request sent — allow it on the other device.",
   "msg.paired_enter_password": "Connected to another device — enter the master password",
   "msg.password_changed": "Password changed",
+  "msg.photo_unreadable": "This photo cannot be read: {name}",
   "msg.recovery_issued": "A new recovery code was issued; the old one no longer works.",
   "msg.recovery_issued_first": "Recovery code issued. Write down the code below.",
   "msg.register_failed": "Registration failed: {error}",

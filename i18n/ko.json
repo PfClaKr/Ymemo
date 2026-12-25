@@ -231,6 +231,7 @@
   "msg.pair_requested": "요청을 보냈습니다. 상대 기기에서 허용하세요.",
   "msg.paired_enter_password": "다른 기기와 연결됨 — 마스터 비밀번호를 입력하세요",
   "msg.password_changed": "비밀번호를 변경했습니다",
+  "msg.photo_unreadable": "읽을 수 없는 사진입니다: {name}",
   "msg.recovery_issued": "새 복구 코드를 발급했습니다. 이전 코드는 더 이상 쓸 수 없습니다.",
   "msg.recovery_issued_first": "복구 코드를 발급했습니다. 아래 코드를 적어두세요.",
   "msg.register_failed": "등록 실패: {error}",
