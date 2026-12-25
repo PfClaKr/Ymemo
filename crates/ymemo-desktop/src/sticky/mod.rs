@@ -368,8 +368,9 @@ pub(crate) fn open_sticky(ctx: &Ctx, memo: &Memo, focus: bool) -> Result<()> {
     let dirty = Rc::new(Cell::new(false));
     let expanded_height = Rc::new(Cell::new(0.0f32));
     wire_history(&window, &memo.id);
-    wire_editing(ctx, &window, &memo.id, &dirty);
-    wire_close(ctx, &window, &memo.id, &dirty);
+    let refused = Rc::new(Cell::new(false));
+    wire_editing(ctx, &window, &memo.id, &dirty, &refused);
+    wire_close(ctx, &window, &memo.id, &dirty, &refused);
     wire_wm_close(&window);
     wire_new_memo(ctx, &window);
     wire_zoom(ctx, &window);
@@ -494,7 +495,8 @@ fn wire_history(window: &StickyWindow, id: &str) {
 }
 
 /// An edit marks the sticky dirty and arms the debounced save.
-fn wire_editing(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool>>) {
+fn wire_editing(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool>>, refused: &Rc<Cell<bool>>) {
+    let refused = refused.clone();
     let ctx = ctx.clone();
     let id = id.to_string();
     let dirty = dirty.clone();
@@ -509,6 +511,8 @@ fn wire_editing(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool
             )));
         }
         dirty.set(true);
+        // Closing anyway was the answer for what was there then, not for this.
+        refused.set(false);
         let ctx2 = ctx.clone();
         let id2 = id.clone();
         let dirty2 = dirty.clone();
@@ -527,13 +531,14 @@ fn wire_editing(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool
     });
 }
 
-/// Close: save first, then hide the window; the memo stays.
-fn wire_close(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool>>) {
+/// Close: save first, then hide the window; the memo stays. `refused` is whether it has
+/// stayed open once already over what could not be saved.
+fn wire_close(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool>>, refused: &Rc<Cell<bool>>) {
     let ctx = ctx.clone();
     let id = id.to_string();
     let dirty = dirty.clone();
     let weak = window.as_weak();
-    let refused = Cell::new(false);
+    let refused = refused.clone();
     window.on_close_requested(move || {
         touch(&ctx);
         if let Some(w) = weak.upgrade() {
