@@ -211,6 +211,10 @@ String recoveryLines(String code) {
   ].join('\n');
 }
 
+/// Done when the recovery code on screen has been acknowledged; null while there is none.
+/// Whoever takes the app's pages down waits for it: the code is on that page and nowhere else.
+Future<void>? recoveryCodeOnScreen;
+
 /// Shows a freshly issued recovery code and does not leave until it is acknowledged.
 ///
 /// A full page rather than a snackbar or a dismissible dialog, because this is the **only**
@@ -220,7 +224,7 @@ Future<void> showRecoveryCode(BuildContext context, FfiStrings strings, String c
   // Both ways here come straight from a password field, and its keyboard stayed up over a
   // page with nothing to type into — covering half of it, on the one page that has to be read.
   FocusManager.instance.primaryFocus?.unfocus();
-  return Navigator.of(context).push<void>(MaterialPageRoute(
+  final shown = Navigator.of(context).push<void>(MaterialPageRoute(
     fullscreenDialog: true,
     builder: (context) => PopScope(
       canPop: false,
@@ -285,4 +289,5 @@ Future<void> showRecoveryCode(BuildContext context, FfiStrings strings, String c
       ),
     ),
   ));
+  return recoveryCodeOnScreen = shown.whenComplete(() => recoveryCodeOnScreen = null);
 }

@@ -21,6 +21,7 @@ import 'host.dart' as host;
 import 'pending_edits.dart';
 import 'screens/lock_screen.dart';
 import 'screens/memo_list_screen.dart';
+import 'security.dart';
 import 'settings.dart';
 import 'src/rust/api.dart';
 import 'src/rust/frb_generated.dart';
@@ -291,15 +292,18 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
     }
     // A locked app that left its memos spread across the home screen would not be locked.
     await widgets.hideWidgets();
-    // Whatever was pushed over the list goes with it; an editor left on top would be showing
-    // a memo from a vault that is no longer open.
-    _navigator.currentState?.popUntil((route) => route.isFirst);
     if (mounted) {
       setState(() {
         _unlocked = false;
         _restoring = reopen;
       });
     }
+    // A new recovery code first: the screen going dark while it was being copied out took it
+    // away, with the code before it already dead.
+    if (recoveryCodeOnScreen case final shown?) await shown;
+    // Whatever was pushed over the list goes with it; an editor left on top would be showing
+    // a memo from a vault that is no longer open.
+    _navigator.currentState?.popUntil((route) => route.isFirst);
   }
 
   @override

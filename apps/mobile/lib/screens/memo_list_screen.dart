@@ -13,6 +13,7 @@ import '../home_widgets.dart' as widgets;
 import '../memo_title.dart';
 import '../palette.dart';
 import '../pending_edits.dart';
+import '../security.dart' show recoveryCodeOnScreen;
 import '../settings.dart';
 import '../src/rust/api.dart';
 import '../sync.dart';
@@ -158,6 +159,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// not to this, so it goes first: arriving from the home screen should look like arriving,
   /// not like landing on top of yesterday's editor.
   Future<void> _runWidgetRequest() async {
+    await recoveryCodeOnScreen; // it goes with whatever is stacked here, and is nowhere else
     final request = widgets.pendingWidgetRequest.value;
     if (request == null || !mounted) return;
     widgets.pendingWidgetRequest.value = null;

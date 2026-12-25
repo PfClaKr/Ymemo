@@ -8,6 +8,7 @@ import 'package:ymemo_mobile/errand.dart';
 import 'package:ymemo_mobile/main.dart';
 import 'package:ymemo_mobile/screens/lock_screen.dart';
 import 'package:ymemo_mobile/screens/memo_list_screen.dart';
+import 'package:ymemo_mobile/security.dart';
 import 'package:ymemo_mobile/settings.dart';
 import 'package:ymemo_mobile/src/rust/api.dart';
 import 'package:ymemo_mobile/src/rust/frb_generated.dart';
@@ -223,6 +224,24 @@ void main() {
     await settle(tester);
     await overdue;
     expect(vault.open, isFalse);
+    await finish(tester);
+  });
+
+  testWidgets('a new recovery code stays up until it is acknowledged', (tester) async {
+    await start(tester);
+    showRecoveryCode(tester.element(find.byType(MemoListScreen)), _Strings(), 'AAAA-BBBB');
+    await settle(tester);
+    leave(tester);
+    await settle(tester);
+    expect(vault.open, isFalse);
+    comeBack(tester);
+    await settle(tester);
+    expect(find.text('AAAA-BBBB'), findsOneWidget);
+    await tester.tap(find.text(_Strings().recoveryAck));
+    await settle(tester);
+    expect(vault.open, isTrue);
+    expect(find.byType(MemoListScreen), findsOneWidget);
+    expect(find.text('AAAA-BBBB'), findsNothing);
     await finish(tester);
   });
 }
