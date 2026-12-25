@@ -285,11 +285,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     if (_selectedPhoto == photo.id) _selectedPhoto = null;
     await _reloadPhotos();
     if (!removed) return;
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(SnackBar(
-      content: Text(widget.strings.photoRemoved),
-      action: SnackBarAction(label: widget.strings.undo, onPressed: _restorePhoto),
-    ));
+    showUndo(messenger, widget.strings.photoRemoved, widget.strings, _restorePhoto);
   }
 
   Future<void> _restorePhoto() async {

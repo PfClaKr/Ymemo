@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import 'errors.dart';
 import 'host.dart' as host;
+import 'src/rust/api.dart' show FfiStrings;
 
 /// Height of the system navigation bar (or gesture pill) at the bottom of the screen.
 ///
@@ -19,6 +20,19 @@ double bottomInset(BuildContext context) => MediaQuery.paddingOf(context).bottom
 /// Says what went wrong, in the core's own words.
 void showError(BuildContext context, Object error) => ScaffoldMessenger.of(context)
     .showSnackBar(SnackBar(content: Text(errorMessage(error))));
+
+/// Offers to take back what was just done, for a few seconds. `persist` has to be said: a bar
+/// with a button stays up for good otherwise, over the list and over every later message.
+void showUndo(ScaffoldMessengerState messenger, String said, FfiStrings strings,
+    VoidCallback onUndo) {
+  messenger.hideCurrentSnackBar();
+  messenger.showSnackBar(SnackBar(
+    content: Text(said),
+    duration: const Duration(seconds: 6),
+    persist: false,
+    action: SnackBarAction(label: strings.undo, onPressed: onUndo),
+  ));
+}
 
 /// Asks before something a stray tap should not be enough for. True only when [confirm] was
 /// pressed; backing out or tapping outside is a no.

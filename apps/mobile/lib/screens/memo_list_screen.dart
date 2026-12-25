@@ -554,17 +554,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       if (!await _change(() => groupDelete(id: folder.id)) || !mounted) return;
       // The same offer the swipe gets. Undoing gathers the folder's contents back into it —
       // except anything moved elsewhere in the meantime, which stays where it was put.
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(SnackBar(
-        // A folder's own words: "memo deleted" after deleting a folder read as if the memos
-        // inside had gone with it.
-        content: Text(widget.strings.deletedGroup),
-        duration: const Duration(seconds: 6),
-        action: SnackBarAction(
-          label: widget.strings.undo,
-          onPressed: () => _change(memoUndelete),
-        ),
-      ));
+      // In a folder's own words: "memo deleted" read as if the memos inside had gone with it.
+      showUndo(messenger, s.deletedGroup, s, () => _change(memoUndelete));
     }
   }
 
@@ -726,15 +717,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     // deleted comes back with the reload as a row of its own rather than as a gap.
     setState(() => _memos = [for (final m in _memos) if (m.id != id) m]);
     if (!await _change(() => memoDelete(id: id)) || !mounted) return;
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(SnackBar(
-      content: Text(widget.strings.deleted),
-      duration: const Duration(seconds: 6),
-      action: SnackBarAction(
-        label: widget.strings.undo,
-        onPressed: () => _change(memoUndelete),
-      ),
-    ));
+    showUndo(messenger, widget.strings.deleted, widget.strings, () => _change(memoUndelete));
   }
 
   /// Recolor, move, look back or delete, on a long press. Deleting is also the swipe, but a

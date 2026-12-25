@@ -38,6 +38,8 @@ class _Vault implements RustLibApi {
   @override
   Future<void> crateApiSyncRebuild() async {}
   @override
+  Future<void> crateApiGroupDelete({required String id}) async => folders.remove(id);
+  @override
   Future<List<FfiMemo>> crateApiMemoList() async {
     reads++;
     return [];
@@ -146,6 +148,31 @@ void main() {
     await tester.ensureVisible(delete);
     await tester.pump();
     expect(delete.hitTestable(), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the undo offer goes away on its own', (tester) async {
+    vault.folders
+      ..clear()
+      ..['w'] = 'Work';
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('dev.ymemo/native'), (call) async => null);
+    await tester.pumpWidget(_app());
+    Future<void> settle() async {
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await settle();
+    await tester.longPress(find.text('Work'));
+    await settle();
+    await tester.tap(find.byIcon(Icons.delete_outline));
+    await settle();
+    expect(find.byType(SnackBarAction), findsOneWidget);
+    await tester.pump(const Duration(seconds: 7));
+    await settle();
+    expect(find.byType(SnackBarAction), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 }
