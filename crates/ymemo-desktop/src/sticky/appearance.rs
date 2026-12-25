@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use ymemo_core::diag;
 use ymemo_core::now_millis;
+use ymemo_i18n::t;
 
 use crate::StickyWindow;
 use crate::list::refresh_list;
@@ -68,6 +69,9 @@ fn wire_color(ctx: &Ctx, window: &StickyWindow, id: &str) {
             m.updated_at = now_millis();
             if let Err(e) = v.upsert(&m) {
                 diag!("could not change the color: {e}");
+                if let Some(w) = weak.upgrade() {
+                    w.set_notice(t!("msg.write_failed", error = e).into());
+                }
                 return;
             }
             refresh_list(v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
@@ -75,6 +79,7 @@ fn wire_color(ctx: &Ctx, window: &StickyWindow, id: &str) {
         if let Some(w) = weak.upgrade() {
             w.set_sticky_color(key);
         }
+        super::clear_notice(&ctx, &id);
     });
 }
 
@@ -82,20 +87,29 @@ fn wire_color(ctx: &Ctx, window: &StickyWindow, id: &str) {
 fn wire_opacity(ctx: &Ctx, window: &StickyWindow, id: &str) {
     let ctx = ctx.clone();
     let id = id.to_string();
+    let weak = window.as_weak();
     window.on_set_opacity(move |pct| {
         touch(&ctx);
         let pct = ymemo_core::clamp_opacity(pct.round() as i64);
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
         let Ok(Some(mut m)) = v.store().get(&id) else { return };
-        if m.opacity == pct {
+        let was = m.opacity;
+        if was == pct {
             return;
         }
         m.opacity = pct;
         m.updated_at = now_millis();
         if let Err(e) = v.upsert(&m) {
             diag!("could not change the opacity: {e}");
+            // The slider has already shown the new one.
+            if let Some(w) = weak.upgrade() {
+                w.set_sticky_opacity(was as f32);
+                w.set_notice(t!("msg.write_failed", error = e).into());
+            }
+            return;
         }
+        super::clear_notice(&ctx, &id);
     });
 }
 

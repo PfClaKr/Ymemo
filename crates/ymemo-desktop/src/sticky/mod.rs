@@ -131,6 +131,14 @@ pub(crate) fn save_memo(ctx: &Ctx, id: &str, text: &str) -> bool {
     true
 }
 
+/// Something was written for this note: takes down what an earlier failure said, unless words
+/// are still waiting to be saved.
+fn clear_notice(ctx: &Ctx, id: &str) {
+    if let Some(entry) = ctx.stickies.borrow().get(id).filter(|e| !e.dirty.get()) {
+        entry.window.set_notice(SharedString::new());
+    }
+}
+
 /// Stores what an open sticky holds that has not been saved yet, without waiting for its
 /// debounce. Still dirty afterwards when the write failed, as with any other save.
 pub(crate) fn save_pending(ctx: &Ctx, id: &str) {
