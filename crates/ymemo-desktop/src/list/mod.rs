@@ -94,16 +94,13 @@ pub(crate) fn refresh_list(
     if !needle.is_empty() {
         let mut rows: Vec<ListRow> = groups
             .iter()
-            .filter(|g| g.name.to_lowercase().contains(&needle))
+            .filter(|g| holds(&g.name, &needle))
             .map(|g| in_folder(group_row(g, 0, false, 0), &g.parent_id, &groups))
             .collect();
         rows.extend(
             memos
                 .iter()
-                .filter(|m| {
-                    m.title.to_lowercase().contains(&needle)
-                        || m.body.to_lowercase().contains(&needle)
-                })
+                .filter(|m| holds(&m.title, &needle) || holds(&m.body, &needle))
                 .map(|m| {
                     let row = memo_row(m, 0, with_photo.contains(&m.id));
                     in_folder(with_snippet(row, &m.body, &needle), &m.group_id, &groups)
@@ -116,7 +113,7 @@ pub(crate) fn refresh_list(
     let valid: HashSet<&str> = groups.iter().map(|g| g.id.as_str()).collect();
 
     let mut rows = Vec::new();
-    push_group_rows("", 0, &children, &memos, collapsed, &with_photo, &mut rows);
+    push_group_rows("", 0, &children, &by_folder(&memos), collapsed, &with_photo, &mut rows);
     // Memos with no group, or whose group is gone, sit at the top level.
     for m in memos.iter().filter(|m| !valid.contains(m.group_id.as_str())) {
         rows.push(memo_row(m, 0, with_photo.contains(&m.id)));
@@ -361,12 +358,21 @@ pub(crate) fn reorder_row(ctx: &Ctx, id: &str, gap: i32) {
     refresh_list(v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
 }
 
+/// The memos of each folder, in the order they came.
+fn by_folder(memos: &[Memo]) -> HashMap<&str, Vec<&Memo>> {
+    let mut out: HashMap<&str, Vec<&Memo>> = HashMap::new();
+    for m in memos {
+        out.entry(m.group_id.as_str()).or_default().push(m);
+    }
+    out
+}
+
 /// Recursively emits the groups under `parent`: subgroups first, then that group's memos.
 pub(crate) fn push_group_rows(
     parent: &str,
     depth: i32,
     children: &HashMap<String, Vec<ymemo_core::Group>>,
-    memos: &[Memo],
+    memos: &HashMap<&str, Vec<&Memo>>,
     collapsed: &HashSet<String>,
     with_photo: &HashSet<String>,
     out: &mut Vec<ListRow>,
@@ -374,14 +380,14 @@ pub(crate) fn push_group_rows(
     let Some(groups) = children.get(parent) else { return };
     for g in groups {
         let child_groups = children.get(&g.id).map_or(0, |v| v.len());
-        let child_memos = memos.iter().filter(|m| m.group_id == g.id).count();
+        let own = memos.get(g.id.as_str()).map(Vec::as_slice).unwrap_or_default();
         let is_collapsed = collapsed.contains(&g.id);
-        out.push(group_row(g, depth, !is_collapsed, (child_groups + child_memos) as i32));
+        out.push(group_row(g, depth, !is_collapsed, (child_groups + own.len()) as i32));
         if is_collapsed {
             continue;
         }
         push_group_rows(&g.id, depth + 1, children, memos, collapsed, with_photo, out);
-        for m in memos.iter().filter(|m| m.group_id == g.id) {
+        for m in own {
             out.push(memo_row(m, depth + 1, with_photo.contains(&m.id)));
         }
     }
@@ -530,14 +536,21 @@ fn with_snippet(row: ListRow, body: &str, needle: &str) -> ListRow {
 pub(crate) fn search_snippet(text: &str, needle: &str) -> Option<String> {
     const BEFORE: usize = 12;
     const AFTER: usize = 40;
-    let chars: Vec<char> = searchable(text).chars().collect();
-    let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
     let want: Vec<char> = needle.chars().collect();
     if want.is_empty() {
         return None;
     }
-    let at = lower.windows(want.len()).position(|w| w == want.as_slice())?;
-    let end = at + want.len();
+    // Read only as far as the snippet goes: a long memo is mostly behind its first match.
+    let mut source = searchable(text);
+    let (mut chars, mut lower) = (Vec::new(), Vec::new());
+    while !lower.ends_with(&want) {
+        let c = source.next()?;
+        chars.push(c);
+        lower.push(c.to_lowercase().next().unwrap_or(c));
+    }
+    let end = chars.len();
+    let at = end - want.len();
+    chars.extend(source.take(AFTER + 1));
     // Start at a word, not in one: cut mid-word the snippet read "…ons ship on Friday".
     let from = at.saturating_sub(BEFORE);
     let from = match chars[from..at].iter().position(|c| c.is_whitespace()) {
@@ -559,9 +572,24 @@ pub(crate) fn search_snippet(text: &str, needle: &str) -> Option<String> {
 /// A memo's writing as one line to quote from: fence lines left out (they are markup, and a
 /// code memo's snippet ended in a stray "```"), and every run of spaces, indentation and line
 /// breaks one space — an indented line otherwise opened a gap in front of the match.
-fn searchable(text: &str) -> String {
+fn searchable(text: &str) -> impl Iterator<Item = char> + '_ {
     let lines = text.lines().filter(|l| fence_tag(l).is_none());
-    lines.flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ")
+    let words = lines.flat_map(str::split_whitespace).enumerate();
+    words.flat_map(|(i, word)| (i > 0).then_some(' ').into_iter().chain(word.chars()))
+}
+
+/// Whether `text` has `needle` (already lower-cased) in it, in any case. Lower-casing a copy of
+/// every memo for each key typed is only for needles like "é", whose case is not one bit.
+fn holds(text: &str, needle: &str) -> bool {
+    if needle.chars().any(|c| !c.is_ascii() && (c.is_lowercase() || c.is_uppercase())) {
+        return text.to_lowercase().contains(needle);
+    }
+    if !needle.contains(|c: char| c.is_ascii_alphabetic()) {
+        return text.contains(needle);
+    }
+    let (text, needle) = (text.as_bytes(), needle.as_bytes());
+    text.windows(needle.len())
+        .any(|w| w[0].eq_ignore_ascii_case(&needle[0]) && w.eq_ignore_ascii_case(needle))
 }
 
 /// `text` with every character markdown would read as markup escaped, so a snippet is drawn
@@ -623,6 +651,9 @@ fn plain_line(line: &str) -> String {
 /// so `3*4*5` and `snake_case_name` keep their characters. **Same rule as `_unwrapEmphasis`
 /// in the phone's `memo_title.dart`.**
 fn unwrap_emphasis(line: &str, mark: char) -> String {
+    if !line.contains(mark) {
+        return line.to_string();
+    }
     let chars: Vec<char> = line.chars().collect();
     let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == mark);
     let mut out = String::with_capacity(line.len());
@@ -737,6 +768,22 @@ mod tests {
         assert_eq!(relative_time(march, now), t!("msg.time_date", month = 3, day = 1));
         let old = Utc.with_ymd_and_hms(2024, 12, 31, 9, 0, 0).unwrap().timestamp_millis();
         assert_eq!(relative_time(old, now), t!("msg.time_date_year", year = 2024, month = 12, day = 31));
+    }
+
+    #[test]
+    fn a_search_finds_words_in_any_case() {
+        for (text, needle) in [
+            ("금요일 배포", "배포"),
+            ("Ship on FRIDAY", "friday"),
+            ("금요일 API 배포", "api 배"),
+            ("Un CAFÉ", "café"),
+            ("3 * 4", "3 *"),
+        ] {
+            assert!(holds(text, needle), "{text} / {needle}");
+        }
+        assert!(!holds("금요", "금요일"));
+        assert!(!holds("Frida", "friday"));
+        assert!(!holds("", "a"));
     }
 
     #[test]
@@ -995,7 +1042,7 @@ mod tests {
         let children = ymemo_core::group_children(&groups);
 
         let mut rows = Vec::new();
-        push_group_rows("", 0, &children, &memos, &HashSet::new(), &HashSet::new(), &mut rows);
+        push_group_rows("", 0, &children, &by_folder(&memos), &HashSet::new(), &HashSet::new(), &mut rows);
 
         let got: Vec<(&str, i32, bool)> = rows
             .iter()
@@ -1024,7 +1071,7 @@ mod tests {
         let collapsed = HashSet::from(["outer".to_string()]);
 
         let mut rows = Vec::new();
-        push_group_rows("", 0, &children, &memos, &collapsed, &HashSet::new(), &mut rows);
+        push_group_rows("", 0, &children, &by_folder(&memos), &collapsed, &HashSet::new(), &mut rows);
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id.as_str(), "outer");
