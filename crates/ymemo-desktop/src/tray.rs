@@ -13,8 +13,19 @@ pub use imp::{start, TrayHandle};
 use slint::ComponentHandle;
 
 use crate::lock::lock_now;
-use crate::state::{touch, APP};
+use crate::state::{touch, AppUi, APP};
 use crate::window::present;
+
+/// Someone asked for the app: that counts as using it, and ends a quiet start by putting the
+/// desk on screen. True when it did, so that what is asked next does not undo it.
+fn wake(app: &AppUi) -> bool {
+    touch(&app.ctx);
+    let quiet = app.ctx.quiet_start.get();
+    if quiet {
+        crate::lock::show_desk(&app.ctx, &app.list.as_weak());
+    }
+    quiet
+}
 
 /// Tray click: bring Ymemo forward — the open notes, and the list when it is not on screen.
 ///
@@ -32,11 +43,7 @@ pub(crate) fn request_raise_notes() {
         APP.with(|a| {
             let borrow = a.borrow();
             let Some(app) = borrow.as_ref() else { return };
-            touch(&app.ctx);
-            // A quiet start puts nothing on screen; being asked for is what ends it.
-            if app.ctx.quiet_start.get() {
-                crate::lock::show_desk(&app.ctx, &app.list.as_weak());
-            }
+            wake(app);
             if !app.unlocked.get() {
                 present(&app.lock);
                 return;
@@ -59,14 +66,10 @@ pub(crate) fn request_toggle() {
         APP.with(|a| {
             let borrow = a.borrow();
             let Some(app) = borrow.as_ref() else { return };
-            touch(&app.ctx);
-            // A quiet start puts nothing on screen; being asked for is what ends it.
-            if app.ctx.quiet_start.get() {
-                crate::lock::show_desk(&app.ctx, &app.list.as_weak());
-            }
+            let woken = wake(app);
             if !app.unlocked.get() {
                 present(&app.lock);
-            } else if app.list.window().is_visible() {
+            } else if app.list.window().is_visible() && !woken {
                 let _ = app.list.hide();
             } else {
                 present(&app.list);
@@ -89,11 +92,7 @@ pub(crate) fn request_show() {
         APP.with(|a| {
             let borrow = a.borrow();
             let Some(app) = borrow.as_ref() else { return };
-            touch(&app.ctx);
-            // A quiet start puts nothing on screen; being asked for is what ends it.
-            if app.ctx.quiet_start.get() {
-                crate::lock::show_desk(&app.ctx, &app.list.as_weak());
-            }
+            wake(app);
             if !app.unlocked.get() {
                 present(&app.lock);
                 crate::window::raise(&app.lock);
@@ -116,11 +115,7 @@ pub(crate) fn request_new_memo() {
         APP.with(|a| {
             let borrow = a.borrow();
             let Some(app) = borrow.as_ref() else { return };
-            touch(&app.ctx);
-            // A quiet start puts nothing on screen; being asked for is what ends it.
-            if app.ctx.quiet_start.get() {
-                crate::lock::show_desk(&app.ctx, &app.list.as_weak());
-            }
+            wake(app);
             if !app.unlocked.get() {
                 present(&app.lock);
                 return;
@@ -136,6 +131,7 @@ pub(crate) fn request_lock() {
         APP.with(|a| {
             let borrow = a.borrow();
             let Some(app) = borrow.as_ref() else { return };
+            app.ctx.quiet_start.set(false);
             lock_now(&app.ctx, &app.lock, &app.list, &app.unlocked);
         });
     });

@@ -85,7 +85,10 @@ pub(crate) fn lock_now(ctx: &Ctx, lock: &LockWindow, list: &ListWindow, unlocked
     // The size of the password prompt: nothing else would set it, since the panel was already
     // the prompt, and the window came back at its bare minimum.
     lock.invoke_apply_size();
-    crate::window::present_centered(lock, over);
+    // Left alone too long after a quiet start: still nothing the user asked to see.
+    if !ctx.quiet_start.get() {
+        crate::window::present_centered(lock, over);
+    }
 }
 
 /// Empties and closes everything besides the notes and the list that shows or changes what
@@ -224,6 +227,10 @@ pub(crate) fn apply_opened_vault(
 /// **not** to exist, since a quiet start with nowhere to click is an app nobody can reach.
 pub(crate) fn show_desk(ctx: &Ctx, list_weak: &slint::Weak<ListWindow>) {
     ctx.quiet_start.set(false);
+    // Locked, there is no desk yet: the list came up empty beside the password prompt.
+    if ctx.vault.borrow().is_none() {
+        return;
+    }
     if let Some(list) = list_weak.upgrade() {
         let (saved, screen) = {
             let settings = ctx.settings.borrow();
