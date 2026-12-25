@@ -30,6 +30,10 @@ impl Vault {
         width_px: i64,
         height_px: i64,
     ) -> Result<Attachment> {
+        // Picking a picture takes a while, and another device can delete the memo meanwhile.
+        if self.store.get(memo_id)?.is_none() {
+            bail!(t!("core.memo_not_found", id = memo_id));
+        }
         let hash = self.blobs.put(data)?;
         let mut a = Attachment::new(memo_id, hash);
         a.name = name.to_string();
