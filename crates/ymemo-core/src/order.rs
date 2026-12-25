@@ -98,7 +98,11 @@ pub fn spread(count: usize) -> Vec<String> {
         capacity *= DIGITS.len() as u128;
     }
     (0..count)
-        .map(|i| encode(capacity * (i as u128 + 1) / (count as u128 + 1), width))
+        .map(|i| {
+            let value = capacity * (i as u128 + 1) / (count as u128 + 1);
+            // Never ending in the lowest digit: nothing fits between "1" and "10".
+            encode(if value.is_multiple_of(DIGITS.len() as u128) { value + 1 } else { value }, width)
+        })
         .collect()
 }
 
@@ -196,5 +200,16 @@ mod tests {
     fn keys_stay_short_enough_to_read() {
         let keys = spread(1000);
         assert!(keys.iter().all(|k| k.len() <= 2), "{}", keys[0]);
+    }
+
+    // "1" and "10" have nothing between them, so a key ending in the lowest digit must never
+    // be handed out: its neighbour from `between` can be the same key without it.
+    #[test]
+    fn a_spread_key_leaves_room_below_it_for_any_neighbour() {
+        for count in [62usize, 100, 4000] {
+            for key in spread(count) {
+                assert!(!key.ends_with('0'), "count {count}: {key}");
+            }
+        }
     }
 }
