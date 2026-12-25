@@ -58,7 +58,10 @@ ThemeData ymemoTheme(Brightness brightness) {
         style: FilledButton.styleFrom(
           backgroundColor: const Color(0xFFE2C22A),
           foregroundColor: const Color(0xFF3A3208),
-          textStyle: const TextStyle(fontWeight: FontWeight.w700),
+          // The whole style: it stands in for the theme's, so what is left out here comes
+          // from the system, its font included.
+          textStyle: const TextStyle(
+              fontFamily: 'Pretendard', fontSize: 14, height: 1.43, fontWeight: FontWeight.w700),
         ),
       ),
       // The + in the app's gold, in both modes. Material's primary container is a dim olive in
