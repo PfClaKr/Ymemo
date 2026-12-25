@@ -50,6 +50,8 @@ pub struct Syncthing {
     /// answering froze the whole app for as long as it stayed stuck — ureq's own default
     /// has no timeout at all.
     agent: ureq::Agent,
+    /// Our own device id, once known; see `device_id`.
+    my_id: std::sync::OnceLock<String>,
     /// The waiting devices in the order they were first seen; see `pending_devices`.
     pending_seen: std::sync::Mutex<Vec<String>>,
     /// Windows: the job object that kills the daemon when this process goes away. Nothing
@@ -174,6 +176,7 @@ impl Syncthing {
             agent: ureq::Agent::new_with_config(
                 ureq::Agent::config_builder().timeout_global(Some(REST_TIMEOUT)).build(),
             ),
+            my_id: Default::default(),
             pending_seen: Default::default(),
         };
 
@@ -254,26 +257,24 @@ impl Syncthing {
     /// the daemon it had spawned running. Reading a field out of the response proves both
     /// halves at once.
     fn ping(&self) -> Result<()> {
-        let mut res = self.agent.get(format!("{}/rest/system/status", self.base_url))
-            .header("X-API-Key", &self.api_key)
-            .call()?;
-        let status: serde_json::Value = res.body_mut().read_json()?;
-        if status["myID"].as_str().is_none_or(str::is_empty) {
-            bail!(t!("core.syncthing_no_my_id"));
-        }
-        Ok(())
+        self.device_id().map(drop)
     }
 
     /// This daemon's device id — the value a pairing QR carries.
+    ///
+    /// Asked for once: it never changes, and with no way out to the internet this call has
+    /// taken up to 14 seconds, on the desktop's UI thread.
     pub fn device_id(&self) -> Result<String> {
+        if let Some(id) = self.my_id.get() {
+            return Ok(id.clone());
+        }
         let mut res = self.agent.get(format!("{}/rest/system/status", self.base_url))
             .header("X-API-Key", &self.api_key)
             .call()?;
         let status: serde_json::Value = res.body_mut().read_json()?;
-        status["myID"]
-            .as_str()
-            .map(String::from)
-            .ok_or_else(|| anyhow!(t!("core.syncthing_no_my_id")))
+        let id = status["myID"].as_str().filter(|id| !id.is_empty());
+        let id = id.ok_or_else(|| anyhow!(t!("core.syncthing_no_my_id")))?;
+        Ok(self.my_id.get_or_init(|| id.to_string()).clone())
     }
 
     /// Whether the daemon is gone: a crash, or something that killed it. Nothing else says so,
@@ -412,9 +413,13 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("ymemo-vault-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
 
-        let st = Syncthing::spawn(&bin, &home).unwrap();
+        let mut st = Syncthing::spawn(&bin, &home).unwrap();
         let id = st.device_id().unwrap();
         assert!(!id.is_empty(), "empty device id");
+        // Known from here on without asking the daemon, which can take seconds to say it.
+        let key = std::mem::replace(&mut st.api_key, "refused".into());
+        assert_eq!(st.device_id().unwrap(), id);
+        st.api_key = key;
 
         st.ensure_folder("ymemo-vault", "Ymemo Vault", &folder).unwrap();
         st.ensure_folder("ymemo-vault", "Ymemo Vault", &folder).unwrap(); // idempotent
