@@ -233,12 +233,25 @@ fn heading_level(line: &str) -> usize {
     }
 }
 
-/// Keeps a heading's own text from being read as more markdown once it is wrapped in `**`.
-///
-/// Only the two characters that would close the wrapper early; everything else in the line is
-/// left as the user wrote it, so `# **already bold**` still reads as a heading.
+/// A heading's text, made ready to stand inside `**`: bold of its own is taken as said, since
+/// all of it is bold, and a lone `**` is kept as typed or it would close the wrapper.
 fn escape(text: &str) -> String {
-    text.replace('\\', "\\\\").replace("**", "\\*\\*")
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("**") {
+        out.push_str(&before.replace('\\', "\\\\"));
+        match after.split_once("**") {
+            Some((bold, then)) if !bold.is_empty() && bold.trim() == bold => {
+                out.push_str(&bold.replace('\\', "\\\\"));
+                rest = then;
+            }
+            _ => {
+                out.push_str("\\*\\*");
+                rest = after;
+            }
+        }
+    }
+    out + &rest.replace('\\', "\\\\")
 }
 
 #[cfg(test)]
@@ -353,6 +366,15 @@ mod tests {
     fn a_heading_cannot_break_out_of_its_own_wrapper() {
         let got = blocks("```\n# a ** b\n```");
         assert_eq!(got[0].text.to_string(), "**a \\*\\* b**");
+    }
+
+    /// Bold inside a heading, as pasted text often has it, showed its asterisks.
+    #[test]
+    fn bold_in_a_heading_is_not_written_out() {
+        assert_eq!(parts("```\n# **Title**\n```"), [("**Title**".to_string(), false)]);
+        assert_eq!(parts("```\n# 1. **a** and b\n```"), [("**1. a and b**".to_string(), false)]);
+        assert_eq!(escape("2 ** 3 ** 4"), "2 \\*\\* 3 \\*\\* 4");
+        assert_eq!(escape("a****b"), "a\\*\\*\\*\\*b");
     }
 
     /// A line Slint's markdown cannot read costs only itself.
