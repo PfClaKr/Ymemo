@@ -1077,7 +1077,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
         ),
       ),
     );
-    if (result == MemoEditScreen.deleteResult) return _deleteIdWithUndo(id);
+    if (result != null) return _deleteIdWithUndo(result);
     // Backing out without writing anything leaves the memo this created behind, and one
     // "New memo" row for every time anyone tapped the button and changed their mind.
     await _discardIfBlank(id);
@@ -1106,8 +1106,9 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
         ),
       ),
     );
-    // Deleting from the editor comes back here, where the undo can be offered.
-    if (result == MemoEditScreen.deleteResult) return _deleteIdWithUndo(memo.id);
+    // Deleting from the editor comes back here, where the undo can be offered. The id is the
+    // editor's: it may have moved the words to a new memo.
+    if (result != null) return _deleteIdWithUndo(result);
     await _reload();
   }
 

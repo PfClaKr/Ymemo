@@ -51,10 +51,6 @@ class MemoEditScreen extends StatefulWidget {
   /// does, so the same memo looks like the same memo on either device.
   final String color;
 
-  /// What the editor pops with when the memo is to be deleted; the list does the deleting,
-  /// because the list is where the undo can be offered.
-  static const deleteResult = 'delete';
-
   @override
   State<MemoEditScreen> createState() => _MemoEditScreenState();
 }
@@ -149,7 +145,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       await memoSetColor(id: _id, color: color);
       _savedColor = color;
     } catch (e) {
-      if (mounted) showError(context, e);
+      if (!mounted) return;
+      if (_color == color) _showColor(_savedColor);
+      showError(context, e);
     }
   }
 
@@ -207,7 +205,14 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       ),
     ));
     if (restored != true || !mounted) return;
-    final memo = (await memoList()).where((m) => m.id == _id).firstOrNull;
+    _writesSeen = null; // the next save looks at what was put back, whatever happens here
+    final FfiMemo? memo;
+    try {
+      memo = (await memoList()).where((m) => m.id == _id).firstOrNull;
+    } catch (e) {
+      if (mounted) showError(context, e);
+      return;
+    }
     if (memo == null || !mounted) return;
     _savedTitle = memo.title;
     _savedBody = memo.body;
@@ -491,27 +496,27 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       final photo =
           await sharedPicture(await picked.readAsBytes(), picked.name, picked.mimeType ?? '');
       final size = await decodeImageSize(photo.bytes);
-      await attachmentAdd(
-        memoId: _id,
-        data: photo.bytes,
-        name: photo.name,
-        mime: photo.mime,
-        widthPx: size?.width.toInt() ?? 0,
-        heightPx: size?.height.toInt() ?? 0,
-      );
+      await _inOrder(() async {
+        // Deleted on another device while the picture was being taken.
+        if (!await _mergeStored()) await _writeNew(_title.text, _body.text);
+        await attachmentAdd(
+          memoId: _id,
+          data: photo.bytes,
+          name: photo.name,
+          mime: photo.mime,
+          widthPx: size?.width.toInt() ?? 0,
+          heightPx: size?.height.toInt() ?? 0,
+        );
+      });
     } catch (e) {
       // Storage the vault cannot be written to: the core's message says which.
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return;
     }
-    final added = await attachmentList(memoId: _id);
-    if (!mounted) return;
+    await _reloadPhotos();
     // Select the new one: it has just landed somewhere on the note and moving it is the
     // next thing anyone does.
-    setState(() {
-      _photos = added;
-      if (added.isNotEmpty) _selectedPhoto = added.last.id;
-    });
+    if (mounted && _photos.isNotEmpty) setState(() => _selectedPhoto = _photos.last.id);
   }
 
   Future<void> _pickSource() async {
@@ -574,8 +579,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       if (exists) {
         await memoUpsert(id: _id, title: title, body: body);
       } else {
-        _id = await memoUpsert(title: title, body: body);
-        await memoSetColor(id: _id, color: _color);
+        await _writeNew(title, body);
       }
       _savedTitle = title;
       _savedBody = body;
@@ -587,12 +591,21 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     }
   }
 
+  /// Puts what is written here into a memo of its own: the one it was in has been deleted.
+  Future<void> _writeNew(String title, String body) async {
+    _id = await memoUpsert(title: title, body: body);
+    _savedTitle = title;
+    _savedBody = body;
+    await memoSetColor(id: _id, color: _color);
+    _savedColor = _color;
+  }
+
   bool _closing = false;
 
-  /// Saves and leaves, staying put when the save failed — except to delete the memo. Only
-  /// once: a second press of back while the first was still saving took the list with it, and
-  /// so did a lock that had already closed the editor.
-  Future<void> _close([String? result]) async {
+  /// Saves and leaves, staying put when the save failed — except to [delete] the memo, for
+  /// which it pops with the memo's id. Only once: a second press of back while the first was
+  /// still saving took the list with it, and so did a lock that had closed the editor.
+  Future<void> _close({bool delete = false}) async {
     if (_closing) return;
     _closing = true;
     final navigator = Navigator.of(context);
@@ -600,8 +613,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     _autosave?.cancel();
     _followTimer?.cancel();
     final saved = await _save();
-    if ((saved || result != null) && (route?.isCurrent ?? false)) {
-      navigator.pop(result);
+    if ((saved || delete) && (route?.isCurrent ?? false)) {
+      navigator.pop(delete ? _id : null);
     } else {
       _closing = false;
     }
@@ -687,8 +700,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                 } else if (action == 'share') {
                   // What is on screen, not what was last saved: the words being looked at.
                   await host.shareText(title: _title.text.trim(), text: _body.text);
-                } else if (action == MemoEditScreen.deleteResult) {
-                  await _close(MemoEditScreen.deleteResult);
+                } else if (action == 'delete') {
+                  await _close(delete: true);
                 }
               },
               // Icons, and delete in red, like the list's long-press sheet for the same memo.
@@ -712,7 +725,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                     ),
                   ),
                   PopupMenuItem(
-                    value: MemoEditScreen.deleteResult,
+                    value: 'delete',
                     child: ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(Icons.delete_outline, color: danger),
@@ -751,7 +764,10 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                   // Only a new one: on an existing memo the keyboard would cover half of what
                   // the user came back to read, and not when the photo picker is about to open
                   // over the top of it.
-                  autofocus: widget.title.isEmpty && widget.body.isEmpty && !widget.pickPhotoOnOpen,
+                  autofocus: widget.isNew &&
+                      widget.title.isEmpty &&
+                      widget.body.isEmpty &&
+                      !widget.pickPhotoOnOpen,
                 ),
               ),
               SizedBox(height: hideTitle ? 0 : 12),
