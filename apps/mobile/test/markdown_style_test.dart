@@ -180,6 +180,13 @@ void main() {
       expect(second.first.kind, CodeKind.comment);
     });
 
+    test('one very long line is coloured at once', () {
+      final line = '{"key": 12, "b": [true, null]}, ' * 6400; // 200 KB, as pasted JSON is
+      final took = Stopwatch()..start();
+      expect(runs(line, 'json').length, greaterThan(6400));
+      expect(took.elapsedMilliseconds, lessThan(2000));
+    });
+
     test('markup colours its tags and attributes', () {
       final got = runs('<b class="x">hi</b>', 'html');
       expect(got, contains(('<b', CodeKind.keyword)));

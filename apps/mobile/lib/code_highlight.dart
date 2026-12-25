@@ -216,13 +216,12 @@ class CodeScanner {
       plainFrom = to;
     }
 
+    // Matched in place: a copy of the rest at every letter made one long line take seconds.
     while (i < line.length) {
-      final rest = line.substring(i);
-
       if (_inBlock) {
         final close = syntax.blockComment![1];
-        final at = rest.indexOf(close);
-        final end = at < 0 ? line.length : i + at + close.length;
+        final at = line.indexOf(close, i);
+        final end = at < 0 ? line.length : at + close.length;
         runs.add(CodeRun(end - i, CodeKind.comment));
         _inBlock = at < 0;
         i = end;
@@ -231,11 +230,10 @@ class CodeScanner {
       }
 
       final block = syntax.blockComment;
-      if (block != null && rest.startsWith(block[0])) {
+      if (block != null && line.startsWith(block[0], i)) {
         flush(i);
-        final after = rest.substring(block[0].length);
-        final at = after.indexOf(block[1]);
-        final end = at < 0 ? line.length : i + block[0].length + at + block[1].length;
+        final at = line.indexOf(block[1], i + block[0].length);
+        final end = at < 0 ? line.length : at + block[1].length;
         runs.add(CodeRun(end - i, CodeKind.comment));
         _inBlock = at < 0;
         i = end;
@@ -243,7 +241,7 @@ class CodeScanner {
         continue;
       }
 
-      if (syntax.lineComment.any(rest.startsWith)) {
+      if (syntax.lineComment.any((p) => line.startsWith(p, i))) {
         flush(i);
         runs.add(CodeRun(line.length - i, CodeKind.comment));
         return runs;
@@ -270,7 +268,7 @@ class CodeScanner {
 
       // Markup: `<tag`, `</tag`. The name is whatever follows, not a word from a list.
       if (syntax.tags && ch == '<') {
-        final after = i + 1 + (rest.startsWith('</') ? 1 : 0);
+        final after = i + 1 + (line.startsWith('</', i) ? 1 : 0);
         final end = _wordEnd(line, after, (c) => _isLetter(c) || _isDigit(c) || c == '-' || c == ':');
         if (end > after) {
           flush(i);
