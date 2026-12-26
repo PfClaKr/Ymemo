@@ -119,7 +119,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             : _revisions.isEmpty
                 ? Center(child: Text(widget.strings.historyEmpty))
                 : ListView.builder(
-                    padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + bottomInset(context)),
+                    padding: pagePadding(context, side: 12, top: 12, bottom: 12),
                     itemCount: _revisions.length,
                     itemBuilder: (context, i) {
                       final revision = _revisions[i];

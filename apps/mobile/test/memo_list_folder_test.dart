@@ -151,6 +151,7 @@ void main() {
   testWidgets('every row of the long-press menu can be reached on a phone held sideways',
       (tester) async {
     tester.view.physicalSize = const Size(740, 340);
+    tester.view.padding = const FakeViewPadding(left: 40);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     vault.folders
@@ -164,6 +165,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 500));
 
+    // Nor is a row under the camera at the side.
+    expect(tester.getRect(find.byType(ListTile).first).left, greaterThanOrEqualTo(40));
     final delete = find.byIcon(Icons.delete_outline);
     await tester.ensureVisible(delete);
     await tester.pump();

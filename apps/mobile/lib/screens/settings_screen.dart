@@ -330,7 +330,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(s.settings)),
       body: ListView(
-        padding: EdgeInsets.fromLTRB(16, 4, 16, 16 + bottomInset(context)),
+        padding: pagePadding(context, top: 4),
         children: [
           _section(s.sectionGeneral, [
             // Language names stay untranslated: written in their own language they are findable

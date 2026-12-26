@@ -404,7 +404,7 @@ class _LockScreenState extends State<LockScreen> {
         body: Center(
           // Scrollable, because the recovery panel plus a keyboard is taller than a phone.
           child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + bottomInset(context)),
+            padding: pagePadding(context, side: 24, top: 24, bottom: 24, width: 400),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: !_probed

@@ -1293,7 +1293,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
           ),
         ],
       ),
-      body: Column(children: [
+      // Clear of what stands at the sides of a phone held sideways; the bottom is the list's.
+      body: SafeArea(top: false, bottom: false, child: Column(children: [
         if (_update != null)
           UpdateBanner(strings: widget.strings, release: _update!),
         // Find. Always on screen rather than behind a toolbar icon, the same call the
@@ -1418,7 +1419,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
             ),
           ),
         ),
-      ]),
+      ])),
       floatingActionButton: Padding(
         // Scaffold lifts the button off the bottom of the *window*, which edge to edge puts
         // behind the gesture bar.

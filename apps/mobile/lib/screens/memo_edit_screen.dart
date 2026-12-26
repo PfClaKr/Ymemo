@@ -757,7 +757,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
           ],
         ),
         body: Padding(
-          padding: EdgeInsets.fromLTRB(20, 4, 20, (hideTitle ? 4 : 16) + bottomInset(context)),
+          padding: pagePadding(context,
+              side: 20, top: 4, bottom: hideTitle ? 4 : 16, width: double.infinity),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [

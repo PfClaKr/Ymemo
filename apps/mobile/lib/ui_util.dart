@@ -1,6 +1,7 @@
 /// Small layout helpers shared by the screens.
 library;
 
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -16,6 +17,18 @@ import 'src/rust/api.dart' show FfiStrings;
 /// content still scrolls *under* the translucent bar, which is the point of edge to edge,
 /// but the last row can be scrolled clear of it instead of ending up underneath.
 double bottomInset(BuildContext context) => MediaQuery.paddingOf(context).bottom;
+
+/// A page's padding: clear of the gesture bar, and of the camera or the navigation bar at the
+/// side of a phone held sideways. Past [width] the rest is margin, so a tablet's fields and
+/// lines do not run from one edge to the other.
+EdgeInsets pagePadding(BuildContext context,
+    {double side = 16, double top = 0, double bottom = 16, double width = 640}) {
+  final bars = MediaQuery.paddingOf(context);
+  final spare = (MediaQuery.sizeOf(context).width - bars.horizontal - width) / 2;
+  final margin = math.max(side, spare);
+  return EdgeInsets.fromLTRB(
+      bars.left + margin, top, bars.right + margin, bars.bottom + bottom);
+}
 
 /// Says what went wrong, in the core's own words.
 void showError(BuildContext context, Object error) => ScaffoldMessenger.of(context)

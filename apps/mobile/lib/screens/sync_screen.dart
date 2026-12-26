@@ -373,7 +373,7 @@ class _SyncScreenState extends State<SyncScreen> {
       body: ListenableBuilder(
         listenable: widget.sync,
         builder: (context, _) => ListView(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset(context)),
+          padding: pagePadding(context, top: 16),
           children: [
             // Requests first: someone is standing at another device waiting for this tap.
             for (final request in widget.sync.pending) ...[

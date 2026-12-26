@@ -134,7 +134,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(s.securitySection)),
       body: ListView(
-        padding: EdgeInsets.fromLTRB(16, 8, 16, 16 + MediaQuery.paddingOf(context).bottom),
+        padding: pagePadding(context, top: 8),
         children: [
           _header(s.changePassword),
           Text(s.passwordHint, style: Theme.of(context).textTheme.bodySmall),
@@ -237,8 +237,7 @@ Future<void> showRecoveryCode(BuildContext context, FfiStrings strings, String c
             SliverFillRemaining(
               hasScrollBody: false,
               child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                    24, 24, 24, 24 + MediaQuery.paddingOf(context).bottom),
+                padding: pagePadding(context, side: 24, top: 24, bottom: 24),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
