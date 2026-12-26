@@ -90,8 +90,13 @@ pub(super) fn wire(
                 lan = MY_ID.with_borrow(Clone::clone).map(start_lan);
             }
             if let Some(Some(lan)) = lan.as_ref() {
-                // Show this device's current code in both windows.
-                let code = SharedString::from(lan.code());
+                // Show this device's current code in both windows, in two groups of three as
+                // the phone does: that is how it is read aloud across a room.
+                let code = lan.code();
+                let code = match code.split_at_checked(3) {
+                    Some((a, b)) if !b.is_empty() => SharedString::from(format!("{a} {b}")),
+                    _ => SharedString::from(code),
+                };
                 if let Some(w) = lock_w.upgrade() {
                     w.set_lan_pair_code(code.clone());
                 }

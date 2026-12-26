@@ -49,8 +49,10 @@ struct Waiting {
     connected_polls: u8,
 }
 
-/// Smallest window (logical px) that fits the pairing panel without scrolling.
-pub(crate) const PAIRING_MIN_SIZE: (f32, f32) = (360.0, 520.0);
+/// Smallest window (logical px) that fits the pairing panel without scrolling. Its width is
+/// the list's own least: growing wider moved the button that closes the panel out from under
+/// the pointer, and a second press opened the settings.
+pub(crate) const PAIRING_MIN_SIZE: (f32, f32) = (320.0, 560.0);
 
 /// Grows the window to at least `min` while a panel is open and shrinks it back on close,
 /// restoring the size from `saved` so a user-chosen size survives.

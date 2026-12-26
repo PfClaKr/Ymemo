@@ -107,10 +107,10 @@ export component LockWindow inherits Window {
         root.lock-news = "";
     }
     // Measured against what each panel draws, at the width beside it.
-    private property <length> panel-width: root.show-sync && root.sync-available ? 360px : 340px;
+    private property <length> panel-width: 340px;
     private property <length> panel-height:
         // With no sync daemon the panel is one line saying so, not a screenful of codes.
-        root.show-sync ? (root.sync-available ? 540px : 320px)
+        root.show-sync ? (root.sync-available ? 580px : 320px)
         : root.new-recovery-code != "" ? 245px
         : root.recovering ? (root.has-recovery ? 425px : 260px)
         : !root.vault-exists ? (root.creating ? 285px : 400px)
