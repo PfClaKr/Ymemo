@@ -556,7 +556,7 @@ pub fn mobile_strings() -> FfiStrings {
         recovery_hint: t!("mobile.recovery_hint"),
         recovery_present: t!("mobile.recovery_present"),
         recovery_prompt: t!("mobile.recovery_prompt"),
-        recovery_warning: t!("mobile.recovery_warning"),
+        recovery_warning: t!("ui.lock_code_warning"),
         reissue_recovery: t!("mobile.reissue_recovery"),
         reissue_warning: t!("mobile.reissue_warning"),
         reset_done: t!("msg.reset_done"),
@@ -1485,7 +1485,12 @@ pub fn lan_start() -> Result<String> {
     let device_id = with_sync(|st| st.device_id())?;
     let mut guard = lan_lock();
     if guard.is_none() {
-        *guard = Some(lan_pair::PairListener::start(device_id)?);
+        // In the user's words, the desktop's: it was "Address already in use (os error 98)".
+        let listener = lan_pair::PairListener::start(device_id).map_err(|e| {
+            diag!("no pairing code: {e}");
+            anyhow!(t!("ui.pair_lan_no_code"))
+        })?;
+        *guard = Some(listener);
     }
     Ok(guard.as_ref().expect("just started").code())
 }

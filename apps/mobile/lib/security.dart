@@ -38,12 +38,19 @@ class _SecurityScreenState extends State<SecurityScreen> {
 
   bool _hasRecovery = false;
   bool _busy = false;
+  bool _reveal = false;
+
+  /// Shortest new password accepted, from the core; 8 until it has answered.
+  int _minPassword = 8;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     _refreshRecovery();
+    passwordMinChars().then((min) {
+      if (mounted) setState(() => _minPassword = min);
+    }, onError: (_) {});
     // The button follows the fields, as on the desktop: pressing it over empty ones only
     // produced an error about a password nobody had typed yet.
     for (final c in [_current, _next, _confirm]) {
@@ -53,8 +60,28 @@ class _SecurityScreenState extends State<SecurityScreen> {
 
   void _fieldsChanged() => setState(() {});
 
+  bool get _tooShort => _next.text.characters.length < _minPassword;
+
   bool get _canChange =>
-      _current.text.isNotEmpty && _next.text.isNotEmpty && _confirm.text.isNotEmpty;
+      _current.text.isNotEmpty && !_tooShort && _confirm.text == _next.text;
+
+  /// What still stands in the way of the new password, said while it is typed as on the lock
+  /// screen: a rule until the second field is reached, a mistake from there on.
+  Widget? _newPasswordNote() {
+    final s = widget.strings;
+    final colors = Theme.of(context).colorScheme;
+    final repeated = _confirm.text.isNotEmpty;
+    if (_next.text.isNotEmpty && _tooShort) {
+      return _note(s.passwordTooShort, repeated ? colors.error : colors.onSurfaceVariant);
+    }
+    if (repeated && _confirm.text != _next.text) return _note(s.passwordMismatch, colors.error);
+    return null;
+  }
+
+  Widget _note(String text, Color color) => Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text(text, style: TextStyle(color: color)),
+      );
 
   @override
   void dispose() {
@@ -71,14 +98,6 @@ class _SecurityScreenState extends State<SecurityScreen> {
 
   Future<void> _changePassword() async {
     final s = widget.strings;
-    if (_next.text.characters.length < await passwordMinChars()) {
-      setState(() => _error = s.passwordTooShort);
-      return;
-    }
-    if (_next.text != _confirm.text) {
-      setState(() => _error = s.passwordMismatch);
-      return;
-    }
     setState(() {
       _busy = true;
       _error = null;
@@ -148,23 +167,32 @@ class _SecurityScreenState extends State<SecurityScreen> {
           const SizedBox(height: 8),
           TextField(
             controller: _next,
-            obscureText: true,
-            decoration: InputDecoration(labelText: s.newPassword),
+            obscureText: !_reveal,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              labelText: s.newPassword,
+              suffixIcon: ExcludeFocus(
+                child: IconButton(
+                  icon: Icon(_reveal ? Icons.visibility_off : Icons.visibility),
+                  tooltip: _reveal ? s.hidePassword : s.showPassword,
+                  onPressed: () => setState(() => _reveal = !_reveal),
+                ),
+              ),
+            ),
             textInputAction: TextInputAction.next,
           ),
           const SizedBox(height: 8),
           TextField(
             controller: _confirm,
-            obscureText: true,
+            obscureText: !_reveal,
+            autocorrect: false,
+            enableSuggestions: false,
             decoration: InputDecoration(labelText: s.confirmPassword),
             onSubmitted: (_) => _busy || !_canChange ? null : _changePassword(),
           ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(_error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
-            ),
+          if (_newPasswordNote() case final note?) note,
+          if (_error != null) _note(_error!, Theme.of(context).colorScheme.error),
           const SizedBox(height: 12),
           FilledButton(
             onPressed: _busy || !_canChange ? null : _changePassword,
@@ -199,6 +227,32 @@ class _SecurityScreenState extends State<SecurityScreen> {
               .titleMedium
               ?.copyWith(color: Theme.of(context).colorScheme.primary),
         ),
+      );
+}
+
+/// Copies `text` and says so on itself: the bar that said it lay over the page's only way out,
+/// and took the tap meant for it.
+class _CopyButton extends StatefulWidget {
+  const _CopyButton({required this.strings, required this.text});
+
+  final FfiStrings strings;
+  final String text;
+
+  @override
+  State<_CopyButton> createState() => _CopyButtonState();
+}
+
+class _CopyButtonState extends State<_CopyButton> {
+  bool _copied = false;
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton.icon(
+        onPressed: () async {
+          await Clipboard.setData(ClipboardData(text: widget.text));
+          if (mounted) setState(() => _copied = true);
+        },
+        icon: Icon(_copied ? Icons.check : Icons.copy),
+        label: Text(_copied ? widget.strings.copied : widget.strings.copy),
       );
 }
 
@@ -244,36 +298,29 @@ Future<void> showRecoveryCode(BuildContext context, FfiStrings strings, String c
                     Text(strings.recoveryWarning,
                         style: Theme.of(context).textTheme.bodyMedium),
                     const SizedBox(height: 20),
-                    SelectableText(
-                      // Four groups to a line, as the desktop shows it, so the code breaks between
-                      // groups rather than wherever the screen ran out. Whitespace is ignored when
-                      // a code is read back, so a copy of this works as well as the bare code.
-                      recoveryLines(code),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        // Monospace and wide-spaced: the alphabet already drops the characters
-                        // people confuse, and this is what keeps the rest apart when copying by
-                        // hand off a phone screen.
-                        fontFamily: 'monospace',
-                        fontSize: 20,
-                        letterSpacing: 2,
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+                        child: SelectableText(
+                          // Four groups to a line, as on the desktop, so it breaks between groups.
+                          // Whitespace is ignored when a code is read back.
+                          recoveryLines(code),
+                          textAlign: TextAlign.center,
+                          // Spaced, to keep the characters apart when copying by hand.
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 20,
+                            letterSpacing: 2,
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 20),
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        await Clipboard.setData(ClipboardData(text: code));
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                                content: Text(strings.copied),
-                                duration: const Duration(seconds: 1)),
-                          );
-                        }
-                      },
-                      icon: const Icon(Icons.copy),
-                      label: Text(strings.copy),
-                    ),
+                    _CopyButton(strings: strings, text: code),
                     const Spacer(),
                     FilledButton(
                       onPressed: () => Navigator.of(context).pop(),
