@@ -84,6 +84,8 @@ export component SecurityWindow inherits Window {
         root.new-pw = "";
         root.confirm-pw = "";
     }
+    // Opening the window puts the caret where the typing starts.
+    public function focus-first() { current-field.focus(); }
     // The button stays out of reach until the two new entries agree, which catches the
     // typo that would otherwise lock the user out of their own vault.
     private property <bool> can-change:
@@ -141,7 +143,7 @@ export component SecurityWindow inherits Window {
                         hint: Strings.ui_security_password_hint;
                         FieldLabel { text: Strings.ui_security_current_password; }
                         // Return walks down the three fields, as on the lock window.
-                        Field {
+                        current-field := Field {
                             input-type: InputType.password;
                             text <=> root.current-pw;
                             accepted => { new-field.focus(); }

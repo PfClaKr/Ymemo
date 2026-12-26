@@ -19,8 +19,15 @@ pub(crate) fn wire(ctx: &Ctx, settings_win: &SettingsWindow, win: &SecurityWindo
         settings_win.on_open_security(move || {
             touch(&ctx);
             let Some(w) = weak.upgrade() else { return };
-            reset_window(&ctx, &w);
-            present_dialog(&w, (400.0, 530.0), settings_weak.upgrade().as_ref().map(|s| s.window()));
+            // Already open, it only comes forward: emptied, it lost a code that is shown once.
+            let opening = !w.window().is_visible();
+            if opening {
+                reset_window(&ctx, &w);
+            }
+            present_dialog(&w, (400.0, 560.0), settings_weak.upgrade().as_ref().map(|s| s.window()));
+            if opening {
+                w.invoke_focus_first();
+            }
         });
     }
     {
@@ -84,8 +91,13 @@ pub(crate) fn wire(ctx: &Ctx, settings_win: &SettingsWindow, win: &SecurityWindo
     }
 }
 
-/// Empties the window and closes it: the vault it speaks for has been locked.
+/// Empties the window and closes it: the vault it speaks for has been locked. A code just
+/// issued stays until the user closes it: it is nowhere else, and the one before it is dead.
 pub(crate) fn close(ctx: &Ctx, win: &SecurityWindow) {
+    if win.window().is_visible() && !win.get_recovery_code().is_empty() {
+        win.invoke_clear_passwords();
+        return;
+    }
     reset_window(ctx, win);
     let _ = win.hide();
 }
