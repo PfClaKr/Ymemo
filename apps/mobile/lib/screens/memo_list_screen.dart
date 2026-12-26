@@ -572,7 +572,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
             iconColor: Theme.of(context).colorScheme.error,
             textColor: Theme.of(context).colorScheme.error,
             title: Text(s.delete),
-            subtitle: Text(s.deleteGroupHint),
+            subtitle: Prose(s.deleteGroupHint),
             onTap: () => Navigator.of(context).pop('delete'),
           ),
         ],

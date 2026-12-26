@@ -436,7 +436,7 @@ class _SyncScreenState extends State<SyncScreen> {
             style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
         if (_devices.isEmpty)
-          Text(widget.strings.noDevices,
+          Prose(widget.strings.noDevices,
               style: Theme.of(context).textTheme.bodySmall)
         else
           for (final device in _devices)
@@ -525,7 +525,7 @@ class _SyncScreenState extends State<SyncScreen> {
         if (_lanMessage ?? _lanError case final message?)
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Text(message,
+            child: Prose(message,
                 style: Theme.of(context).textTheme.bodySmall),
           ),
       ],
@@ -568,7 +568,7 @@ class _SyncScreenState extends State<SyncScreen> {
               style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
             ),
             const SizedBox(height: 12),
-            Text(s.pairVerify, style: Theme.of(context).textTheme.bodySmall),
+            Prose(s.pairVerify, style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 4),
             Center(
               child: Text(
@@ -582,7 +582,7 @@ class _SyncScreenState extends State<SyncScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            Text(s.pairRequestHint,
+            Prose(s.pairRequestHint,
                 style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 8),
             Row(
@@ -625,7 +625,7 @@ class _SyncScreenState extends State<SyncScreen> {
           ],
         ),
         const SizedBox(height: 8),
-        Text(s.pairWaitingHint, style: Theme.of(context).textTheme.bodySmall),
+        Prose(s.pairWaitingHint, style: Theme.of(context).textTheme.bodySmall),
         if ((_waitingCode ?? '').isNotEmpty) ...[
           const SizedBox(height: 12),
           Text(s.pairVerification,
@@ -659,7 +659,7 @@ class _SyncScreenState extends State<SyncScreen> {
   Widget _status(BuildContext context) {
     final sync = widget.sync;
     if (!sync.available) {
-      return Text(widget.strings.syncUnavailable);
+      return Prose(widget.strings.syncUnavailable);
     }
     if (sync.starting) {
       return Row(
@@ -730,7 +730,7 @@ class _SyncScreenState extends State<SyncScreen> {
           ],
         ),
         const SizedBox(height: 16),
-        Text(widget.strings.peerCodeHint,
+        Prose(widget.strings.peerCodeHint,
             style: Theme.of(context).textTheme.bodySmall),
         const SizedBox(height: 8),
         Row(

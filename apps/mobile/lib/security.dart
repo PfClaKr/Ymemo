@@ -80,7 +80,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
 
   Widget _note(String text, Color color) => Padding(
         padding: const EdgeInsets.only(top: 8),
-        child: Text(text, style: TextStyle(color: color)),
+        child: Prose(text, style: TextStyle(color: color)),
       );
 
   @override
@@ -156,7 +156,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
         padding: pagePadding(context, top: 8),
         children: [
           _header(s.changePassword),
-          Text(s.passwordHint, style: Theme.of(context).textTheme.bodySmall),
+          Prose(s.passwordHint, style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 12),
           TextField(
             controller: _current,
@@ -206,7 +206,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 4),
-          Text(s.recoveryHint, style: Theme.of(context).textTheme.bodySmall),
+          Prose(s.recoveryHint, style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 12),
           OutlinedButton.icon(
             onPressed: _busy ? null : _issueRecovery,
@@ -295,7 +295,7 @@ Future<void> showRecoveryCode(BuildContext context, FfiStrings strings, String c
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(strings.recoveryWarning,
+                    Prose(strings.recoveryWarning,
                         style: Theme.of(context).textTheme.bodyMedium),
                     const SizedBox(height: 20),
                     DecoratedBox(

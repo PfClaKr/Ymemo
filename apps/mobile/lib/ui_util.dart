@@ -30,6 +30,24 @@ EdgeInsets pagePadding(BuildContext context,
       bars.left + margin, top, bars.right + margin, bars.bottom + bottom);
 }
 
+/// [text] with Korean words kept whole at the end of a line. Broken between any two syllables,
+/// as text is laid out by default, a sentence ended with "니다." alone on the next line.
+String keepWords(String text) =>
+    text.replaceAllMapped(RegExp(r'(?<=\S)[가-힣]'), (m) => '\u2060${m[0]}');
+
+/// A sentence or more of the app's own words, read out as written and wrapped by the word.
+class Prose extends StatelessWidget {
+  const Prose(this.text, {super.key, this.style, this.textAlign});
+
+  final String text;
+  final TextStyle? style;
+  final TextAlign? textAlign;
+
+  @override
+  Widget build(BuildContext context) => Text(keepWords(text),
+      style: style, textAlign: textAlign, semanticsLabel: text);
+}
+
 /// Says what went wrong, in the core's own words.
 void showError(BuildContext context, Object error) => ScaffoldMessenger.of(context)
     .showSnackBar(SnackBar(content: Text(errorMessage(error))));
@@ -58,7 +76,7 @@ Future<bool> confirmAction(
   final answer = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      content: Text(message),
+      content: Prose(message),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context, false), child: Text(cancel)),
         FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(confirm)),

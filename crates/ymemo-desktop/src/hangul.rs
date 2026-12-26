@@ -56,6 +56,27 @@ pub(crate) fn for_slint(text: &str) -> String {
     out
 }
 
+/// Shorter than this, a string is a label or a title on one line and is left alone.
+const SENTENCE: usize = 24;
+
+/// One of the app's own strings, ready to draw: [`for_slint`], and in a sentence Korean words
+/// kept whole at the end of a line, which otherwise put "니다." alone on the next one.
+pub(crate) fn for_screen(text: &str) -> String {
+    if text.chars().count() < SENTENCE {
+        return for_slint(text);
+    }
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut in_word = false;
+    for c in text.chars() {
+        if in_word && ('가'..='힣').contains(&c) {
+            out.push('\u{2060}');
+        }
+        in_word = !c.is_whitespace();
+        out.push(c);
+    }
+    for_slint(&out)
+}
+
 /// Puts back together what [`for_slint`] took apart.
 ///
 /// The rename boxes are seeded from what is on screen, so text that went out decomposed comes
@@ -170,5 +191,17 @@ mod tests {
         // And the two syllables either side of the block are left alone.
         assert_eq!(for_slint("가"), "가");
         assert_eq!(for_slint("개"), "개");
+    }
+
+    /// Lines may end between words and nowhere inside one; a label is not touched.
+    #[test]
+    fn a_sentence_keeps_its_korean_words_whole() {
+        let shown = for_screen("하루에 한 번 GitHub에서 새 버전이 있는지 확인합니다.");
+        assert!(shown.contains("확\u{2060}인\u{2060}합\u{2060}니\u{2060}다."));
+        assert!(shown.contains("GitHub\u{2060}에"));
+        assert!(!shown.contains(" \u{2060}"));
+        assert_eq!(for_screen("새 메모"), "새 메모");
+        let english = "Closes the vault until the password is entered.";
+        assert_eq!(for_screen(english), english);
     }
 }

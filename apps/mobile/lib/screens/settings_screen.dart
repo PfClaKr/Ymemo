@@ -215,7 +215,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           void Function(int) onPick) =>
       ListTile(
         title: Text(label),
-        subtitle: Text(hint),
+        subtitle: Prose(hint),
         trailing: _numbers(choices, value, widget.strings.secondsUnit, onPick),
       );
 
@@ -363,23 +363,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
               value: _s.lockOnBackground,
               onChanged: (v) => _save(lockOnBackground: v),
               title: Text(s.lockOnBackground),
-              subtitle: Text(s.lockOnBackgroundHint),
+              subtitle: Prose(s.lockOnBackgroundHint),
             ),
             SwitchListTile(
               value: _s.biometricUnlock,
               onChanged: _setBiometric,
               title: Text(s.biometricUnlock),
-              subtitle: Text(s.biometricUnlockHint),
+              subtitle: Prose(s.biometricUnlockHint),
             ),
             ListTile(
               title: Text(s.unlockDays),
-              subtitle: Text(s.unlockDaysHint),
+              subtitle: Prose(s.unlockDaysHint),
               // The unit on every choice, 0 included, as the retention list does.
               trailing: _numbers(_dayChoices, _s.unlockDays, s.daysUnit, _setUnlockDays),
             ),
             ListTile(
               title: Text(s.securityTitle),
-              subtitle: Text(s.securityHint),
+              subtitle: Prose(s.securityHint),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(MaterialPageRoute(
                 builder: (_) => SecurityScreen(
@@ -390,7 +390,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             ListTile(
               title: Text(s.lockNow),
-              subtitle: Text(s.lockNowHint),
+              subtitle: Prose(s.lockNowHint),
               // No pop here. Locking already pops back to the root and swaps in the lock
               // screen; popping again would take the root with it and leave a black screen.
               onTap: widget.onLock,
@@ -402,13 +402,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // icon at the top of the list, and nothing in the section about syncing led to it.
             ListTile(
               title: Text(s.devicesTitle),
-              subtitle: Text(s.devicesHint),
+              subtitle: Prose(s.devicesHint),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => SyncButton.open(context, widget.strings, widget.sync),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Text(s.advancedHint, style: Theme.of(context).textTheme.bodySmall),
+              child: Prose(s.advancedHint, style: Theme.of(context).textTheme.bodySmall),
             ),
             // The three together are what decides how fast a change appears: the sending
             // device's watch delay plus the receiving one's pull interval. Splitting them
@@ -423,11 +423,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               value: _s.wifiOnlySync,
               onChanged: (v) => _save(wifiOnlySync: v),
               title: Text(s.wifiOnly),
-              subtitle: Text(s.wifiOnlyHint),
+              subtitle: Prose(s.wifiOnlyHint),
             ),
             ListTile(
               title: Text(s.keepVersions),
-              subtitle: Text(s.keepVersionsHint),
+              subtitle: Prose(s.keepVersionsHint),
               trailing: _numbers(_keepChoices, _s.keepVersionsDays, s.daysUnit,
                   (v) => _save(keepVersionsDays: v)),
             ),
@@ -437,14 +437,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _section(s.dataSection, [
             ListTile(
               title: Text(s.exportTitle),
-              subtitle: Text(s.exportHint),
+              subtitle: Prose(s.exportHint),
               trailing: TextButton(onPressed: _export, child: Text(s.exportButton)),
             ),
             // A phone has no file manager worth sending someone to, so the log is shown here
             // and offered for copying rather than pointed at.
             ListTile(
               title: Text(s.log),
-              subtitle: Text(s.logHint),
+              subtitle: Prose(s.logHint),
               trailing: TextButton(onPressed: _showLog, child: Text(s.logView)),
             ),
           ]),
@@ -475,7 +475,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               value: _s.updateCheck,
               onChanged: (v) => _save(updateCheck: v),
               title: Text(s.updateCheck),
-              subtitle: Text(s.updateCheckHint),
+              subtitle: Prose(s.updateCheckHint),
             ),
             // The version, and what the last check said about it; tapping asks again.
             FutureBuilder<String>(

@@ -428,7 +428,7 @@ class _LockScreenState extends State<LockScreen> {
     final colors = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: Text(text, style: TextStyle(color: wrong ? colors.error : colors.onSurfaceVariant)),
+      child: Prose(text, style: TextStyle(color: wrong ? colors.error : colors.onSurfaceVariant)),
     );
   }
 
@@ -445,7 +445,7 @@ class _LockScreenState extends State<LockScreen> {
         if (_notice != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 16),
-            child: Text(_notice!, textAlign: TextAlign.center),
+            child: Prose(_notice!, textAlign: TextAlign.center),
           ),
         Text(s.setupQuestion, style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 12),
@@ -471,7 +471,7 @@ class _LockScreenState extends State<LockScreen> {
         if (!_vaultExists)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: Text(
+            child: Prose(
               s.newVaultHint,
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
@@ -526,7 +526,7 @@ class _LockScreenState extends State<LockScreen> {
         if (_notice != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text(_notice!, textAlign: TextAlign.center),
+            child: Prose(_notice!, textAlign: TextAlign.center),
           ),
         const SizedBox(height: 16),
         // As wide as the field above it and as tall as a thumb: the one thing to press on
@@ -577,7 +577,7 @@ class _LockScreenState extends State<LockScreen> {
         Text(s.forgotPassword, style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 16),
         if (_hasRecovery) ...[
-          Text(s.recoveryPrompt, style: Theme.of(context).textTheme.bodyMedium),
+          Prose(s.recoveryPrompt, style: Theme.of(context).textTheme.bodyMedium),
           const SizedBox(height: 12),
           TextField(
             controller: _recoveryCode,
@@ -624,10 +624,10 @@ class _LockScreenState extends State<LockScreen> {
             child: Text(s.resetPassword),
           ),
         ] else
-          Text(s.noRecovery, style: Theme.of(context).textTheme.bodyMedium),
+          Prose(s.noRecovery, style: Theme.of(context).textTheme.bodyMedium),
         if (_error != null) _errorText(_error!),
         const Divider(height: 40),
-        Text(s.resetVaultHint, style: Theme.of(context).textTheme.bodySmall),
+        Prose(s.resetVaultHint, style: Theme.of(context).textTheme.bodySmall),
         const SizedBox(height: 12),
         // Two taps, and the second one says what it does. The first press only arms the
         // button; nothing is deleted until the confirmation is pressed — which is filled red,
@@ -717,7 +717,7 @@ class _SetupChoice extends StatelessWidget {
             children: [
               Text(title, style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 6),
-              Text(detail, style: Theme.of(context).textTheme.bodySmall),
+              Prose(detail, style: Theme.of(context).textTheme.bodySmall),
             ],
           ),
         ),
