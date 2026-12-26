@@ -166,8 +166,13 @@ fn reopen_desk(ctx: &Ctx) {
             let v = &*guard;
             match v.store().get(id) {
                 Ok(Some(m)) => m,
-                _ => {
+                Ok(None) => {
                     gone.push(id.clone());
+                    continue;
+                }
+                // Not deleted, only unreadable just now: its place and pin are kept.
+                Err(e) => {
+                    ymemo_core::diag!("could not read a note of the desk: {e}");
                     continue;
                 }
             }
