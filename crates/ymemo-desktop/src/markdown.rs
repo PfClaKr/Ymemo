@@ -33,12 +33,32 @@ use crate::NoteBlock;
 fn parsed(markdown: &str, font_size: f32) -> Option<NoteBlock> {
     let markdown = &crate::hangul::for_slint(markdown);
     Some(NoteBlock {
-        styled: slint::StyledText::from_markdown(markdown).ok()?,
+        styled: slint::StyledText::from_markdown(&as_meant(markdown)).ok()?,
         text: markdown.into(),
         code: false,
         lines: Default::default(),
         font_size,
     })
+}
+
+/// `markdown` made ready for Slint where commonmark reads a line as nobody writing a memo
+/// means it.
+fn as_meant(markdown: &str) -> String {
+    let lines: Vec<String> = markdown.lines().map(shown_label).collect();
+    lines.join("\n")
+}
+
+/// `[notice]: tomorrow` is the address of a link in commonmark, and drawn nowhere at all: with
+/// its bracket escaped it is the line that was typed.
+fn shown_label(line: &str) -> String {
+    let start = line.find(|c: char| !(c.is_whitespace() || c.is_ascii_digit() || "-*+.)".contains(c)));
+    let label = start.and_then(|at| line[at..].strip_prefix('[').map(|rest| (at, rest)));
+    match label {
+        Some((at, rest)) if rest.find(']').is_some_and(|end| rest[end..].starts_with("]:")) => {
+            format!("{}\\{}", &line[..at], &line[at..])
+        }
+        _ => line.to_string(),
+    }
 }
 
 /// One paragraph of a markdown region, as the blocks it takes to draw it.
@@ -430,5 +450,21 @@ mod tests {
         assert!(blocks("\n\n\n").is_empty());
         assert!(blocks("```\n\n```").is_empty());
     }
-}
 
+    /// Markdown reads `[a]: b` as the address of a link used elsewhere, and draws nothing.
+    #[test]
+    fn a_line_like_a_link_definition_is_still_drawn() {
+        for line in ["[공지]: 내일", "  [a]: b", "- [공지]: 내일", "말\n\n[a]: b", "1. [a]: b"] {
+            let drawn = drawn(line);
+            assert!(drawn.contains("]: "), "{line:?} came out as {drawn}");
+        }
+        // A link stays one, and code as it is.
+        assert!(!drawn("[a](http://b): c").contains("]("));
+        assert!(drawn("`x[a]: b`").contains("x[a]: b\""));
+    }
+
+    fn drawn(line: &str) -> String {
+        let blocks = blocks(&format!("```\n{line}\n```"));
+        format!("{:?}", blocks.iter().map(|b| b.styled.clone()).collect::<Vec<_>>())
+    }
+}
