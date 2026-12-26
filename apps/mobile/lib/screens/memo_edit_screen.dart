@@ -21,6 +21,21 @@ import '../ui_util.dart';
 import '../widgets/note_photo.dart';
 import 'history_screen.dart';
 
+/// How many blank lines of [style] a photo needs to stand in, [widthEmMilli] wide or as wide
+/// as it is; see [_MemoEditScreenState._rowsFor].
+int photoRows(FfiAttachment photo, TextStyle style, TextScaler scaler, [int? widthEmMilli]) {
+  final line = heightAsDrawn('X',
+      width: double.infinity,
+      base: style,
+      marker: Colors.transparent,
+      codeBackground: Colors.transparent,
+      textScaler: scaler);
+  final width = (widthEmMilli ?? photo.widthEmMilli) / 1000.0 * (style.fontSize ?? 14.0);
+  final ratio =
+      (photo.widthPx > 0 && photo.heightPx > 0) ? photo.heightPx / photo.widthPx : 1.0;
+  return line <= 0 ? 1 : max(1, (width * ratio / line).ceil());
+}
+
 /// Memo editor: title and body, saved on the way out.
 class MemoEditScreen extends StatefulWidget {
   const MemoEditScreen({
@@ -478,15 +493,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// How many blank lines a photo needs to stand in, at this screen's line height. Rounded up:
   /// a line of writing peeping out from under a picture reads as a bug where a sliver of blank
   /// paper reads as spacing.
-  int _rowsFor(FfiAttachment photo, [int? widthEmMilli]) {
-    final line = _writingHeight('X', double.infinity);
-    final width = (widthEmMilli ?? photo.widthEmMilli) / 1000.0 * (_bodyStyle.fontSize ?? 14.0);
-    final ratio = (photo.widthPx > 0 && photo.heightPx > 0)
-        ? photo.heightPx / photo.widthPx
-        : 1.0;
-    if (line <= 0) return 1;
-    return max(1, (width * ratio / line).ceil());
-  }
+  int _rowsFor(FfiAttachment photo, [int? widthEmMilli]) =>
+      photoRows(photo, _bodyStyle, MediaQuery.textScalerOf(context), widthEmMilli);
 
   /// Picks one photo from the gallery or camera.
   ///
@@ -495,6 +503,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// that size sets the display aspect ratio.
   Future<void> _addPhoto(ImageSource source) async {
     final messenger = ScaffoldMessenger.of(context);
+    final FfiAttachment added;
     final XFile? picked;
     try {
       picked = await Errand.run(() => ImagePicker().pickImage(source: source));
@@ -511,10 +520,10 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       final photo =
           await sharedPicture(await picked.readAsBytes(), picked.name, picked.mimeType ?? '');
       final size = await decodeImageSize(photo.bytes);
-      await OtherWrites.apart(() async {
+      added = await OtherWrites.apart(() async {
         // Deleted on another device while the picture was being taken.
         if (await _mergeStored() == false) await _writeNew(_title.text, _body.text);
-        await attachmentAdd(
+        return attachmentAdd(
           memoId: _id,
           data: photo.bytes,
           name: photo.name,
@@ -528,11 +537,25 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
       return;
     }
-    await _reloadPhotos();
-    // Select the new one: it has just landed somewhere on the note and moving it is the
-    // next thing anyone does.
-    if (mounted && _photos.isNotEmpty) setState(() => _selectedPhoto = _photos.last.id);
+    if (!mounted) return;
+    if (_body.text.trim().isEmpty) {
+      await _reloadPhotos();
+    } else {
+      // Among the words, at the caret or the end: lying on top it covered the first lines.
+      final atEnd = _caretLine() > '\n'.allMatches(_body.text).length;
+      await _movePhoto(added, intoWriting: true);
+      if (atEnd) _showEnd();
+    }
+    // Select the new one: moving or resizing it is the next thing anyone does.
+    if (mounted) setState(() => _selectedPhoto = added.id);
   }
+
+  /// Scrolls to the foot of the writing once what was added to it has been laid out.
+  void _showEnd() => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_bodyScrollCtl.hasClients) return;
+        _bodyScrollCtl.animateTo(_bodyScrollCtl.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+      });
 
   Future<void> _pickSource() async {
     final source = await showMenuSheet<ImageSource>(

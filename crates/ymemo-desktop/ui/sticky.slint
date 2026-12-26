@@ -51,6 +51,7 @@ component PhotoItem inherits Rectangle {
     // photo is no more draggable than one in the flow — the writing is what places it.
     in property <bool> in-writing: false;
     in property <length> place-y: 0px;
+    in property <length> place-x: 0px;
     private property <bool> placed: root.flow || root.in-writing;
     // x and y as a fraction of the note, and the width in px.
     callback place(float, float, length);
@@ -110,7 +111,7 @@ component PhotoItem inherits Rectangle {
 
     // Never fully off the note: a photo whose corner cannot be reached cannot be brought back.
     // In the flow there is nothing to clamp — the band around it decides where it goes.
-    x: root.placed ? 0px
+    x: root.placed ? root.place-x
         : Math.min(Math.max(root.photo.x-frac * root.canvas-w + root.dx, 0px),
             Math.max(root.canvas-w - root.w, 0px));
     y: root.in-writing ? root.place-y
@@ -582,6 +583,7 @@ export component StickyWindow inherits Window {
     // Read by Rust when a photo is put into the writing: where the caret is, and what a line
     // of this note measures, which is how much room the picture needs.
     out property <int> caret-byte: body.caret-byte;
+    out property <length> body-text-width: body.text-width;
     out property <int> anchor-byte: body.anchor-byte;
     out property <bool> body-has-focus: body.has-focus;
     out property <length> body-line-height: body.line-height;
@@ -1172,6 +1174,7 @@ export component StickyWindow inherits Window {
                     PhotoItem {
                         photo: photo;
                         in-writing: true;
+                        place-x: body-area.x + body.text-x;
                         place-y: body-area.y + body.text-y + body.scroll-y
                             + (photo.prefix == "" ? 0px : measure.preferred-height);
                         canvas-w: body.text-width;

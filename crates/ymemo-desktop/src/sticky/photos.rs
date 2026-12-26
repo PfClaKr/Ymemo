@@ -415,18 +415,53 @@ pub(super) fn attach_photo(memo_id: &str, pick: Result<PhotoPick, String>) {
         Ok(pick) => pick,
         Err(why) => return say(why),
     };
-    {
+    let attached = {
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
-        if let Err(e) = v.attach(memo_id, &pick.bytes, &pick.name, pick.mime, pick.width, pick.height)
-        {
+        v.attach(memo_id, &pick.bytes, &pick.name, pick.mime, pick.width, pick.height)
+    };
+    let photo = match attached {
+        Ok(photo) => photo,
+        Err(e) => {
             diag!("could not attach the photo: {e}");
             crate::list::report_write_failure(&e);
             return say(t!("msg.write_failed", error = e));
         }
-    }
+    };
     super::clear_notice(&ctx, memo_id);
     refresh_photos(&ctx, memo_id);
+    let window = ctx.stickies.borrow().get(memo_id).map(|entry| entry.window.clone_strong());
+    if let Some(w) = window {
+        put_among_the_words(&ctx, &w, &photo);
+    }
+}
+
+/// A new photo on a note with writing goes into it, at the caret or else at the end, and is
+/// scrolled to. Left where a photo lands on an empty note, it covered the first lines.
+fn put_among_the_words(ctx: &Ctx, w: &StickyWindow, photo: &ymemo_core::Attachment) {
+    let text = w.get_memo_text();
+    if text.trim().is_empty() {
+        return;
+    }
+    // No wider than the note: its room is as tall as the stored width makes it, and on a note
+    // of the usual size that was blank lines under the picture.
+    let fits = (f64::from(w.get_body_text_width()) / BODY_FONT_PX * 1000.0) as i64;
+    if fits < photo.width_em_milli {
+        if let Some(mut v) = ctx.vault_mut() {
+            if let Err(e) = v.set_attachment_layout(&photo.id, photo.x_permille, photo.y_permille, fits) {
+                diag!("could not fit the photo to the note: {e}");
+            }
+        }
+    }
+    // Zero is also what a caret that was never put anywhere reads as.
+    if w.get_caret_byte() <= 0 {
+        w.invoke_select_body(text.len() as i32, text.len() as i32);
+    }
+    let after = line_for_caret(&text, w.get_caret_byte().max(0) as usize) as usize;
+    let below: usize = text.split('\n').skip(after).map(|line| line.len() + 1).sum();
+    w.invoke_set_photo_flow(photo.id.as_str().into(), true);
+    let under = (w.get_memo_text().len() + 1).saturating_sub(below.max(1)) as i32;
+    w.invoke_select_body(under, under);
 }
 
 /// Which line a picture goes on when the caret is at byte offset `at`.

@@ -1121,6 +1121,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     _clearSearch();
     final messenger = ScaffoldMessenger.of(context);
     final color = widget.settings.value.defaultColor;
+    final style = Theme.of(context).textTheme.bodyLarge ?? const TextStyle(fontSize: 16);
+    final scaler = MediaQuery.textScalerOf(context);
     String? made;
     final String id;
     try {
@@ -1129,7 +1131,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       if (!_atRoot) await memoSetGroup(id: id, groupId: widget.groupId);
       if (photo != null) {
         final size = await decodeImageSize(photo.bytes);
-        await attachmentAdd(
+        final added = await attachmentAdd(
           memoId: id,
           data: photo.bytes,
           name: photo.name,
@@ -1137,6 +1139,14 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
           widthPx: size?.width.toInt() ?? 0,
           heightPx: size?.height.toInt() ?? 0,
         );
+        // Under the words it was shared with, not over them.
+        if (body.trim().isNotEmpty) {
+          body = await attachmentPlaceInWriting(
+            id: added.id,
+            afterLine: '\n'.allMatches(body).length + 1,
+            rows: photoRows(added, style, scaler),
+          );
+        }
       }
     } catch (e) {
       // Without this the button simply did nothing, which reads as a broken app rather

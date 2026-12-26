@@ -86,6 +86,19 @@ class _Vault implements RustLibApi {
         createdAt: 0);
   }
 
+  /// The line the last photo was put on in the writing.
+  int? placed;
+
+  @override
+  Future<String> crateApiAttachmentPlaceInWriting(
+      {required String id, required int afterLine, required int rows}) async {
+    placed = afterLine;
+    final memo = memos[photos.last]!;
+    final body = '${memo.body}\n${'\n' * rows}';
+    put(photos.last, memo.title, body);
+    return body;
+  }
+
   @override
   Future<List<FfiAttachment>> crateApiAttachmentList({required String memoId}) async => [];
 
@@ -330,7 +343,9 @@ void main() {
       }
     });
     expect(vault.photos, ['new']);
-    expect(vault.memos['new']!.body, 'milk\nbread');
     await tester.pumpAndSettle();
+    // Under the words, which it used to cover.
+    expect(vault.placed, 2);
+    expect(vault.memos['new']!.body, startsWith('milk\nbread\n\n'));
   });
 }
