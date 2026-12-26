@@ -851,13 +851,11 @@ pub fn memo_history(id: String) -> Result<Vec<FfiRevision>> {
                 // `created_at` is left out: it only moves when a deleted memo comes back, and
                 // listing it beside the fields the user actually changed is noise. So is every
                 // field there is, on the revision that made the memo.
-                changed: r
-                    .changed
-                    .iter()
-                    .filter(|f| *f != "created_at" && r.kind != RevisionKind::Created)
-                    .map(|f| field_label(f))
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                changed: if r.kind == RevisionKind::Created {
+                    String::new()
+                } else {
+                    changes(r, index.checked_sub(1).map(|before| &revisions[before]))
+                },
                 title: r.field("title").to_string(),
                 body: r.field("body").to_string(),
                 color: r.field("color").to_string(),
@@ -882,6 +880,20 @@ pub fn memo_restore(id: String, index: i32) -> Result<()> {
             .ok_or_else(|| anyhow!(t!("msg.history_gone")))?;
         v.restore(ymemo_core::history::Entity::Memo, &id, &revision)
     })
+}
+
+/// What a version changed, the writing last and with the line itself: "내용" alone was on
+/// every row of a memo's history. The desktop's window words it the same way.
+fn changes(r: &ymemo_core::history::Revision, before: Option<&ymemo_core::history::Revision>) -> String {
+    let named = |f: &&String| !["created_at", "body"].contains(&f.as_str());
+    let mut out: Vec<String> = r.changed.iter().filter(named).map(|f| field_label(f)).collect();
+    if r.changed.iter().any(|f| f == "body") {
+        let before = before.map_or("", |b| b.field("body"));
+        let line = ymemo_core::history::changed_line(before, r.field("body"));
+        let label = field_label("body");
+        out.push(line.map_or(label.clone(), |line| format!("{label}: {line}")));
+    }
+    out.join(", ")
 }
 
 /// A document field name in the user's language; the desktop's own labels.

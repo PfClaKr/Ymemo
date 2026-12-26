@@ -99,6 +99,23 @@ impl Revision {
     }
 }
 
+/// The first line that `after` has and `before` did not, for a list of versions to quote. When
+/// lines were only taken out, the first of those, behind a minus.
+pub fn changed_line(before: &str, after: &str) -> Option<String> {
+    const MAX: usize = 60;
+    let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+    let same_start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[same_start..], &new[same_start..]);
+    let same_end = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count();
+    let first = |lines: &[&str]| {
+        let mut changed = lines[..lines.len() - same_end].iter().map(|l| l.trim());
+        let line = changed.find(|l| !l.is_empty() && crate::title::fence_tag(l).is_none())?;
+        let cut: String = line.chars().take(MAX).collect();
+        Some(if cut.len() < line.len() { cut + "…" } else { cut })
+    };
+    first(new).or_else(|| Some(format!("− {}", first(old)?)))
+}
+
 /// The revisions of one entity, oldest first.
 ///
 /// Walks the document's changes in causal order and stops only at the ones that touched
@@ -241,5 +258,22 @@ fn scalar_to_string(s: &ScalarValue) -> Option<String> {
         ScalarValue::Uint(v) => Some(v.to_string()),
         ScalarValue::Boolean(v) => Some(v.to_string()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_is_told_by_the_first_line_that_changed() {
+        let line = changed_line;
+        assert_eq!(line("a\nb", "a\nb\n\n  c\nd").as_deref(), Some("c"));
+        assert_eq!(line("a\nb\nc", "a\nB\nc").as_deref(), Some("B"));
+        assert_eq!(line("a\nb\nc", "a\nc").as_deref(), Some("− b"));
+        assert_eq!(line("a\na", "a").as_deref(), Some("− a"));
+        assert_eq!(line("a", "```rust\na\n```"), None);
+        assert_eq!(line("a", "a"), None);
+        assert_eq!(line("", &"가".repeat(80)).unwrap().chars().count(), 61);
     }
 }

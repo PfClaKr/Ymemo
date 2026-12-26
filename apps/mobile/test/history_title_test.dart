@@ -29,6 +29,8 @@ void main() {
       home: HistoryScreen(strings: _Strings(), memoId: 'm', title: 'now', color: 'yellow'),
     ));
     await tester.pumpAndSettle();
+    // The versions first, not the writing of the newest one over them.
+    expect(find.text('Trip'), findsNothing);
     await tester.tap(find.byType(ListTile).at(1));
     await tester.pumpAndSettle();
     expect(find.text('Holiday'), findsOneWidget);

@@ -7,7 +7,7 @@
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
-use ymemo_core::history::{Entity, Revision, RevisionKind};
+use ymemo_core::history::{changed_line, Entity, Revision, RevisionKind};
 use ymemo_i18n::t;
 
 use crate::state::{touch, Ctx};
@@ -108,6 +108,7 @@ pub(crate) fn show(
 ) {
     *subject.borrow_mut() = Some((entity, id.to_string(), Vec::new()));
     win.set_status(SharedString::new());
+    win.set_of_folder(entity == Entity::Group);
     // Opened on the newest version, so the pane beside the list shows something straight away
     // — it used to open on a sentence asking for a click. Up and down step from there.
     win.set_selected(0);
@@ -158,7 +159,7 @@ fn refresh(ctx: &Ctx, win: &HistoryWindow, subject: &Subject, entity: Entity, id
         .iter()
         .enumerate()
         .rev()
-        .map(|(i, r)| row(i, r, entity, &device_id, i == newest))
+        .map(|(i, r)| row(i, r, i.checked_sub(1).map(|b| &revisions[b]), entity, &device_id, i == newest))
         .collect();
     win.set_revisions(ModelRc::new(VecModel::from(rows)));
     *subject.borrow_mut() = Some((entity, id.to_string(), revisions));
@@ -180,7 +181,14 @@ fn show_preview(win: &HistoryWindow) {
 /// One core revision as a display row. `current` is the newest one, which is what the memo
 /// already holds: putting it back would change nothing and only add a row, so it is marked
 /// rather than offered.
-fn row(index: usize, rev: &Revision, entity: Entity, this_device: &str, current: bool) -> RevisionRow {
+fn row(
+    index: usize,
+    rev: &Revision,
+    before: Option<&Revision>,
+    entity: Entity,
+    this_device: &str,
+    current: bool,
+) -> RevisionRow {
     let mut kind = match rev.kind {
         RevisionKind::Created => t!("ui.history_created"),
         RevisionKind::Edited => t!("ui.history_edited"),
@@ -193,12 +201,19 @@ fn row(index: usize, rev: &Revision, entity: Entity, this_device: &str, current:
     // is left out: it only moves when a deleted memo is brought back, and listing it beside
     // the fields the user actually changed is noise. So is every field there is, on the
     // revision that made the memo.
-    let changed: Vec<String> = rev
+    let mut changed: Vec<String> = rev
         .changed
         .iter()
         .filter(|f| *f != "created_at" && rev.kind != RevisionKind::Created)
+        .filter(|f| *f != "body")
         .map(|f| field_label(f))
         .collect();
+    // The writing last, with the line that changed: "내용" alone was on every row.
+    if rev.kind == RevisionKind::Edited && rev.changed.iter().any(|f| f == "body") {
+        let line = changed_line(before.map_or("", |b| b.field("body")), rev.field("body"));
+        let label = field_label("body");
+        changed.push(line.map_or(label.clone(), |line| format!("{label}: {line}")));
+    }
     let (heading, body) = match entity {
         Entity::Memo => {
             let (title, body) = (rev.field("title"), rev.field("body"));
@@ -280,7 +295,7 @@ mod tests {
             fields: [("body".to_string(), "감사 각".to_string())].into(),
             changed: Vec::new(),
         };
-        assert_eq!(row(0, &rev, Entity::Memo, "", false).body, "감사 각");
+        assert_eq!(row(0, &rev, None, Entity::Memo, "", false).body, "감사 각");
     }
 
     /// Making a memo sets every field it has; only an edit says which ones moved.
@@ -294,7 +309,7 @@ mod tests {
                 fields: [("body".to_string(), "a".to_string())].into(),
                 changed: vec!["title".to_string(), "body".to_string()],
             };
-            row(0, &rev, Entity::Memo, "", false).changed
+            row(0, &rev, None, Entity::Memo, "", false).changed
         };
         assert_eq!(changed(RevisionKind::Created), "");
         assert_ne!(changed(RevisionKind::Edited), "");

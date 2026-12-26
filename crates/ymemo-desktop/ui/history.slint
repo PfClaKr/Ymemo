@@ -45,6 +45,7 @@ export component HistoryWindow inherits Window {
 
     // What the history belongs to, for the heading.
     in property <string> subject;
+    in property <bool> of-folder;
     in property <[RevisionRow]> revisions;
     in property <string> status;
     // Selected row, as an index into `revisions`; -1 while nothing is chosen.
@@ -232,7 +233,9 @@ export component HistoryWindow inherits Window {
                         overflow: elide;
                     }
 
-                    if root.selected >= 0: Rectangle {
+                    // A folder has no writing: its empty page looked like one that had not loaded.
+                    if root.selected >= 0 && root.of-folder: Rectangle { vertical-stretch: 1; }
+                    if root.selected >= 0 && !root.of-folder: Rectangle {
                         vertical-stretch: 1;
                         // On the note's own paper, the way the phone shows it: a version is
                         // recognised by what it looked like, and the raw markup on a dark

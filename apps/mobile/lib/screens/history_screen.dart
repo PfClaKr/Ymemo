@@ -57,13 +57,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Future<void> _load() async {
     try {
       final revisions = await memoHistory(id: widget.memoId);
-      // The newest open from the start, as the desktop window opens on it: the screen
-      // otherwise began as a column of closed dates.
+      // Closed, each row saying what it changed: the newest is what the memo already says,
+      // and open it pushed the versions somebody came for off the screen. A lone one opens.
       if (mounted) {
         setState(() {
           _revisions = revisions;
           _loading = false;
-          _selected ??= revisions.isEmpty ? null : 0;
+          _selected ??= revisions.length == 1 ? 0 : null;
         });
       }
     } catch (e) {
@@ -151,6 +151,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 ]
                                     .where((part) => part.isNotEmpty)
                                     .join(' · '),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(color: ink.withValues(alpha: 0.75)),
                               ),
                               // Tapping opens the version in place. A phone has no room for
