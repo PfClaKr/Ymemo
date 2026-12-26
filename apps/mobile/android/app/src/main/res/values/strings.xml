@@ -7,29 +7,29 @@
      Everything else the widgets show is memo content and comes from the snapshot the app
      publishes, which is already in the app's language. Korean is in values-ko/. -->
 <resources>
-    <string name="widget_quick_label">Ymemo quick note</string>
-    <string name="widget_quick_description">A write bar on the home screen: one tap and the keyboard is up.</string>
-    <string name="widget_quick_hint">Jot something down</string>
+    <string name="widget_quick_label">Ymemo quick memo</string>
+    <string name="widget_quick_description">Start a memo from the home screen with one tap.</string>
+    <string name="widget_quick_hint">Write a quick memo</string>
 
-    <string name="widget_note_label">Ymemo sticky</string>
+    <string name="widget_note_label">Ymemo sticky memo</string>
     <string name="widget_note_description">Keeps one memo on the home screen, in its own color.</string>
 
-    <string name="widget_list_label">Ymemo memos</string>
-    <string name="widget_list_description">Your folders and your most recent memos, tap to open.</string>
+    <string name="widget_list_label">Ymemo memo list</string>
+    <string name="widget_list_description">Shows your folders and recent memos. Tap one to open it.</string>
 
     <string name="widget_empty">No memos yet</string>
-    <string name="widget_locked">Locked — tap to unlock</string>
+    <string name="widget_locked">Locked. Tap to unlock</string>
     <string name="widget_untitled">Untitled</string>
 
     <string name="widget_new_memo">New memo</string>
     <string name="widget_photo_memo">New memo with a photo</string>
     <string name="widget_edit">Edit</string>
-    <string name="widget_pick">Show another memo</string>
+    <string name="widget_pick">Choose another memo</string>
 
     <string name="widget_configure_title">Which memo should this show?</string>
     <string name="widget_configure_recent">Most recently edited</string>
-    <string name="widget_configure_recent_hint">Follows whatever you wrote last</string>
-    <string name="widget_configure_empty">Open Ymemo and unlock it, then add the widget again.</string>
+    <string name="widget_configure_recent_hint">Always shows the memo you wrote last</string>
+    <string name="widget_configure_empty">Open and unlock Ymemo, then add the widget again.</string>
 
     <!-- What the share sheet calls this app's "save as a new memo" target. -->
     <string name="share_label">Ymemo</string>
@@ -42,7 +42,7 @@
     <string name="widget_list_settings">Widget settings</string>
     <string name="widget_list_configure_title">What should this widget show?</string>
     <string name="widget_list_configure_source">Memos</string>
-    <string name="widget_list_configure_locked">Open Ymemo and unlock it to choose a folder. The background and the opacity can be set now.</string>
+    <string name="widget_list_configure_locked">Open and unlock Ymemo to choose a folder. You can set the background and opacity now.</string>
     <string name="widget_list_configure_everything">Everything</string>
     <string name="widget_list_configure_pick">Memos I pick</string>
     <string name="widget_list_configure_background">Background</string>
@@ -50,8 +50,8 @@
     <string name="widget_list_configure_opacity">Opacity</string>
     <string name="widget_list_configure_percent">%1$d%%</string>
     <string name="widget_list_configure_done">Done</string>
-    <string name="widget_list_configure_preview_row">A memo</string>
-    <string name="widget_list_configure_preview_row2">and the line under it</string>
+    <string name="widget_list_configure_preview_row">Memo title</string>
+    <string name="widget_list_configure_preview_row2">The text under the title</string>
 
     <string name="widget_color_yellow">Yellow</string>
     <string name="widget_color_pink">Pink</string>
@@ -60,5 +60,5 @@
     <string name="widget_color_purple">Purple</string>
 
     <!-- When a shared picture or text file cannot be taken in. -->
-    <string name="share_failed">What was shared could not be read</string>
+    <string name="share_failed">Could not read what was shared</string>
 </resources>
