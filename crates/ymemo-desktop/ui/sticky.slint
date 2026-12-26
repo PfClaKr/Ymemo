@@ -239,7 +239,8 @@ component PhotoItem inherits Rectangle {
         y: 3px;
         width: 18px;
         height: 18px;
-        enabled: root.active;
+        // Nothing to save until the picture itself has arrived.
+        enabled: root.active && !root.photo.missing;
         accessible-role: button;
         accessible-label: Strings.ui_sticky_photo_save;
         clicked => { root.save(); }
@@ -281,7 +282,7 @@ component PhotoItem inherits Rectangle {
             stroke-width: 1.6px;
         }
     }
-    if root.active: Rectangle {
+    if save-ta.enabled: Rectangle {
         x: save-ta.x;
         y: save-ta.y;
         width: save-ta.width;
