@@ -1,6 +1,7 @@
 //! The folder tree: turning a flat list of groups into something safe to draw, whatever
 //! two devices re-parenting at once left behind.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use crate::Group;
@@ -23,9 +24,43 @@ pub fn group_children(groups: &[Group]) -> HashMap<String, Vec<Group>> {
         out.entry(parent).or_default().push(g.clone());
     }
     for children in out.values_mut() {
-        children.sort_by_cached_key(|g| (g.name.to_lowercase(), g.name.clone(), g.id.clone()));
+        children.sort_by(by_name);
     }
     out
+}
+
+/// How folders are listed: by name, whatever its case, with the numbers in it in order, so
+/// "Week 2" comes before "Week 10". Two of one name keep their places across a rebuild.
+pub fn by_name(a: &Group, b: &Group) -> Ordering {
+    natural(&a.name.to_lowercase(), &b.name.to_lowercase())
+        .then_with(|| a.name.cmp(&b.name))
+        .then_with(|| a.created_at.cmp(&b.created_at))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+fn natural(mut a: &str, mut b: &str) -> Ordering {
+    // A run of digits by its value, whatever its length: fewer digits is less.
+    fn number(s: &str) -> Option<((usize, &str), &str)> {
+        let end = s.bytes().take_while(u8::is_ascii_digit).count();
+        let digits = s[..end].trim_start_matches('0');
+        (end > 0).then_some(((digits.len(), digits), &s[end..]))
+    }
+    loop {
+        let (left, right);
+        if let (Some((x, after_x)), Some((y, after_y))) = (number(a), number(b)) {
+            if x != y {
+                return x.cmp(&y);
+            }
+            (left, right) = (after_x, after_y);
+        } else {
+            let (mut x, mut y) = (a.chars(), b.chars());
+            match (x.next(), y.next()) {
+                (Some(p), Some(q)) if p == q => (left, right) = (x.as_str(), y.as_str()),
+                (p, q) => return p.cmp(&q),
+            }
+        }
+        (a, b) = (left, right);
+    }
 }
 
 /// True when the ancestor chain reaches the top level; false on a cycle or missing parent.
@@ -96,6 +131,13 @@ mod tests {
             store.upsert_group(g).unwrap();
         }
         assert_eq!(names(&store.list_groups().unwrap()), "apple Banana Zebra 가");
+    }
+
+    #[test]
+    fn numbers_in_a_name_are_in_order() {
+        let mut names = ["주 10", "주 2", "주", "주 02 b", "10", "9", "주 2 a", "a1b10", "a1b9"];
+        names.sort_by(|a, b| natural(a, b).then_with(|| a.cmp(b)));
+        assert_eq!(names, ["9", "10", "a1b9", "a1b10", "주", "주 2", "주 2 a", "주 02 b", "주 10"]);
     }
 
     #[test]

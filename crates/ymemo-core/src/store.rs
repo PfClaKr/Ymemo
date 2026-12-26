@@ -406,14 +406,14 @@ impl Store {
         Ok(())
     }
 
-    /// All groups, sorted by name; two of one name keep their places across a rebuild.
+    /// All groups, in the order [`crate::groups::by_name`] lists them.
     pub fn list_groups(&self) -> Result<Vec<Group>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, parent_id, color, created_at, updated_at FROM groups
-             ORDER BY name COLLATE NOCASE, name, created_at, id",
+            "SELECT id, name, parent_id, color, created_at, updated_at FROM groups",
         )?;
-        let rows = stmt.query_map([], row_to_group)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut groups = stmt.query_map([], row_to_group)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        groups.sort_by(crate::groups::by_name);
+        Ok(groups)
     }
 
     /// Empties the removed-device table, so materializing it is a rebuild rather than a merge.
