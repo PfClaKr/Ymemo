@@ -1070,11 +1070,11 @@ export component ListWindow inherits Window {
                     // Nothing, rather than a lone "…", when the title needs the line: see
                     // `preview-fits` on the row.
                     if root.coloring-id != row.id && root.editing-id != row.id && row.has-snippet
-                        && row-box.preview-fits: Rectangle {
+                        && row-box.preview-fits: quote-box := Rectangle {
                         horizontal-stretch: 1;
-                        // StyledText has no ellipsis; the snippet is short and this cuts the rest.
+                        // StyledText has no ellipsis: this cuts the rest, and the fade says so.
                         clip: true;
-                        StyledText {
+                        quoted := StyledText {
                             x: 8px;
                             width: 100000px;
                             height: parent.height;
@@ -1082,6 +1082,12 @@ export component ListWindow inherits Window {
                             default-font-size: 12px;
                             default-color: #8d8778;
                             vertical-alignment: center;
+                        }
+                        if quoted.preferred-width > quote-box.width - 8px: Rectangle {
+                            x: parent.width - self.width;
+                            width: 28px;
+                            background: @linear-gradient(90deg, #2e2b2700 0%,
+                                ta.has-hover ? #43403d : #2e2b27 100%);
                         }
                     }
                     if root.coloring-id != row.id && root.editing-id != row.id && row.preview != ""

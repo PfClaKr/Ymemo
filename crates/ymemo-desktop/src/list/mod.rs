@@ -504,7 +504,7 @@ pub(crate) fn memo_row(memo: &Memo, depth: i32, has_photo: bool) -> ListRow {
         child_count: 0,
         has_photo,
         folder: SharedString::new(),
-        preview: SharedString::from(crate::hangul::for_slint(&preview_of(memo, &title))),
+        preview: SharedString::from(crate::hangul::for_slint(&preview_of(memo))),
         when: SharedString::from(crate::hangul::for_slint(&relative_time(
             memo.updated_at,
             chrono::Local::now(),
@@ -519,9 +519,10 @@ pub(crate) fn memo_row(memo: &Memo, depth: i32, has_photo: bool) -> ListRow {
 /// when the match is only in the title, which the row already shows.
 fn with_snippet(row: ListRow, memo: &Memo, needle: &str) -> ListRow {
     let title = crate::sticky::display_title(memo);
-    // The title's own line again only where the title was cut short of the match.
-    let found = search_snippet(after_title(memo, &title), needle)
-        .or_else(|| (!holds(&title, needle)).then(|| search_snippet(&memo.body, needle))?);
+    // The title's own line again only where the match is too far along it to be in sight.
+    let in_sight: String = title.chars().take(40).collect();
+    let found = search_snippet(after_title(memo).0, needle)
+        .or_else(|| (!holds(&in_sight, needle)).then(|| search_snippet(&memo.body, needle))?);
     let Some(markdown) = found else { return row };
     let markdown = crate::hangul::for_slint(&markdown);
     match slint::StyledText::from_markdown(&markdown) {
@@ -611,39 +612,56 @@ fn escape_markdown(text: &str) -> String {
 }
 
 /// The writing after the line a memo's title was taken from, or all of it when the title is
-/// one of its own.
-fn after_title<'a>(memo: &'a Memo, title: &str) -> &'a str {
+/// one of its own; and whether it starts inside a block of code, one that names a language.
+fn after_title(memo: &Memo) -> (&str, Fence) {
     let mut rest = memo.body.as_str();
+    let mut fence = None;
     while !rest.is_empty() {
         let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
         rest = after;
         let line = line.trim();
-        if line.is_empty() || fence_tag(line).is_some() {
+        if line.is_empty() || past_fence(line, &mut fence) {
             continue;
         }
         let named = line.trim_start_matches('#').trim();
-        let title = title.trim();
-        let derived = crate::sticky::derive_title(&memo.body);
-        let taken = memo.title.trim().is_empty()
-            || (!title.is_empty() && (named == title || derived.trim() == title));
-        return if taken { after } else { &memo.body };
+        let title = memo.title.trim();
+        let taken = title.is_empty()
+            || named == title
+            || crate::sticky::derive_title(&memo.body).trim() == title;
+        return if taken { (after, fence) } else { (&memo.body, None) };
     }
-    rest
+    (rest, fence)
+}
+
+/// The block a line is in: `Some(true)` for code, `Some(false)` for a bare fence, whose
+/// writing is markdown.
+type Fence = Option<bool>;
+
+/// Whether `line` is a fence, having gone in or out of its block if so.
+fn past_fence(line: &str, fence: &mut Fence) -> bool {
+    let Some(tag) = fence_tag(line) else { return false };
+    *fence = if fence.is_some() { None } else { Some(!tag.is_empty()) };
+    true
 }
 
 /// The writing after a memo's title, on one line: what tells two notes called "회의" apart.
-/// Fence lines are skipped: they are markup, not writing.
-fn preview_of(memo: &Memo, title: &str) -> String {
+/// Fence lines are skipped: they are markup, not writing. Code is quoted as it is.
+fn preview_of(memo: &Memo) -> String {
     let mut out = String::new();
-    for line in after_title(memo, title).lines() {
+    let (rest, mut fence) = after_title(memo);
+    for line in rest.lines() {
         let line = line.trim();
-        if line.is_empty() || fence_tag(line).is_some() {
+        if line.is_empty() || past_fence(line, &mut fence) {
             continue;
         }
         if !out.is_empty() {
             out.push(' ');
         }
-        out.push_str(&plain_line(line));
+        if fence == Some(true) {
+            out.push_str(line);
+        } else {
+            out.push_str(&plain_line(line));
+        }
         if out.chars().count() >= 80 {
             break;
         }
@@ -659,8 +677,35 @@ fn plain_line(line: &str) -> String {
         .iter()
         .find_map(|m| line.strip_prefix(m))
         .unwrap_or(line);
-    let line = line.replace("**", "").replace("__", "").replace('`', "");
+    let line = unwrap_double(&unwrap_double(line, '*'), '_').replace('`', "");
     unwrap_emphasis(&unwrap_emphasis(&line, '*'), '_')
+}
+
+/// `**word**` as `word`: a pair around something, so `2**10` keeps its stars. Underscores are
+/// read as a pair only at the ends of words. **Same rule as `_unwrapDouble` on the phone.**
+fn unwrap_double(line: &str, mark: char) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let pair = |i: usize| chars.get(i) == Some(&mark) && chars.get(i + 1) == Some(&mark);
+    let space = |i: usize| chars.get(i).is_none_or(|c| c.is_whitespace());
+    let word = |c: Option<&char>| {
+        mark == '_' && c.is_some_and(|c| c.is_alphanumeric() || *c == mark)
+    };
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if pair(i) && !space(i + 2) && !word(i.checked_sub(1).and_then(|p| chars.get(p))) {
+            let close = (i + 3..chars.len())
+                .find(|&at| pair(at) && !space(at - 1) && !word(chars.get(at + 2)));
+            if let Some(close) = close {
+                out.extend(&chars[i + 2..close]);
+                i = close + 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 /// `*word*` as `word`, for one marker: the single-character emphasis the double-character
@@ -853,16 +898,16 @@ mod tests {
     #[test]
     fn the_preview_is_what_follows_the_title() {
         let memo = Memo::new("", "장보기\n- 우유\n\n```\n- 계란\n```");
-        assert_eq!(preview_of(&memo, "장보기"), "우유 계란");
+        assert_eq!(preview_of(&memo), "우유 계란");
         let titled = Memo::new("회의", "결정 사항\n배포는 금요일");
-        assert_eq!(preview_of(&titled, "회의"), "결정 사항 배포는 금요일");
+        assert_eq!(preview_of(&titled), "결정 사항 배포는 금요일");
         // Beginning with the title's word does not make a line the title.
         let titled = Memo::new("회의", "회의실 예약하기\n2층");
-        assert_eq!(preview_of(&titled, "회의"), "회의실 예약하기 2층");
+        assert_eq!(preview_of(&titled), "회의실 예약하기 2층");
         // One the title was cut from is.
         let long = "가".repeat(60);
         let cut = Memo::new(crate::sticky::derive_title(&long), format!("{long}\n다음"));
-        assert_eq!(preview_of(&cut, &cut.title), "다음");
+        assert_eq!(preview_of(&cut), "다음");
     }
 
     /// A single-mark pair that wraps a word goes, as `**` already did; one that is part of the
@@ -875,6 +920,27 @@ mod tests {
         assert_eq!(plain_line("snake_case_name"), "snake_case_name");
         assert_eq!(plain_line("a * b * c"), "a * b * c");
         assert_eq!(plain_line("*unclosed"), "*unclosed");
+        assert_eq!(plain_line("**굵게**는 __밑줄__"), "굵게는 밑줄");
+        assert_eq!(plain_line("2**10 = 1024"), "2**10 = 1024");
+        assert_eq!(plain_line("a__b__c"), "a__b__c");
+    }
+
+    /// Nothing in code is markup, the block the title came out of included.
+    #[test]
+    fn code_is_previewed_as_it_is_written() {
+        let memo = Memo::new("", "```python\nclass A:\n    def __init__(self):\n    # `x`\n```\n**끝**");
+        assert_eq!(preview_of(&memo), "def __init__(self): # `x` 끝");
+    }
+
+    /// The row cuts a long first line where it runs out of room, and says that it did.
+    #[test]
+    fn a_title_taken_from_the_writing_is_the_whole_line() {
+        let long = "가".repeat(60);
+        for title in [String::new(), crate::sticky::derive_title(&long)] {
+            let row = memo_row(&Memo::new(title, format!("{long}\n다음")), 0, false);
+            assert_eq!(row.title.chars().count(), 60);
+            assert_eq!(row.preview, "다음");
+        }
     }
 
     use std::cell::{Cell, RefCell};

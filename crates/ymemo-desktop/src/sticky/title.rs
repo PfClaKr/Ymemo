@@ -19,9 +19,12 @@ pub(crate) fn derive_title(text: &str) -> String {
 /// What a memo is called on screen: its title, or the first line of its writing when it has
 /// none — a memo written on the phone with the title field left blank. The stored title is
 /// left alone; the list, a note's title bar and its history all read the memo this way.
+///
+/// A title taken from the writing is shown as the whole line, for the row to cut where it runs
+/// out of room: stopped at forty letters it ended mid-word with nothing to say so.
 pub(crate) fn display_title(memo: &Memo) -> String {
-    if memo.title.trim().is_empty() {
-        derive_title(&memo.body)
+    if memo.title.trim().is_empty() || memo.title == derive_title(&memo.body) {
+        title_line(&memo.body).chars().take(200).collect()
     } else {
         memo.title.clone()
     }

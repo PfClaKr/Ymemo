@@ -739,7 +739,10 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
                       child: Text(rowTitle(memo, widget.strings.newMemo),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                          // One with no writing has no name, only a word in its place.
+                          style: rowTitle(memo, '').isEmpty
+                              ? TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)
+                              : const TextStyle(fontWeight: FontWeight.w600)),
                     ),
                     // A memo with a picture on it says so. It matters most for the memo with
                     // nothing written on it at all, which would otherwise be one "New memo"

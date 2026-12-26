@@ -96,6 +96,23 @@ void main() {
     expect(preview('snake_case_name'), 'snake_case_name');
     expect(preview('a * b * c'), 'a * b * c');
     expect(preview('*unclosed'), '*unclosed');
+    expect(preview('**굵게**는 __밑줄__'), '굵게는 밑줄');
+    expect(preview('2**10 = 1024'), '2**10 = 1024');
+    expect(preview('a__b__c'), 'a__b__c');
+  });
+
+  test('code is previewed as it is written', () {
+    expect(
+      rowPreview(_memo('```python\nclass A:\n    def __init__(self):\n    # `x`\n```\n**끝**')),
+      'def __init__(self): # `x` 끝',
+    );
+  });
+
+  test('a title taken from the writing is the whole line, for the row to cut', () {
+    final long = '가' * 60;
+    expect(rowTitle(_memo('$long\n다음'), ''), long);
+    expect(rowTitle(_memo('$long\n다음', title: '가' * 40), ''), long);
+    expect(rowTitle(_memo(long, title: '회의'), ''), '회의');
   });
 
   test('a long line is capped where the desktop caps it', () {

@@ -63,10 +63,14 @@ String rowTitle(FfiMemo memo, String fallback) =>
     headingFor(memo.title, memo.body, fallback);
 
 /// [`rowTitle`] for a memo held as two loose fields, which is how the editor has it.
+///
+/// A title taken from the writing is the whole line, for the row to cut where it runs out of
+/// room: stopped at forty letters it ended mid-word with nothing to say so.
 String headingFor(String title, String body, String fallback) {
-  if (title.trim().isNotEmpty) return title; // spaces alone made a row with no name
-  final line = firstLine(body);
-  return line.isEmpty ? fallback : line;
+  // Spaces alone made a row with no name.
+  if (title.trim().isNotEmpty && title != firstLine(body)) return title;
+  final line = titleLine(body);
+  return line.isEmpty ? fallback : String.fromCharCodes(line.runes.take(200));
 }
 
 /// The line under the title: the writing after it, on one line — the same stretch the
@@ -77,33 +81,48 @@ String headingFor(String title, String body, String fallback) {
 /// with a fence showed a row of nothing but ``` under its name, because the row draws one line.
 String rowPreview(FfiMemo memo) {
   final out = StringBuffer();
-  for (final raw in _afterTitle(memo).split('\n')) {
+  var (rest, code) = _afterTitle(memo);
+  for (final raw in rest.split('\n')) {
     final line = raw.trim();
-    if (line.isEmpty || fenceTag(line) != null) continue;
+    if (line.isEmpty) continue;
+    if (fenceTag(line) case final tag?) {
+      code = _pastFence(code, tag);
+      continue;
+    }
     if (out.isNotEmpty) out.write(' ');
-    out.write(_plainLine(line));
+    out.write(code == true ? line : _plainLine(line)); // nothing in code is markup
     if (out.length >= 80) break;
   }
   return String.fromCharCodes(out.toString().runes.take(80));
 }
 
 /// The writing after the line a memo's title was taken from, or all of it when the title is
-/// one of its own. `after_title` on the desktop.
-String _afterTitle(FfiMemo memo) {
+/// one of its own, and the block it starts in. `after_title` on the desktop.
+(String, bool?) _afterTitle(FfiMemo memo) {
   final lines = memo.body.split('\n');
   final at = lines.indexWhere((l) => l.trim().isNotEmpty && fenceTag(l.trim()) == null);
-  if (at < 0) return '';
+  if (at < 0) return ('', null);
   final named = lines[at].trim().replaceFirst(RegExp(r'^#+'), '').trim();
   final title = memo.title.trim();
   final taken = title.isEmpty || named == title || firstLine(memo.body).trim() == title;
-  return taken ? lines.sublist(at + 1).join('\n') : memo.body;
+  if (!taken) return (memo.body, null);
+  bool? code;
+  for (final line in lines.take(at)) {
+    if (fenceTag(line) case final tag?) code = _pastFence(code, tag);
+  }
+  return (lines.sublist(at + 1).join('\n'), code);
 }
 
+/// The block after a fence line: true in code, false in a bare fence, whose writing is
+/// markdown, and null outside of any.
+bool? _pastFence(bool? code, String tag) => code != null ? null : tag.isNotEmpty;
+
 /// What a search result quotes under its title: the match in its words, from the writing
-/// after the title. The title's own line only where the title was cut short of the match.
+/// after the title. The title's own line only where the match is too far along it to be in
+/// sight.
 ({String before, String match, String after})? resultSnippet(FfiMemo memo, String query) =>
-    searchSnippet(_afterTitle(memo), query) ??
-    (rowTitle(memo, '').toLowerCase().contains(query.trim().toLowerCase())
+    searchSnippet(_afterTitle(memo).$1, query) ??
+    (String.fromCharCodes(rowTitle(memo, '').runes.take(40)).toLowerCase().contains(query.trim().toLowerCase())
         ? null
         : searchSnippet(memo.body, query));
 
@@ -118,9 +137,19 @@ String _plainLine(String line) {
       break;
     }
   }
-  plain = plain.replaceAll('**', '').replaceAll('__', '').replaceAll('`', '');
+  plain = _unwrapDouble(plain).replaceAll('`', '');
   return _unwrapEmphasis(_unwrapEmphasis(plain, '*'), '_');
 }
+
+/// `**word**` as `word`: a pair around something, so `2**10` keeps its stars. Underscores are
+/// read as a pair only at the ends of words. `unwrap_double` on the desktop.
+String _unwrapDouble(String line) => line
+    .replaceAllMapped(_stars, (m) => m[1]!)
+    .replaceAllMapped(_underscores, (m) => m[1]!);
+
+final RegExp _stars = RegExp(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', unicode: true);
+final RegExp _underscores =
+    RegExp(r'(?<![\p{L}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{N}_])', unicode: true);
 
 /// Letters and digits in any script: what a mark next to it is part of rather than wrapping.
 final RegExp _wordChar = RegExp(r'[\p{L}\p{N}]', unicode: true);
