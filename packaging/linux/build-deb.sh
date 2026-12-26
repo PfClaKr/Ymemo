@@ -87,9 +87,9 @@ Recommends: fonts-noto-cjk
 Installed-Size: $INSTALLED_KB
 Maintainer: PfClaKr <noreply@ymemo.dev>
 Homepage: https://github.com/PfClaKr/Ymemo
-Description: local-first, P2P encrypted sticky notes
- Ymemo is an E2E encrypted memo app that syncs directly between devices with no server of
- its own. It bundles its sync transport (syncthing), which is removed along with it.
+Description: encrypted sticky notes that sync directly between your devices
+ Ymemo keeps memos encrypted and syncs them from device to device, with no server of its
+ own. It comes with syncthing, which does the syncing and is removed along with it.
 EOF
 
 # Stop a running Ymemo before its files go away. Same sequence as `%preun` in ymemo.spec —

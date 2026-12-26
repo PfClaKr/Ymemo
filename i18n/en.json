@@ -360,7 +360,7 @@
   "ui.pair_lan_hint": "① Enter the 6 digits below on the other device, or\n② enter the other device's 6 digits here.",
   "ui.pair_lan_no_code": "This device cannot show a 6-digit code because another program is using its port. You can still connect by entering the other device's code here.",
   "ui.pair_lan_placeholder": "Their 6-digit code",
-  "ui.pair_remote_hint": "On a different network? Share the QR code or the code below,\nthen enter the other device's code to add it.",
+  "ui.pair_remote_hint": "On another network? Send this QR code or the code below,\nthen enter the other device's code to add it.",
   "ui.pair_remote_placeholder": "The other device's code",
   "ui.pair_remote_register": "Add",
   "ui.pair_starting": "Starting sync…",

@@ -56,7 +56,7 @@ pub(super) fn wire(
                 return;
             };
 
-            win.set_more_message(SharedString::from(if pending.len() > 1 {
+            win.set_more_message(crate::hangul::said(if pending.len() > 1 {
                 t!("msg.more_requests_waiting", count = pending.len() - 1)
             } else {
                 String::new()
@@ -90,7 +90,7 @@ pub(super) fn wire(
             let guard = syncthing.borrow();
             let Some(st) = guard.as_ref() else {
                 win.set_status_is_error(true);
-                win.set_status(SharedString::from(t!("msg.sync_off_cannot_register")));
+                win.set_status(crate::hangul::said(t!("msg.sync_off_cannot_register")));
                 return;
             };
             // Sharing the folder back is the whole of the approval; Syncthing drops the
@@ -105,7 +105,7 @@ pub(super) fn wire(
                 }
                 Err(e) => {
                     win.set_status_is_error(true);
-                    win.set_status(SharedString::from(t!("msg.approve_failed", error = e)));
+                    win.set_status(crate::hangul::said(t!("msg.approve_failed", error = e)));
                 }
             }
         });

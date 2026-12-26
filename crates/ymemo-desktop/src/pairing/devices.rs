@@ -98,7 +98,7 @@ pub(super) fn wire(
             // introduce it again. The vault tells them, and parks its entry here, which has to
             // come after the drop: that one deletes the entry.
             super::decide_device(id.as_str(), false);
-            let msg = SharedString::from(msg);
+            let msg = crate::hangul::said(msg);
             if let Some(w) = lock_w.upgrade() {
                 w.set_lan_message(msg.clone());
             }

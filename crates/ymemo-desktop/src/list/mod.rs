@@ -200,7 +200,7 @@ pub(crate) fn report_write_failure(err: &anyhow::Error) {
     crate::state::APP.with(|a| {
         if let Some(app) = a.borrow().as_ref() {
             app.list
-                .set_notice(slint::SharedString::from(t!("msg.write_failed", error = err)));
+                .set_notice(crate::hangul::said(t!("msg.write_failed", error = err)));
         }
     });
 }

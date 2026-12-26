@@ -62,9 +62,9 @@ pub(crate) fn wire(ctx: &Ctx, win: &HistoryWindow, subject: &Subject) {
                 }
             };
             match restored {
-                Ok(()) => w.set_status(SharedString::from(t!("msg.history_restored"))),
+                Ok(()) => w.set_status(crate::hangul::said(t!("msg.history_restored"))),
                 Err(e) => {
-                    w.set_status(SharedString::from(format!("{e}")));
+                    w.set_status(crate::hangul::said(e));
                     return;
                 }
             }
@@ -148,7 +148,7 @@ fn refresh(ctx: &Ctx, win: &HistoryWindow, subject: &Subject, entity: Entity, id
     let revisions = match v.history(entity, id) {
         Ok(r) => r,
         Err(e) => {
-            win.set_status(SharedString::from(format!("{e}")));
+            win.set_status(crate::hangul::said(e));
             return;
         }
     };

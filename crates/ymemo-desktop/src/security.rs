@@ -134,11 +134,11 @@ fn make_room_for_code(win: &SecurityWindow) {
 /// Shows one message, under the section that produced it — `on_password` picks which.
 fn set_status(
     win: &SecurityWindow,
-    text: impl Into<SharedString>,
+    text: impl std::fmt::Display,
     is_error: bool,
     on_password: bool,
 ) {
     win.set_status_is_error(is_error);
     win.set_status_on_password(on_password);
-    win.set_status(text.into());
+    win.set_status(crate::hangul::said(text));
 }

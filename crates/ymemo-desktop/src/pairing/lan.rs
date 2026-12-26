@@ -30,10 +30,10 @@ pub(super) fn wire(
             move |code: SharedString| {
                 let set_msg = |m: &str| {
                     if let Some(w) = lock_w.upgrade() {
-                        w.set_lan_message(SharedString::from(m));
+                        w.set_lan_message(crate::hangul::said(m));
                     }
                     if let Some(w) = list_w.upgrade() {
-                        w.set_lan_message(SharedString::from(m));
+                        w.set_lan_message(crate::hangul::said(m));
                     }
                 };
                 let code: String = code.split_whitespace().collect();
@@ -78,7 +78,7 @@ pub(super) fn wire(
         let syncthing = syncthing.clone();
         pair_timer.start(TimerMode::Repeated, Duration::from_millis(800), move || {
             let set_msg = |m: String| {
-                let m = SharedString::from(m);
+                let m = crate::hangul::said(m);
                 if let Some(w) = lock_w.upgrade() {
                     w.set_lan_message(m.clone());
                 }

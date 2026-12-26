@@ -276,7 +276,7 @@ fn wire_apply(
             session::clear_session(&ctx.dir);
         }
         // Last, so that it is said in the language just chosen.
-        w.set_status(SharedString::from(match failed {
+        w.set_status(crate::hangul::said(match failed {
             Some(e) => t!("msg.write_failed", error = e),
             None if next.unlock_days != prev.unlock_days => t!("msg.settings_relock"),
             None => String::new(),
@@ -360,7 +360,7 @@ fn export_memos(ctx: &Ctx, weak: slint::Weak<SettingsWindow>) {
             Err(e) => {
                 diag!("could not export the memos: {e}");
                 if let Some(w) = weak.upgrade() {
-                    w.set_status(SharedString::from(t!("msg.export_failed", error = e)));
+                    w.set_status(crate::hangul::said(t!("msg.export_failed", error = e)));
                 }
                 return;
             }
@@ -386,7 +386,7 @@ fn export_memos(ctx: &Ctx, weak: slint::Weak<SettingsWindow>) {
         };
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(w) = weak.upgrade() {
-                w.set_status(SharedString::from(status));
+                w.set_status(crate::hangul::said(status));
             }
         });
     });

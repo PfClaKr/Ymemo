@@ -77,6 +77,11 @@ pub(crate) fn for_screen(text: &str) -> String {
     for_slint(&out)
 }
 
+/// What a window says about how something went, ready to draw.
+pub(crate) fn said(text: impl std::fmt::Display) -> slint::SharedString {
+    for_screen(&text.to_string()).into()
+}
+
 /// Puts back together what [`for_slint`] took apart.
 ///
 /// The rename boxes are seeded from what is on screen, so text that went out decomposed comes

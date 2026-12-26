@@ -70,7 +70,7 @@ fn wire_color(ctx: &Ctx, window: &StickyWindow, id: &str) {
             if let Err(e) = v.upsert(&m) {
                 diag!("could not change the color: {e}");
                 if let Some(w) = weak.upgrade() {
-                    w.set_notice(t!("msg.write_failed", error = e).into());
+                    w.set_notice(crate::hangul::said(t!("msg.write_failed", error = e)));
                 }
                 return;
             }
@@ -105,7 +105,7 @@ fn wire_opacity(ctx: &Ctx, window: &StickyWindow, id: &str) {
             // The slider has already shown the new one.
             if let Some(w) = weak.upgrade() {
                 w.set_sticky_opacity(was as f32);
-                w.set_notice(t!("msg.write_failed", error = e).into());
+                w.set_notice(crate::hangul::said(t!("msg.write_failed", error = e)));
             }
             return;
         }

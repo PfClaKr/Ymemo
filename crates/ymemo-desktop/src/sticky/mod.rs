@@ -107,7 +107,7 @@ pub(crate) fn save_memo(ctx: &Ctx, id: &str, text: &str) -> bool {
         if let Some(entry) = ctx.stickies.borrow().get(id) {
             entry
                 .window
-                .set_notice(SharedString::from(t!("msg.write_failed", error = e)));
+                .set_notice(crate::hangul::said(t!("msg.write_failed", error = e)));
         }
         return false;
     }

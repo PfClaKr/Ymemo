@@ -251,11 +251,11 @@ fn wire_add_peer(
     let list_w = list.as_weak();
     let set_state = move |msg: SharedString, code: SharedString| {
         if let Some(w) = lock_w.upgrade() {
-            w.set_peer_message(msg.clone());
+            w.set_peer_message(crate::hangul::said(&msg));
             w.set_pair_waiting_code(code.clone());
         }
         if let Some(w) = list_w.upgrade() {
-            w.set_peer_message(msg);
+            w.set_peer_message(crate::hangul::said(msg));
             w.set_pair_waiting_code(code);
         }
     };
@@ -340,11 +340,11 @@ impl Panel {
     fn set_pair_state(&self, message: SharedString, waiting_code: SharedString) {
         match self {
             Panel::Lock(w) => {
-                w.set_peer_message(message);
+                w.set_peer_message(crate::hangul::said(message));
                 w.set_pair_waiting_code(waiting_code);
             }
             Panel::List(w) => {
-                w.set_peer_message(message);
+                w.set_peer_message(crate::hangul::said(message));
                 w.set_pair_waiting_code(waiting_code);
             }
         }

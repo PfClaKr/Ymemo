@@ -392,7 +392,7 @@ pub(super) fn save_photo(ctx: &Ctx, photo_id: &str, title: String, saving: Arc<A
             let Some(ctx) = ctx else { return };
             let stickies = ctx.stickies.borrow();
             if let Some(entry) = stickies.get(&memo_id) {
-                entry.window.set_notice(t!("msg.write_failed", error = e).into());
+                entry.window.set_notice(crate::hangul::said(t!("msg.write_failed", error = e)));
             }
         });
     });
@@ -408,7 +408,7 @@ pub(super) fn attach_photo(memo_id: &str, pick: Result<PhotoPick, String>) {
     // On the note, where the photo was put: the list is often closed.
     let say = |why: String| {
         if let Some(entry) = ctx.stickies.borrow().get(memo_id) {
-            entry.window.set_notice(why.into());
+            entry.window.set_notice(crate::hangul::said(why));
         }
     };
     let pick = match pick {
