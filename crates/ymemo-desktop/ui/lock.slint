@@ -38,6 +38,10 @@ export component LockWindow inherits Window {
     // in-out so moving between panels can clear it: a "wrong password" from the prompt was
     // still standing over the recovery form it had nothing to do with.
     in-out property <string> lock-message;
+    // Good news in the same place, not in the colour of an error: which gives way to one.
+    in-out property <string> lock-news;
+    private property <string> said: root.lock-message != "" ? root.lock-message : root.lock-news;
+    private property <color> said-color: root.lock-message != "" ? #e79a9a : #d8d2c2;
     in property <bool> sync-available: false;
     in property <string> my-pairing-code;
     in property <image> qr-image;
@@ -100,6 +104,7 @@ export component LockWindow inherits Window {
         root.creating = false;
         root.reset-armed = false;
         root.lock-message = "";
+        root.lock-news = "";
     }
     // Measured against what each panel draws, at the width beside it.
     private property <length> panel-width: root.show-sync && root.sync-available ? 360px : 340px;
@@ -110,7 +115,7 @@ export component LockWindow inherits Window {
         : root.recovering ? (root.has-recovery ? 425px : 260px)
         : !root.vault-exists ? (root.creating ? 285px : 400px)
         // The password prompt, plus a line for whatever went wrong last time.
-        : root.lock-message == "" ? 262px : 292px;
+        : root.said == "" ? 262px : 292px;
     // The password prompt is the screen the app opens on and returns to on every lock, so it
     // stands on its own — the mark large and centred with a line saying what is asked — rather
     // than a field under a header, which in a 300x150 window read as a leftover dialog.
@@ -223,10 +228,10 @@ export component LockWindow inherits Window {
             spacing: 8px;
             // Only when there is something to say: an empty Text still takes a line, and the
             // panels under it opened with a blank gap at the top.
-            if root.new-recovery-code == "" && !root.prompt && root.lock-message != "": Text {
-                text: root.lock-message;
+            if root.new-recovery-code == "" && !root.prompt && root.said != "": Text {
+                text: root.said;
                 font-size: 12px;
-                color: #e79a9a;
+                color: root.said-color;
                 wrap: word-wrap;
             }
 
@@ -284,10 +289,10 @@ export component LockWindow inherits Window {
                     }
                 }
                 // What went wrong last time, right under the field it is about.
-                if root.lock-message != "": Text {
-                    text: root.lock-message;
+                if root.said != "": Text {
+                    text: root.said;
                     font-size: 12px;
-                    color: #e79a9a;
+                    color: root.said-color;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -306,6 +311,7 @@ export component LockWindow inherits Window {
                             accessible-label: Strings.ui_lock_forgot;
                             clicked => {
                                 root.lock-message = "";
+                                root.lock-news = "";
                                 root.recovering = true;
                             }
                         }

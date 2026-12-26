@@ -298,7 +298,8 @@ fn watch_for_vault(
             vault_json.parent().unwrap_or(&vault_json),
         ));
         lock.set_show_sync(false);
-        lock.set_lock_message(t!("msg.paired_enter_password").into());
+        lock.set_lock_message(Default::default());
+        lock.set_lock_news(t!("msg.paired_enter_password").into());
     });
     watch
 }

@@ -492,7 +492,7 @@ fn wire_reset(
                 created_here.set(false);
                 lock.set_vault_exists(false);
                 lock.set_has_recovery(false);
-                lock.set_lock_message(SharedString::from(t!("msg.reset_done")));
+                lock.set_lock_news(SharedString::from(t!("msg.reset_done")));
             }
             Err(e) => {
                 lock.set_lock_message(SharedString::from(t!("msg.reset_failed", error = e)))
