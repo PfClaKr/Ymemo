@@ -130,12 +130,15 @@ struct PhotoCache {
     images: HashMap<String, slint::Image>,
     /// The hashes each open note is showing, by memo id — what keeps an image alive.
     shown: HashMap<String, Vec<String>>,
+    /// Here, but not a picture this app can draw: not worth trying again.
+    unreadable: HashSet<String>,
 }
 
 impl PhotoCache {
     fn drop_unshown(&mut self) {
         let live: HashSet<&String> = self.shown.values().flatten().collect();
         self.images.retain(|hash, _| live.contains(hash));
+        self.unreadable.retain(|hash| live.contains(hash));
     }
 }
 
@@ -151,13 +154,25 @@ fn photo_image(v: &Vault, hash: &str) -> Option<slint::Image> {
     if let Some(image) = PHOTOS.with(|c| c.borrow().images.get(hash).cloned()) {
         return Some(image);
     }
-    let image = v
-        .has_blob(hash)
-        .then(|| v.attachment_bytes(hash).ok())
-        .flatten()
-        .and_then(|bytes| decode_image(&bytes))?;
+    if !v.has_blob(hash) {
+        return None;
+    }
+    let Some(image) = v.attachment_bytes(hash).ok().and_then(|bytes| decode_image(&bytes)) else {
+        PHOTOS.with(|c| c.borrow_mut().unreadable.insert(hash.to_string()));
+        return None;
+    };
     PHOTOS.with(|c| c.borrow_mut().images.insert(hash.to_string(), image.clone()));
     Some(image)
+}
+
+/// Whether a photo the note is showing as missing has come in since. The file is synced apart
+/// from the memo, and usually after it, when there is nothing left to merge.
+pub(crate) fn photo_arrived(v: &Vault, memo_id: &str) -> bool {
+    PHOTOS.with(|c| {
+        let c = c.borrow();
+        let waits = |h: &&String| !c.images.contains_key(*h) && !c.unreadable.contains(*h);
+        c.shown.get(memo_id).into_iter().flatten().filter(waits).any(|h| v.has_blob(h))
+    })
 }
 
 /// Records which photos a note is about to show, and lets go of any no open note shows.
@@ -709,6 +724,35 @@ mod tests {
             let size = decode_image(bytes.get_ref()).expect("decoded").size();
             assert_eq!((size.width, size.height), (6, 4), "{format:?}");
         }
+    }
+
+    /// The memo comes first and its photo's file later: the note has to notice the file.
+    #[test]
+    fn a_photo_that_comes_in_after_its_memo_is_noticed_once() {
+        let dir = std::env::temp_dir().join(format!("ymemo-late-photo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ymemo_core::Store::open_in_memory().unwrap();
+        let mut v = Vault::create(&dir, b"pw", store).unwrap();
+        let memo = ymemo_core::Memo::new("", "words");
+        v.upsert(&memo).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(6, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        for (bytes, drawn) in [(png.into_inner(), true), (b"not a picture".to_vec(), false)] {
+            let photo = v.attach(&memo.id, &bytes, "p.png", "image/png", 6, 4).unwrap();
+            let file = dir.join("blobs").join(format!("{}.ymblob", photo.hash));
+            let away = dir.join("away");
+            std::fs::rename(&file, &away).unwrap();
+            assert!(split_photo_rows(&v, &memo.id).float.iter().any(|p| p.missing));
+            assert!(!photo_arrived(&v, &memo.id));
+
+            std::fs::rename(&away, &file).unwrap();
+            assert!(photo_arrived(&v, &memo.id));
+            let rows = split_photo_rows(&v, &memo.id).float;
+            assert_eq!(rows.iter().all(|p| !p.missing), drawn);
+            assert!(!photo_arrived(&v, &memo.id), "drawn or given up on, not tried every tick");
+        }
+        forget_photos_of(&memo.id);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

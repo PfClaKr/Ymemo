@@ -48,12 +48,17 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
         match v.rebuild() {
-            // Nothing arrived. Everything below is about carrying a change into the windows,
-            // and there is no change: the list already shows it, the open notes already say
-            // it, and their photos are already decoded. Doing it anyway meant rebuilding the
-            // whole list model and **decrypting and decoding every photo of every open note**
-            // every fifteen seconds, for a desk nobody had touched.
-            Ok(false) => {}
+            // Nothing to carry into the windows, and redoing them cost a decode of every photo on
+            // the desk each tick. Only a photo's own file can have come in, after its memo.
+            Ok(false) => {
+                for (id, entry) in ctx.stickies.borrow().iter() {
+                    if !entry.window.get_photo_busy() && crate::sticky::photo_arrived(v, id) {
+                        let photos = crate::sticky::split_photo_rows(v, id);
+                        crate::sticky::set_photo_models(&entry.window, photos);
+                        entry.window.window().request_redraw();
+                    }
+                }
+            }
             Ok(true) => {
                 // A merge can carry a device removal made somewhere else. Applying it here is
                 // what makes the removal stick: every device drops the peer, so nobody is
