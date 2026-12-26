@@ -174,8 +174,6 @@ fn show_preview(win: &HistoryWindow) {
         .and_then(|at| win.get_revisions().row_data(at))
         .map(|row| row.body.to_string())
         .unwrap_or_default();
-    // The row's body is already `hangul::for_slint`'d, which `blocks` does again; decomposing
-    // is idempotent, so that costs nothing but the scan.
     win.set_preview_blocks(ModelRc::new(VecModel::from(crate::markdown::blocks(&body))));
 }
 
@@ -220,7 +218,8 @@ fn row(index: usize, rev: &Revision, entity: Entity, this_device: &str, current:
         kind: SharedString::from(crate::hangul::for_slint(&kind)),
         changed: SharedString::from(crate::hangul::for_slint(&changed.join(", "))),
         heading: SharedString::from(crate::hangul::for_slint(&heading)),
-        body: SharedString::from(crate::hangul::for_slint(&body)),
+        // As it was written, not `for_slint`: this is the text a copy puts on the clipboard.
+        body: SharedString::from(body),
         color: SharedString::from(rev.field("color")),
         restorable: !current && rev.kind != RevisionKind::Deleted,
     }
@@ -269,6 +268,19 @@ fn field_label(field: &str) -> String {
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
+
+    /// What is copied out of an old version is pasted into notes and other apps.
+    #[test]
+    fn an_old_version_is_copied_as_it_was_written() {
+        let rev = Revision {
+            at: 0,
+            device: String::new(),
+            kind: RevisionKind::Edited,
+            fields: [("body".to_string(), "감사 각".to_string())].into(),
+            changed: Vec::new(),
+        };
+        assert_eq!(row(0, &rev, Entity::Memo, "", false).body, "감사 각");
+    }
 
     #[test]
     fn revisions_read_by_day_and_keep_their_time() {
