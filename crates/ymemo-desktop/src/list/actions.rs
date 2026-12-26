@@ -142,12 +142,13 @@ pub(crate) fn delete_and_offer_undo(ctx: &Ctx, list: &ListWindow, id: &str, is_g
         removed
     };
     if !is_group {
-        // Where it stood on the desk, if it was open, for the undo to put it back there.
+        // Where it stood on the desk, for the undo to put it back there.
         let was_open = ctx.stickies.borrow().contains_key(id);
         DESK_PLACE.with(|p| {
             let s = ctx.settings.borrow();
-            *p.borrow_mut() = was_open.then(|| DeskPlace {
+            *p.borrow_mut() = Some(DeskPlace {
                 id: id.to_string(),
+                open: was_open,
                 window: s.memo_window(id),
                 screen: s.memo_screen(id),
                 folded: s.memo_folded(id),
@@ -224,6 +225,8 @@ fn wire_undo(ctx: &Ctx, ui: &Ui) {
 /// Where a deleted memo's note stood, while its delete can still be taken back.
 struct DeskPlace {
     id: String,
+    /// Whether it was on the desk; a closed note still has the place it opens at.
+    open: bool,
     window: Option<[i32; 4]>,
     screen: Option<crate::screens::Screen>,
     folded: bool,
@@ -231,8 +234,8 @@ struct DeskPlace {
 }
 
 thread_local! {
-    /// The last deleted memo's place on the desk; `None` when it was not open. Holds no memo
-    /// text, only an id and a rectangle.
+    /// The last deleted memo's place on the desk. Holds no memo text, only an id and a
+    /// rectangle.
     static DESK_PLACE: RefCell<Option<DeskPlace>> = const { RefCell::new(None) };
 }
 
@@ -255,6 +258,9 @@ fn put_back_on_desk(ctx: &Ctx, memo: &ymemo_core::Memo) {
         s.set_memo_folded(&memo.id, place.folded);
         s.set_memo_pinned(&memo.id, place.pinned);
         s.save(&ctx.dir);
+    }
+    if !place.open {
+        return;
     }
     if let Err(e) = open_sticky(ctx, memo, false) {
         diag!("could not reopen the note: {e}");
