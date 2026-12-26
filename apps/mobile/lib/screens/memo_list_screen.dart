@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:io' show Directory, File, FileSystemEvent, Platform;
+import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart' show Uint8List, listEquals, mapEquals;
 import 'package:flutter/material.dart';
@@ -596,6 +597,13 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     }
   }
 
+  /// A folder's mark, in its own colour and not the row's ink: it says both "folder" and
+  /// "which folder". Against the ink, so a pale swatch still has an edge on the wash.
+  Widget _folderIcon(String color) =>
+      Icon(Icons.folder_rounded, color: paletteSwatch(color), shadows: [
+        Shadow(color: paletteInk(color).withValues(alpha: 0.55), blurRadius: 1.5),
+      ]);
+
   /// One folder row. Identical whether the list is being arranged or searched.
   Widget _folderTile(FfiGroup folder) => Column(
         key: ValueKey('folder:${folder.id}'),
@@ -605,13 +613,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
             context,
             folder.color,
             ListTile(
-              // The folder's own colour, not the row's ink: the mark is what says both
-              // "folder" and "which folder", the same job it does on the desktop's tree.
-              // Drawn against the ink so a pale swatch still has an edge on the wash.
-              leading: Icon(Icons.folder_rounded,
-                  color: paletteSwatch(folder.color), shadows: [
-                Shadow(color: paletteInk(folder.color).withValues(alpha: 0.55), blurRadius: 1.5),
-              ]),
+              leading: _folderIcon(folder.color),
               title: Text(folder.name,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
@@ -940,12 +942,12 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
             children: [
               _sheetTitle(context, s.moveTo),
               const SizedBox(height: 4),
-              _folderChoice(context, Icons.home_outlined, s.rootFolder, 0, memo.groupId.isEmpty,
-                  () => Navigator.of(context).pop('')),
+              _folderChoice(context, const Icon(Icons.home_outlined), s.rootFolder, 0,
+                  memo.groupId.isEmpty, () => Navigator.of(context).pop('')),
               for (final (folder, depth) in folders)
                 _folderChoice(
                   context,
-                  Icons.folder_outlined,
+                  _folderIcon(folder.color),
                   folder.name,
                   depth,
                   folder.id == memo.groupId,
@@ -962,11 +964,12 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
 
   /// One destination in the move sheet, indented by how deep it is and ticked when it is
   /// where the memo already lives.
-  Widget _folderChoice(BuildContext sheetContext, IconData icon, String name, int depth,
+  Widget _folderChoice(BuildContext sheetContext, Widget icon, String name, int depth,
           bool current, VoidCallback onTap) =>
       ListTile(
-        contentPadding: EdgeInsetsDirectional.only(start: 16.0 + 20.0 * depth, end: 16),
-        leading: Icon(icon),
+        // Up to a point: folders nested deep would leave their names no room.
+        contentPadding: EdgeInsetsDirectional.only(start: 16.0 + 20.0 * min(depth, 6), end: 16),
+        leading: icon,
         title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
         trailing: current
             ? Icon(Icons.check, color: Theme.of(sheetContext).colorScheme.primary)

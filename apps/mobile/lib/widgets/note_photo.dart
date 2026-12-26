@@ -345,7 +345,7 @@ class _NotePhotoState extends State<NotePhoto> {
               onTap: () async => widget.onMove?.call(!_placed),
               child: _chip(
                 widget.ink,
-                _placed ? Icons.flip_to_front : Icons.vertical_align_bottom,
+                _placed ? Icons.flip_to_front : Icons.art_track,
               ),
             ),
           ),
