@@ -303,6 +303,7 @@
   "ui.list_group_untitled": "(이름 없는 폴더)",
   "ui.list_heading": "Ymemo",
   "ui.list_memo_untitled": "(빈 메모)",
+  "ui.list_menu_color": "색상",
   "ui.list_menu_move_to": "폴더로 이동",
   "ui.list_menu_open": "열기",
   "ui.list_menu_rename": "이름 바꾸기",

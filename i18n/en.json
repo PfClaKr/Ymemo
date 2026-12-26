@@ -303,6 +303,7 @@
   "ui.list_group_untitled": "(Untitled folder)",
   "ui.list_heading": "Ymemo",
   "ui.list_memo_untitled": "(Empty memo)",
+  "ui.list_menu_color": "Color",
   "ui.list_menu_move_to": "Move to folder",
   "ui.list_menu_open": "Open",
   "ui.list_menu_rename": "Rename",
