@@ -44,7 +44,7 @@ fn parsed(markdown: &str, font_size: f32) -> Option<NoteBlock> {
 /// `markdown` made ready for Slint where commonmark reads a line as nobody writing a memo
 /// means it.
 fn as_meant(markdown: &str) -> String {
-    let lines: Vec<String> = markdown.lines().map(shown_label).collect();
+    let lines: Vec<String> = markdown.lines().map(|l| loose_marks(&shown_label(l))).collect();
     lines.join("\n")
 }
 
@@ -59,6 +59,59 @@ fn shown_label(line: &str) -> String {
         }
         _ => line.to_string(),
     }
+}
+
+/// Lets `**word(note)**은` be bold: commonmark wants a space or a mark after a pair that ends
+/// in punctuation. A zero-width space beside the mark hides the punctuation from it. The
+/// phone pairs marks the same way, in `_inlinePattern`.
+fn loose_marks(line: &str) -> String {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let sign = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    let mut out = String::with_capacity(line.len());
+    let mut at = 0;
+    while let Some(c) = line[at..].chars().next() {
+        let rest = &line[at..];
+        // What a backslash or backticks hold is not read for marks.
+        let skip = match c {
+            '\\' => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+            '`' => rest[1..].find('`').map_or(1, |end| end + 2),
+            _ => 0,
+        };
+        if skip > 0 {
+            out.push_str(&rest[..skip]);
+            at += skip;
+            continue;
+        }
+        let mark = ["**", "~~", "*"].into_iter().find(|m| rest.starts_with(m));
+        let Some((mark, inner)) = mark.and_then(|m| Some((m, paired(&rest[m.len()..], m)?))) else {
+            out.push(c);
+            at += c.len_utf8();
+            continue;
+        };
+        let end = at + 2 * mark.len() + inner.len();
+        let (first, last) = (inner.chars().next(), inner.chars().next_back());
+        out.push_str(mark);
+        if sign(first) && word(line[..at].chars().next_back()) {
+            out.push('\u{200b}');
+        }
+        out.push_str(inner);
+        if sign(last) && word(line[end..].chars().next()) {
+            out.push('\u{200b}');
+        }
+        out.push_str(mark);
+        at = end;
+    }
+    out
+}
+
+/// What stands between an opening `mark` and the one that closes it, when `rest` follows the
+/// opening one. Neither may have a space on its inner side.
+fn paired<'a>(rest: &'a str, mark: &str) -> Option<&'a str> {
+    let tight = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && !mark.contains(c));
+    if !tight(rest.chars().next()) {
+        return None;
+    }
+    rest.match_indices(mark).map(|(at, _)| &rest[..at]).find(|inner| tight(inner.chars().next_back()))
 }
 
 /// One paragraph of a markdown region, as the blocks it takes to draw it.
@@ -461,6 +514,17 @@ mod tests {
         // A link stays one, and code as it is.
         assert!(!drawn("[a](http://b): c").contains("]("));
         assert!(drawn("`x[a]: b`").contains("x[a]: b\""));
+    }
+
+    /// Commonmark ends no bold between a bracket and a letter, where Korean puts a particle.
+    #[test]
+    fn bold_that_ends_in_a_bracket_or_quote_may_run_into_a_word() {
+        for line in ["**중요(필독)**은", "값은**\"5\"**다", "~~취소(보류)~~됨", "*a.*는", "a **b.**c d"] {
+            let drawn = drawn(line);
+            assert!(!drawn.contains('*') && !drawn.contains('~'), "{line:?} came out as {drawn}");
+        }
+        assert!(drawn("`a**(b)**c`").contains("\"a**(b)**c\""));
+        assert!(drawn("2 ** 3 ** 4").contains("2 ** 3 ** 4"));
     }
 
     fn drawn(line: &str) -> String {
