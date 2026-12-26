@@ -660,12 +660,24 @@ export component ListWindow inherits Window {
                         }
                     }
                 }
-                if root.query != "": IconButton {
-                    width: 20px;
-                    height: 20px;
-                    icon: "close";
-                    label: Strings.ui_list_search_clear;
-                    clicked => { find.text = ""; root.search(""); root.commit-edit(); }
+                // A mark in the field rather than a button of its own on top of it.
+                if root.query != "": Rectangle {
+                    width: 22px;
+                    Glyph {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        name: "close";
+                        stroke: clear-ta.has-hover ? #ece7db : #a8a294;
+                    }
+                    clear-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: Strings.ui_list_search_clear;
+                        accessible-action-default => { self.clicked(); }
+                        clicked => { find.text = ""; root.search(""); root.commit-edit(); }
+                    }
                 }
             }
         }
@@ -1137,7 +1149,8 @@ export component ListWindow inherits Window {
                 // own TouchArea loses `has-hover` to whichever of these the pointer is
                 // over, and without the other two terms an icon would blink out exactly
                 // as it was being aimed at.
-                if root.coloring-id != row.id && root.editing-id != row.id: Rectangle {
+                // Away while anything is dragged: they hung over the row being moved.
+                if root.coloring-id != row.id && root.editing-id != row.id && root.drag-id == "": Rectangle {
                     x: parent.width - self.width - 4px;
                     property <string> tip: add-ta.has-hover ? Strings.ui_list_tip_new_memo_here
                         : hist-ta.has-hover ? Strings.ui_sticky_history

@@ -77,22 +77,35 @@ String headingFor(String title, String body, String fallback) {
 /// with a fence showed a row of nothing but ``` under its name, because the row draws one line.
 String rowPreview(FfiMemo memo) {
   final out = StringBuffer();
-  var first = true;
-  for (final raw in memo.body.split('\n')) {
+  for (final raw in _afterTitle(memo).split('\n')) {
     final line = raw.trim();
     if (line.isEmpty || fenceTag(line) != null) continue;
-    if (first) {
-      first = false;
-      final named = line.replaceFirst(RegExp(r'^#+'), '').trim();
-      final title = memo.title.trim();
-      if (title.isEmpty || named == title || firstLine(memo.body).trim() == title) continue;
-    }
     if (out.isNotEmpty) out.write(' ');
     out.write(_plainLine(line));
     if (out.length >= 80) break;
   }
   return String.fromCharCodes(out.toString().runes.take(80));
 }
+
+/// The writing after the line a memo's title was taken from, or all of it when the title is
+/// one of its own. `after_title` on the desktop.
+String _afterTitle(FfiMemo memo) {
+  final lines = memo.body.split('\n');
+  final at = lines.indexWhere((l) => l.trim().isNotEmpty && fenceTag(l.trim()) == null);
+  if (at < 0) return '';
+  final named = lines[at].trim().replaceFirst(RegExp(r'^#+'), '').trim();
+  final title = memo.title.trim();
+  final taken = title.isEmpty || named == title || firstLine(memo.body).trim() == title;
+  return taken ? lines.sublist(at + 1).join('\n') : memo.body;
+}
+
+/// What a search result quotes under its title: the match in its words, from the writing
+/// after the title. The title's own line only where the title was cut short of the match.
+({String before, String match, String after})? resultSnippet(FfiMemo memo, String query) =>
+    searchSnippet(_afterTitle(memo), query) ??
+    (rowTitle(memo, '').toLowerCase().contains(query.trim().toLowerCase())
+        ? null
+        : searchSnippet(memo.body, query));
 
 /// One line as a preview reads it: a heading's hashes, a list's bullet and the emphasis marks
 /// are markup, and in a line of grey text under a title they are noise. `plain_line` on the

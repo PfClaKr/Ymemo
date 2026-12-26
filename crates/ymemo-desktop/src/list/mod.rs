@@ -103,7 +103,7 @@ pub(crate) fn refresh_list(
                 .filter(|m| holds(&m.title, &needle) || holds(&m.body, &needle))
                 .map(|m| {
                     let row = memo_row(m, 0, with_photo.contains(&m.id));
-                    in_folder(with_snippet(row, &m.body, &needle), &m.group_id, &groups)
+                    in_folder(with_snippet(row, m, &needle), &m.group_id, &groups)
                 }),
         );
         replace_rows(model, rows);
@@ -517,8 +517,12 @@ pub(crate) fn memo_row(memo: &Memo, depth: i32, has_photo: bool) -> ListRow {
 /// A search hit's row, showing **where** in the body the words were found rather than how
 /// the body begins — which said nothing about why the memo was on the list. Left as it was
 /// when the match is only in the title, which the row already shows.
-fn with_snippet(row: ListRow, body: &str, needle: &str) -> ListRow {
-    let Some(markdown) = search_snippet(body, needle) else { return row };
+fn with_snippet(row: ListRow, memo: &Memo, needle: &str) -> ListRow {
+    let title = crate::sticky::display_title(memo);
+    // The title's own line again only where the title was cut short of the match.
+    let found = search_snippet(after_title(memo, &title), needle)
+        .or_else(|| (!holds(&title, needle)).then(|| search_snippet(&memo.body, needle))?);
+    let Some(markdown) = found else { return row };
     let markdown = crate::hangul::for_slint(&markdown);
     match slint::StyledText::from_markdown(&markdown) {
         Ok(snippet) => ListRow { snippet, has_snippet: true, ..row },
@@ -534,7 +538,8 @@ fn with_snippet(row: ListRow, body: &str, needle: &str) -> ListRow {
 /// lower-casing can change a character's length in bytes and the two strings would no
 /// longer line up.
 pub(crate) fn search_snippet(text: &str, needle: &str) -> Option<String> {
-    const BEFORE: usize = 12;
+    // Short: at the list's usual width a longer lead left no room for the match itself.
+    const BEFORE: usize = 6;
     const AFTER: usize = 40;
     let want: Vec<char> = needle.chars().collect();
     if want.is_empty() {
@@ -605,24 +610,35 @@ fn escape_markdown(text: &str) -> String {
     out
 }
 
-/// The writing after a memo's title, on one line: what tells two notes called "회의" apart.
-/// Fence lines are skipped (they are markup, not writing), and so is the line the title was
-/// taken from, when it was.
-fn preview_of(memo: &Memo, title: &str) -> String {
-    let mut out = String::new();
-    let mut first = true;
-    for line in memo.body.lines() {
+/// The writing after the line a memo's title was taken from, or all of it when the title is
+/// one of its own.
+fn after_title<'a>(memo: &'a Memo, title: &str) -> &'a str {
+    let mut rest = memo.body.as_str();
+    while !rest.is_empty() {
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        rest = after;
         let line = line.trim();
         if line.is_empty() || fence_tag(line).is_some() {
             continue;
         }
-        if std::mem::take(&mut first) {
-            let named = line.trim_start_matches('#').trim();
-            let title = title.trim();
-            let derived = crate::sticky::derive_title(&memo.body);
-            if memo.title.trim().is_empty() || (!title.is_empty() && (named == title || derived.trim() == title)) {
-                continue;
-            }
+        let named = line.trim_start_matches('#').trim();
+        let title = title.trim();
+        let derived = crate::sticky::derive_title(&memo.body);
+        let taken = memo.title.trim().is_empty()
+            || (!title.is_empty() && (named == title || derived.trim() == title));
+        return if taken { after } else { &memo.body };
+    }
+    rest
+}
+
+/// The writing after a memo's title, on one line: what tells two notes called "회의" apart.
+/// Fence lines are skipped: they are markup, not writing.
+fn preview_of(memo: &Memo, title: &str) -> String {
+    let mut out = String::new();
+    for line in after_title(memo, title).lines() {
+        let line = line.trim();
+        if line.is_empty() || fence_tag(line).is_some() {
+            continue;
         }
         if !out.is_empty() {
             out.push(' ');
@@ -788,6 +804,22 @@ mod tests {
         assert!(!holds("", "a"));
     }
 
+    /// The row says its title already; quoting the title's line again hid the match behind it.
+    #[test]
+    fn a_result_quotes_what_follows_the_title() {
+        let quoted = |title: &str, body: &str, needle: &str| {
+            let memo = Memo::new(title, body);
+            with_snippet(memo_row(&memo, 0, false), &memo, needle)
+        };
+        let row = quoted("", "분기 보고 초안\n숫자 확인 필요", "확인");
+        assert!(row.has_snippet);
+        assert_eq!(row.snippet, slint::StyledText::from_markdown("숫자 **확인** 필요").unwrap());
+        // In the title alone, which the row shows as it is.
+        assert!(!quoted("", "항공권 확인\n6월", "확인").has_snippet);
+        // Past where a long first line was cut for the title, only the quote can show it.
+        assert!(quoted("", &format!("{} 확인", "가".repeat(200)), "확인").has_snippet);
+    }
+
     #[test]
     fn a_search_snippet_leaves_out_fences_and_indentation() {
         let body = "코드\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```";
@@ -803,8 +835,8 @@ mod tests {
         assert!(got.contains("**금요일**"), "{got}");
         assert!(got.starts_with('…'), "cut before: {got}");
         // Markup in the body is escaped, not drawn.
-        let got = search_snippet("a *star* and hi", "hi").unwrap();
-        assert!(got.contains("\\*star\\*"), "{got}");
+        let got = search_snippet("a *b* hi", "hi").unwrap();
+        assert!(got.contains("\\*b\\*"), "{got}");
         assert!(got.ends_with("**hi**"), "{got}");
         // Case does not matter, and no match is no snippet.
         assert!(search_snippet("Hello World", "world").unwrap().contains("**World**"));
@@ -812,7 +844,7 @@ mod tests {
         // It starts on a word, not halfway into one.
         assert_eq!(
             search_snippet("Decisions ship on Friday", "friday").unwrap(),
-            "…ship on **Friday**"
+            "…on **Friday**"
         );
         // Every snippet parses as the markdown Slint reads.
         assert!(slint::StyledText::from_markdown(&search_snippet(body, "hi").unwrap()).is_ok());

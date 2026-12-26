@@ -1,7 +1,19 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ymemo_mobile/memo_title.dart';
+import 'package:ymemo_mobile/src/rust/api.dart';
+
+FfiMemo _memo(String body) => FfiMemo(
+    id: 'm', title: '', body: body, color: 'yellow', opacity: 100, groupId: '',
+    hasPhoto: false, createdAt: 0, updatedAt: 0);
 
 void main() {
+  test('a result quotes what follows its title', () {
+    final hit = resultSnippet(_memo('분기 보고 초안\n숫자 확인 필요'), '확인')!;
+    expect((hit.before, hit.match, hit.after), ('숫자 ', '확인', ' 필요'));
+    // In the title alone, which the row shows as it is.
+    expect(resultSnippet(_memo('항공권 확인\n6월'), '확인'), isNull);
+  });
+
   test('the snippet is the match in its words', () {
     final hit = searchSnippet('회의록\n결정 사항\n배포는 금요일에 합니다. 담당은 윤', '금요일')!;
     expect(hit.match, '금요일');

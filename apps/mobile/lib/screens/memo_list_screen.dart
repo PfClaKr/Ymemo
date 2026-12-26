@@ -644,7 +644,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// found, with them in bold. The start of the body said nothing about why a memo was on the
   /// list of results.
   Widget? _subtitle(FfiMemo memo) {
-    final hit = _query.isEmpty ? null : searchSnippet(memo.body, _query);
+    final hit = _query.isEmpty ? null : resultSnippet(memo, _query);
     if (hit != null) {
       return Text.rich(
         TextSpan(children: [
