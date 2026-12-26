@@ -172,20 +172,20 @@ export component HistoryWindow inherits Window {
                                     alignment: start;
                                     Text {
                                         text: row.when;
-                                        font-size: 11px;
+                                        font-size: 12px;
                                         font-weight: 700;
                                         color: #ece7db;
                                     }
                                     Text {
                                         text: row.kind;
-                                        font-size: 10px;
+                                        font-size: 11px;
                                         color: #a8a294;
                                         vertical-alignment: center;
                                     }
                                 }
                                 Text {
                                     text: row.changed == "" ? row.device : row.changed;
-                                    font-size: 10px;
+                                    font-size: 11px;
                                     color: #8a8375;
                                     overflow: elide;
                                 }
@@ -227,7 +227,7 @@ export component HistoryWindow inherits Window {
 
                     if root.selected >= 0: Text {
                         text: root.current.device;
-                        font-size: 10px;
+                        font-size: 11px;
                         color: #8a8375;
                         overflow: elide;
                     }

@@ -250,7 +250,10 @@ export component ListWindow inherits Window {
     }
     // Whether the heading is currently standing in for a toolbar button's name.
     private property <bool> tip-showing: b-lock.hovering || b-gear.hovering || b-link.hovering
-        || b-folder.hovering || b-plus.hovering;
+        || b-folder.hovering || b-plus.hovering || root.row-tip != "";
+    // What the row button under the pointer does; its row writes it. The heading says it, as
+    // it does for the toolbar.
+    private property <string> row-tip: "";
 
     // Stores the vault's new name and leaves the heading's edit mode.
     function finish-naming(name: string) {
@@ -356,6 +359,10 @@ export component ListWindow inherits Window {
                 root.selected = root.rows.length - 1;
                 return accept;
             }
+            if (ev.text == Key.Escape && root.coloring-id != "") {
+                root.coloring-id = "";
+                return accept;
+            }
             if (ev.text == Key.Escape && root.selected >= 0) {
                 root.selected = -1;
                 return accept;
@@ -426,7 +433,8 @@ export component ListWindow inherits Window {
                 Text {
                     width: 100%;
                     height: 100%;
-                    text: b-lock.hovering ? Strings.ui_list_tip_lock
+                    text: root.row-tip != "" ? root.row-tip
+                        : b-lock.hovering ? Strings.ui_list_tip_lock
                         : b-gear.hovering ? Strings.ui_list_tip_settings
                         : b-link.hovering ? (!root.sync-available ? Strings.ui_list_sync_off
                             : root.linked-devices == 0 ? Strings.ui_list_tip_sync
@@ -573,13 +581,15 @@ export component ListWindow inherits Window {
         }
 
         // Find. Always on screen rather than behind a sixth toolbar button: a memo app whose
-        // search has to be discovered is a memo app without one, and the row costs 24px.
+        // search has to be discovered is a memo app without one, and the row costs 28px.
         // While it has something in it the list is a flat list of matches, so the tree
         // controls below (indent, drag, folders) are the ones that stand down, not this.
         if !root.show-sync: Rectangle {
-            height: 24px;
+            height: 28px;
             border-radius: 6px;
-            background: #ffffff10;
+            background: find.has-focus ? #ffffff1a : #ffffff10;
+            border-width: 1px;
+            border-color: find.has-focus ? #e2c22a99 : transparent;
             // Ctrl+F: taken here, inside the `if`, where `find` can be reached. Both ways in,
             // because the flag can be raised while this box exists (`changed`) or just before
             // it does, when Ctrl+F also closed the device panel that was hiding it (`init`).
@@ -594,16 +604,16 @@ export component ListWindow inherits Window {
                 }
             }
             HorizontalLayout {
-                padding-left: 6px;
+                padding-left: 7px;
                 padding-right: 4px;
-                spacing: 4px;
+                spacing: 5px;
                 Rectangle {
-                    width: 14px;
+                    width: 16px;
                     Glyph {
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
-                        width: 13px;
-                        height: 13px;
+                        width: 15px;
+                        height: 15px;
                         name: "search";
                         stroke: #b0a99a;
                     }
@@ -617,7 +627,7 @@ export component ListWindow inherits Window {
                         x: 0px;
                         width: 100%;
                         text: Strings.ui_list_search;
-                        font-size: 12px;
+                        font-size: 13px;
                         color: #7d7768;
                         vertical-alignment: center;
                         overflow: elide;
@@ -626,7 +636,7 @@ export component ListWindow inherits Window {
                         width: 100%;
                         height: 100%;
                         text <=> root.query;
-                        font-size: 12px;
+                        font-size: 13px;
                         color: #ece7db;
                         vertical-alignment: center;
                         single-line: true;
@@ -890,6 +900,7 @@ export component ListWindow inherits Window {
                             // So the arrows carry on from whatever was last touched, rather
                             // than from wherever they happened to be left.
                             root.selected = idx;
+                            root.coloring-id = "";
                             root.commit-edit();
                             if (is-group) {
                                 root.toggle-group(id);
@@ -1128,6 +1139,10 @@ export component ListWindow inherits Window {
                 // as it was being aimed at.
                 if root.coloring-id != row.id && root.editing-id != row.id: Rectangle {
                     x: parent.width - self.width - 4px;
+                    property <string> tip: add-ta.has-hover ? Strings.ui_list_tip_new_memo_here
+                        : hist-ta.has-hover ? Strings.ui_sticky_history
+                        : del-ta.has-hover ? Strings.ui_list_tip_delete : "";
+                    changed tip => { root.row-tip = self.tip; }
                     width: strip.preferred-width;
                     height: parent.height;
                     border-radius: 6px;
@@ -1155,14 +1170,14 @@ export component ListWindow inherits Window {
                             // the pointer arrives here. Zero-wide on a memo instead, which has
                             // nothing to put inside it.
                             Rectangle {
-                                width: row.is-group ? 20px : 0px;
+                                width: row.is-group ? 24px : 0px;
                                 opacity: row.is-group && (ta.has-hover || hist-ta.has-hover
                                     || del-ta.has-hover || add-ta.has-hover) ? 1 : 0;
                                 Glyph {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
-                                    width: 14px;
-                                    height: 14px;
+                                    width: 16px;
+                                    height: 16px;
                                     name: "plus";
                                     stroke: add-ta.has-hover ? #ece7db : #b0a99a;
                                 }
@@ -1179,16 +1194,16 @@ export component ListWindow inherits Window {
                                 }
                             }
                             Rectangle {
-                                width: 20px;
+                                width: 24px;
                                 opacity: ta.has-hover || hist-ta.has-hover || del-ta.has-hover
                                     || add-ta.has-hover ? 1 : 0;
                                 Glyph {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
-                                    width: 14px;
-                                    height: 14px;
+                                    width: 16px;
+                                    height: 16px;
                                     name: "history";
-                                    stroke: #b0a99a;
+                                    stroke: hist-ta.has-hover ? #ece7db : #b0a99a;
                                 }
                                 hist-ta := TouchArea {
                                     mouse-cursor: pointer;
@@ -1210,17 +1225,18 @@ export component ListWindow inherits Window {
                                 Glyph {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
-                                    width: 15px;
-                                    height: 15px;
+                                    width: 16px;
+                                    height: 16px;
                                     name: "trash";
                                     stroke: del-ta.has-hover ? #e8a0a0 : #b0a99a;
                                     opacity: !(ta.has-hover || hist-ta.has-hover || del-ta.has-hover
-                                        || add-ta.has-hover) ? 0
-                                        : del-ta.has-hover ? 1 : 0.4;
+                                        || add-ta.has-hover) ? 0 : 1;
                                 }
                                 clicked => {
                                     let id = row.id;
                                     let is-group = row.is-group;
+                                    // The row goes, and cannot take its name back itself.
+                                    root.row-tip = "";
                                     root.commit-edit();
                                     root.delete-row(id, is-group);
                                 }
@@ -1264,6 +1280,24 @@ export component ListWindow inherits Window {
                                 root.commit-edit();
                                 root.editing-text = title;
                                 root.editing-id = id;
+                            }
+                        }
+                        Menu {
+                            title: Strings.ui_history_field_color;
+                            for key in ["yellow", "pink", "green", "blue", "purple"]: MenuItem {
+                                title: key == "pink" ? Strings.ui_color_pink
+                                    : key == "green" ? Strings.ui_color_green
+                                    : key == "blue" ? Strings.ui_color_blue
+                                    : key == "purple" ? Strings.ui_color_purple
+                                    : Strings.ui_color_yellow;
+                                checkable: true;
+                                checked: row.color == key;
+                                activated => {
+                                    let id = row.id;
+                                    let is-group = row.is-group;
+                                    root.commit-edit();
+                                    root.set-row-color(id, is-group, key);
+                                }
                             }
                         }
                         Menu {
