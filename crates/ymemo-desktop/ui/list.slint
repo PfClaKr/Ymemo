@@ -106,6 +106,8 @@ export component ListWindow inherits Window {
     // Id of the group being renamed; Rust puts a freshly created group straight into it.
     in-out property <string> editing-id: "";
     in-out property <string> editing-text: "";
+    // The name box and the palette stand in the same place, and the palette hid the box.
+    changed editing-id => { if (self.editing-id != "") { root.coloring-id = ""; } }
     callback open-memo(string);            // memo id
     callback new-memo();
     // Start a note already filed in this folder.
