@@ -67,6 +67,25 @@ ThemeData ymemoTheme(Brightness brightness) {
       // The + in the app's gold, in both modes. Material's primary container is a dim olive in
       // the dark and a pale cream in the light, which made the one button that starts a memo
       // a different colour from "first memo" right above it and from the desktop's +.
+      // Switches too, as the desktop's are.
+      switchTheme: SwitchThemeData(
+        trackColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.selected) && !states.contains(WidgetState.disabled)
+                ? const Color(0xFFE2C22A)
+                : null),
+        thumbColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.selected) && !states.contains(WidgetState.disabled)
+                ? const Color(0xFF3A3208)
+                : null),
+      ),
+      // Round corners on what opens over the page, like the cards and sheets under it.
+      popupMenuTheme: PopupMenuThemeData(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
       floatingActionButtonTheme: const FloatingActionButtonThemeData(
         backgroundColor: Color(0xFFE2C22A),
         foregroundColor: Color(0xFF3A3208),

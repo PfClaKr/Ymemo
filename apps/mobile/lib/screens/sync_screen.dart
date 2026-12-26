@@ -735,6 +735,7 @@ class _SyncScreenState extends State<SyncScreen> {
         const SizedBox(height: 16),
         Text(widget.strings.peerCodeHint,
             style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 8),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
