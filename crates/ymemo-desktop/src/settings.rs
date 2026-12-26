@@ -405,6 +405,19 @@ impl Settings {
         changed
     }
 
+    /// Gives the place of one memo's sticky, and its pin and fold, to another memo.
+    pub fn hand_over(&mut self, from: &str, to: &str) {
+        if let Some(geometry) = self.memo_window(from) {
+            self.set_memo_window(to, geometry);
+        }
+        if let Some(screen) = self.memo_screen(from) {
+            self.set_memo_screen(to, screen);
+        }
+        self.set_memo_pinned(to, self.memo_pinned(from));
+        self.set_memo_folded(to, self.memo_folded(from));
+        self.forget_memo(from);
+    }
+
     /// Whether an update check is due: enabled, and not already done today.
     pub fn update_check_due(&self) -> bool {
         self.update_check && now_millis() - self.last_update_check >= UPDATE_CHECK_INTERVAL_MS

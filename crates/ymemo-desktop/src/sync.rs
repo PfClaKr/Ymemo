@@ -44,6 +44,7 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
     let interval = Duration::from_secs(ctx.settings.borrow().merge_seconds.max(1) as u64);
     let ctx = ctx.clone();
     timer.start(TimerMode::Repeated, interval, move || {
+        let typed = crate::sticky::being_typed(&ctx);
         crate::sticky::save_all_pending(&ctx);
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
@@ -117,6 +118,12 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
                 // Deleted elsewhere: closed for good, as its own × would. Only hidden, it kept
                 // its photos in memory, and with no tray the app ran on with no window.
                 for id in &gone {
+                    // Except under the typing: the words go on, in a memo of their own.
+                    if typed.contains(id) {
+                        let (ctx, id) = (ctx.clone(), id.clone());
+                        slint::Timer::single_shot(Duration::ZERO, move || crate::sticky::keep_typed(&ctx, &id));
+                        continue;
+                    }
                     crate::sticky::close_sticky(&ctx.stickies, id);
                 }
                 if !gone.is_empty() {

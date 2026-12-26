@@ -7,6 +7,7 @@
 use anyhow::Result;
 use slint::{ComponentHandle, LogicalSize, SharedString, TimerMode};
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use ymemo_core::diag;
@@ -163,6 +164,43 @@ pub(crate) fn save_all_pending(ctx: &Ctx) {
     let ids: Vec<String> = ctx.stickies.borrow().keys().cloned().collect();
     for id in &ids {
         save_pending(ctx, id);
+    }
+}
+
+/// The notes being typed on right now: ones with words no save has stored yet.
+pub(crate) fn being_typed(ctx: &Ctx) -> HashSet<String> {
+    let map = ctx.stickies.borrow();
+    let typed = map.iter().filter(|(_, e)| e.dirty.get() && !e.window.get_memo_text().trim().is_empty());
+    typed.map(|(id, _)| id.clone()).collect()
+}
+
+/// Puts what is on a note into a memo of its own: the one it was on has just been deleted on
+/// another device, under the typing. The phone does the same.
+pub(crate) fn keep_typed(ctx: &Ctx, id: &str) {
+    let Some(old) = ctx.stickies.borrow().get(id).map(|e| e.window.clone_strong()) else { return };
+    let text = old.get_memo_text();
+    let mut memo = Memo::new(derive_title(&text), text.as_str());
+    memo.color = old.get_sticky_color().to_string();
+    memo.opacity = ymemo_core::clamp_opacity(old.get_sticky_opacity().round() as i64);
+    let (anchor, caret, typing) = (old.get_anchor_byte(), old.get_caret_byte(), old.get_body_has_focus());
+    remember_one(ctx, id, old.window());
+    {
+        let Some(mut v) = ctx.vault_mut() else { return };
+        if let Err(e) = v.upsert(&memo) {
+            diag!("could not keep what was typed on a deleted memo: {e}");
+            old.set_notice(crate::hangul::said(t!("msg.write_failed", error = e)));
+            return;
+        }
+        refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
+    }
+    ctx.settings.borrow_mut().hand_over(id, &memo.id);
+    close_sticky(&ctx.stickies, id);
+    if let Err(e) = open_sticky(ctx, &memo, typing) {
+        diag!("could not open the sticky window: {e}");
+        return;
+    }
+    if let Some(new) = ctx.stickies.borrow().get(&memo.id).filter(|_| typing) {
+        new.window.invoke_select_body(anchor, caret);
     }
 }
 
