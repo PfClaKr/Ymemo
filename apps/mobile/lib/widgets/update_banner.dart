@@ -19,22 +19,29 @@ class UpdateBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: scheme.secondaryContainer,
-      child: InkWell(
-        onTap: () => host.openUrl(release.url),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          child: Row(
-            children: [
-              const Icon(Icons.system_update, size: 18),
-              const SizedBox(width: 8),
-              Expanded(child: Text('${strings.updateAvailable} ${release.version}')),
-              Text(
-                strings.updateOpen,
-                style: TextStyle(color: scheme.primary, fontSize: 12),
-              ),
-            ],
+    // A card on the list's own margins, like everything else on the page.
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Material(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => host.openUrl(release.url),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              children: [
+                const Icon(Icons.system_update, size: 18),
+                const SizedBox(width: 10),
+                Expanded(child: Text('${strings.updateAvailable} ${release.version}')),
+                Text(
+                  strings.updateOpen,
+                  style: TextStyle(
+                      color: scheme.primary, fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
           ),
         ),
       ),
