@@ -340,8 +340,8 @@ component PhotoItem inherits Rectangle {
 component BarButton inherits TouchArea {
     in property <string> icon;
     in property <string> color-key;
-    in property <length> icon-size: 14px;
-    in property <float> rest-opacity: 0.6;
+    in property <length> icon-size: 16px;
+    in property <float> rest-opacity: 0.75;
     // What this button does. Shown in the title bar while the pointer is on it — see the
     // note on the title Text — and read out by a screen reader.
     in property <string> label;
@@ -842,7 +842,6 @@ export component StickyWindow inherits Window {
                                 icon: "plus";
                                 color-key: root.sticky-color;
                                 label: Strings.ui_sticky_new_memo;
-                                rest-opacity: 0.55;
                                 clicked => { root.new-memo(); }
                             }
                             // Stay on top, or drop back among the ordinary windows. Kept while
@@ -855,8 +854,8 @@ export component StickyWindow inherits Window {
                                 icon: root.pinned ? "pin" : "pin-off";
                                 color-key: root.sticky-color;
                                 label: root.pinned ? Strings.ui_sticky_unpin : Strings.ui_sticky_pin;
-                                icon-size: 13px;
-                                rest-opacity: root.pinned ? 0.85 : 0.45;
+                                icon-size: 15px;
+                                rest-opacity: root.pinned ? 1 : 0.6;
                                 clicked => { root.toggle-pin(); }
                             }
                             // Close. It used to sit on a chip of the title bar's own ink, which on a
@@ -881,12 +880,12 @@ export component StickyWindow inherits Window {
                                     Glyph {
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
-                                        width: 11px;
-                                        height: 11px;
+                                        width: 15px;
+                                        height: 15px;
                                         name: "close";
                                         stroke: close-ta.has-hover ? #ffffff : Palette.ink(root.sticky-color);
                                         stroke-width: 1.6px;
-                                        opacity: close-ta.has-hover ? 1 : 0.6;
+                                        opacity: close-ta.has-hover ? 1 : 0.75;
                                     }
                                 }
                                 clicked => { root.close-requested(); }
@@ -935,11 +934,11 @@ export component StickyWindow inherits Window {
                             Glyph {
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
-                                width: 14px;
-                                height: 14px;
+                                width: 16px;
+                                height: 16px;
                                 name: "trash";
                                 stroke: del-ta.has-hover ? #c0392b : Palette.ink(root.sticky-color);
-                                opacity: del-ta.has-hover ? 1 : 0.6;
+                                opacity: del-ta.has-hover ? 1 : 0.75;
                             }
                         }
                     }

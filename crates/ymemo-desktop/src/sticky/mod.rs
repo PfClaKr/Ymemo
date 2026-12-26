@@ -255,25 +255,22 @@ pub(crate) fn close_sticky(stickies: &Stickies, id: &str) {
     });
 }
 
-/// Epoch millis to a local `YYYY-MM-DD HH:MM` stamp; empty when the value is unusable.
-///
-/// Local time, not UTC: the stamp exists to answer "when did I write this", and an offset
-/// answer is worse than none. The layout is the same in both languages, so it needs no
-/// catalog entry.
 /// When a note was made, as its corner says it: the time if it was today, the day if it was
-/// this year, the full date otherwise — the list's phrasing (`msg.time_date*`), fixed rather
-/// than relative, because a note stays open for days and "5분 전" would go on saying so.
+/// this year, the full date otherwise. Local time, and fixed rather than "5분 전": a note
+/// stays open for days. Empty when the value is unusable.
 pub(crate) fn note_date(millis: i64) -> String {
     use chrono::{Datelike, Local, TimeZone};
     let Some(t) = Local.timestamp_millis_opt(millis).single() else { return String::new() };
     let now = Local::now();
-    if t.date_naive() == now.date_naive() {
+    let when = if t.date_naive() == now.date_naive() {
         t.format("%H:%M").to_string()
     } else if t.year() == now.year() {
         t!("msg.time_date", month = t.month(), day = t.day())
     } else {
         t!("msg.time_date_year", year = t.year(), month = t.month(), day = t.day())
-    }
+    };
+    // Said as what it is: the list beside it shows when the memo was last changed.
+    t!("msg.note_made", when = when)
 }
 
 /// Writes the date on every open note again: one made today says only the time, which is

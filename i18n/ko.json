@@ -227,6 +227,7 @@
   "msg.lan_peer_not_found": "주변에서 그 코드를 쓰는 기기를 못 찾았습니다",
   "msg.more_requests_waiting": "연결 요청 {count}건이 더 있습니다",
   "msg.new_group_name": "새 폴더",
+  "msg.note_made": "{when} 작성",
   "msg.pair_connected": "연결되었습니다",
   "msg.pair_requested": "요청을 보냈습니다. 상대 기기에서 허용하세요.",
   "msg.paired_enter_password": "다른 기기와 연결됨 — 마스터 비밀번호를 입력하세요",
