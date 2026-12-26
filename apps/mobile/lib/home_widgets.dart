@@ -139,7 +139,8 @@ Future<void> publishWidgets([List<FfiMemo>? memos]) async {
     final all = await groupList();
     final atRoot = {for (final folder in await groupChildren(parentId: '')) folder.id};
     final known = {for (final folder in all) folder.id};
-    memos ??= await memoList(); // already most recently updated first
+    // The list comes in the order it was arranged in; a widget shows what was edited last.
+    memos = [...memos ?? await memoList()]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     final name = await vaultName();
     final pinned = await host.widgetPinned();
     Set<Object?> ids(String kind) => {...?(pinned?[kind] as List<Object?>?)};

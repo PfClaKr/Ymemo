@@ -7,8 +7,16 @@ import 'package:ymemo_mobile/src/rust/api.dart';
 import 'package:ymemo_mobile/src/rust/frb_generated.dart';
 
 class _Vault implements RustLibApi {
+  /// What the user has arranged comes last, in their order and not by when it was edited.
+  String arranged = '';
+
   @override
-  Future<List<FfiMemo>> crateApiMemoList() async => [
+  Future<List<FfiMemo>> crateApiMemoList() async {
+    final all = _memos;
+    return [...all.where((m) => m.id != arranged), ...all.where((m) => m.id == arranged)];
+  }
+
+  List<FfiMemo> get _memos => [
         for (var i = 0; i < 150; i++)
           FfiMemo(
             id: 'm$i',
@@ -37,7 +45,8 @@ class _Vault implements RustLibApi {
 void main() {
   // A note widget set to an old memo showed the most recent one instead.
   test('memos a widget is set to are published however old they are', () async {
-    RustLib.initMock(api: _Vault());
+    final vault = _Vault();
+    RustLib.initMock(api: vault);
     String? sent;
     var memo = 'm120';
     TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger.setMockMethodCallHandler(
@@ -62,5 +71,10 @@ void main() {
     memo = 'm130';
     await publishIfPinsChanged();
     expect(sent, contains('"m130"'));
+
+    // The one edited last is first, wherever it was dragged to in the app.
+    vault.arranged = 'm0';
+    await publishWidgets();
+    expect(((jsonDecode(sent!)['memos'] as List).first as Map)['id'], 'm0');
   });
 }
