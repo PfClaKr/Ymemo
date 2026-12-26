@@ -19,29 +19,25 @@ thread_local! {
     static FOLDER_CHOICES: Rc<VecModel<FolderChoice>> = Rc::new(VecModel::default());
 }
 
-/// The model behind the list's "Move to" menu, for the window to hold. [`refresh_list`] keeps
+/// The model behind the list's "Move to", for the window to hold. [`refresh_list`] keeps
 /// it current, so it follows renames and folders arriving from other devices.
 pub(crate) fn folder_choices() -> ModelRc<FolderChoice> {
     FOLDER_CHOICES.with(|m| ModelRc::from(m.clone()))
 }
 
-/// Every folder in tree order, indented by depth, after the top level. Rewritten only when it
+/// Every folder in tree order, after the top level. Rewritten only when it
 /// changed: the list is refreshed on every keystroke in the find box, and replacing the model
-/// under an open menu would close it.
+/// under the open picker would scroll it back.
 fn update_folder_choices(children: &HashMap<String, Vec<ymemo_core::Group>>) {
-    const NAME_MAX: usize = 20;
-    fn walk(parent: &str, path: &str, depth: usize, children: &HashMap<String, Vec<ymemo_core::Group>>, out: &mut Vec<FolderChoice>) {
+    fn walk(parent: &str, path: &str, depth: i32, children: &HashMap<String, Vec<ymemo_core::Group>>, out: &mut Vec<FolderChoice>) {
+        let unnamed = t!("ui.list_group_untitled");
         for g in children.get(parent).map(Vec::as_slice).unwrap_or_default() {
-            // A menu is as wide as its longest name, and in a small window ran out of it.
-            let mut name: String = g.name.chars().take(NAME_MAX).collect();
-            if name.len() < g.name.len() {
-                name.push('…');
-            }
-            let name = format!("{}{name}", "    ".repeat(depth.min(6)));
             let path = format!("{path} {}", g.id);
             out.push(FolderChoice {
                 id: SharedString::from(g.id.as_str()),
-                name: SharedString::from(crate::hangul::for_slint(&name)),
+                name: SharedString::from(crate::hangul::for_slint(if g.name.is_empty() { &unnamed } else { &g.name })),
+                color: SharedString::from(g.color.as_str()),
+                depth,
                 path: SharedString::from(&path),
             });
             walk(&g.id, &path, depth + 1, children, out);
@@ -50,7 +46,7 @@ fn update_folder_choices(children: &HashMap<String, Vec<ymemo_core::Group>>) {
     let mut next = vec![FolderChoice {
         id: SharedString::new(),
         name: SharedString::from(crate::hangul::for_slint(&t!("ui.list_menu_top_level"))),
-        path: SharedString::new(),
+        ..Default::default()
     }];
     walk("", "", 0, children, &mut next);
     FOLDER_CHOICES.with(|m| {
@@ -60,7 +56,12 @@ fn update_folder_choices(children: &HashMap<String, Vec<ymemo_core::Group>>) {
     });
 }
 
-/// Empties the "Move to" menu: folder names are the vault's, and it has been locked.
+/// Where a folder is among the choices, -1 for none.
+pub(crate) fn folder_index(id: &str) -> i32 {
+    FOLDER_CHOICES.with(|m| m.iter().position(|f| f.id == id).map_or(-1, |at| at as i32))
+}
+
+/// Empties the "Move to" choices: folder names are the vault's, and it has been locked.
 pub(crate) fn forget_folder_choices() {
     FOLDER_CHOICES.with(|m| m.set_vec(Vec::new()));
 }

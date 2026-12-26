@@ -2,18 +2,11 @@ import { LineEdit, Button, TextEdit, ListView, ScrollView, Slider, SpinBox, Pale
 import { Strings } from "@i18n";
 import { Palette, IconButton, Glyph, PrimaryButton, Field, ColorChip, Scroll } from "theme.slint";
 import { PairingPanel, SharedDeviceRow } from "pairing.slint";
+import { FolderChoice, FolderPicker } from "folder_picker.slint";
 
 
 // One row of the list. Rust flattens the group tree and tags each row with a depth, since
 // Slint has no tree view and this is drawn as an indented list.
-// One destination in the right-click menu's "Move to".
-export struct FolderChoice {
-    id: string,
-    name: string,
-    // The ids from the top down to this one, for telling a folder's own subtree.
-    path: string,
-}
-
 export struct ListRow {
     id: string,
     parent: string,    // the folder it is in, "" at the top
@@ -132,11 +125,13 @@ export component ListWindow inherits Window {
     // Row whose inline palette is open; empty means none.
     property <string> coloring-id: "";
     callback delete-row(string, bool);     // id, is-group
-    // Every folder, in tree order and indented, with the top level first (empty id): what the
-    // right-click menu's "Move to" offers. Kept up to date by `refresh_list`.
+    // Every folder, in tree order, with the top level first (empty id): what the right-click
+    // menu's "Move to" offers. Kept up to date by `refresh_list`.
     in property <[FolderChoice]> folder-choices;
-    // Whether a folder's path runs through the folder with this id.
+    pure callback folder-index(string) -> int;
     pure callback runs-through(path: string, id: string) -> bool;
+    // The row being moved to another folder; an empty id is none.
+    private property <ListRow> moving;
     callback move-to-folder(string, bool, string); // id, is-group, destination folder ("" = top)
     callback move-row(string, int);        // dragged row's id, drop row (out of range = top level)
     callback reorder-row(string, int);     // dragged row's id, gap to drop it in (0 = above everything)
@@ -1327,22 +1322,12 @@ export component ListWindow inherits Window {
                                 }
                             }
                         }
-                        Menu {
+                        MenuItem {
                             title: Strings.ui_list_menu_move_to;
-                            for folder in root.folder-choices: MenuItem {
-                                title: folder.name;
-                                // Marked where it is, as on the phone.
-                                checkable: true;
-                                checked: folder.id == row.parent;
-                                // Not into itself or a folder inside it.
-                                enabled: !row.is-group || !root.runs-through(folder.path, row.id);
-                                activated => {
-                                    let id = row.id;
-                                    let is-group = row.is-group;
-                                    let to = folder.id;
-                                    root.commit-edit();
-                                    root.move-to-folder(id, is-group, to);
-                                }
+                            activated => {
+                                let moving = row;
+                                root.commit-edit();
+                                root.moving = moving;
                             }
                         }
                         MenuItem {
@@ -1431,6 +1416,28 @@ export component ListWindow inherits Window {
                     }
                     clicked => { root.undo-delete(); }
                 }
+            }
+        }
+
+        if root.moving.id != "" && root.folder-choices.length > 0: FolderPicker {
+            width: 100%;
+            height: 100%;
+            subject: root.moving.title != "" ? root.moving.title
+                : root.moving.is-group ? Strings.ui_list_group_untitled : Strings.ui_list_memo_untitled;
+            parent-id: root.moving.parent;
+            moving: root.moving.is-group ? root.moving.id : "";
+            folders: root.folder-choices;
+            index-of(id) => { return root.folder-index(id); }
+            runs-through(path, id) => { return root.runs-through(path, id); }
+            dismissed => {
+                root.moving = { id: "" };
+                keys.focus();
+            }
+            picked(to) => {
+                let row = root.moving;
+                root.moving = { id: "" };
+                keys.focus();
+                root.move-to-folder(row.id, row.is-group, to);
             }
         }
     }
