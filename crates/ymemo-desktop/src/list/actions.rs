@@ -4,7 +4,7 @@ use slint::{ComponentHandle, SharedString, TimerMode};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
-use ymemo_core::{diag, now_millis};
+use ymemo_core::{diag, now_millis, vault::Deleted};
 use ymemo_i18n::t;
 
 use crate::list::{self, move_row, refresh_list};
@@ -167,11 +167,7 @@ pub(crate) fn delete_and_offer_undo(ctx: &Ctx, list: &ListWindow, id: &str, is_g
     }
     let Some(removed) = removed else { return };
     *ctx.undo.borrow_mut() = Some(removed);
-    list.set_undo_message(SharedString::from(if is_group {
-        t!("ui.list_deleted_group")
-    } else {
-        t!("ui.list_deleted_memo")
-    }));
+    say_undo(ctx, list);
     // The offer expires: a bar that never goes away is furniture, and one still
     // sitting there tomorrow says nothing about what it would put back.
     let list_weak = list.as_weak();
@@ -182,6 +178,16 @@ pub(crate) fn delete_and_offer_undo(ctx: &Ctx, list: &ListWindow, id: &str, is_g
             list.set_undo_message(SharedString::new());
         }
     });
+}
+
+/// Puts up the offer to take the last delete back, if there is one.
+pub(crate) fn say_undo(ctx: &Ctx, list: &ListWindow) {
+    let said = match ctx.undo.borrow().as_ref() {
+        Some(Deleted::Memo(_)) => t!("ui.list_deleted_memo"),
+        Some(Deleted::Group { .. }) => t!("ui.list_deleted_group"),
+        None => String::new(),
+    };
+    list.set_undo_message(SharedString::from(said));
 }
 
 /// The undo bar's button: writes the last delete back.
@@ -209,7 +215,7 @@ fn wire_undo(ctx: &Ctx, ui: &Ui) {
         }
         refresh_list(v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
         drop(guard);
-        if let ymemo_core::vault::Deleted::Memo(memo) = &deleted {
+        if let Deleted::Memo(memo) = &deleted {
             put_back_on_desk(&ctx, memo);
         }
     });

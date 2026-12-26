@@ -126,6 +126,19 @@ pub(crate) fn close(win: &HistoryWindow, subject: &Subject) {
     let _ = win.hide();
 }
 
+/// Writes the open window's rows again, for a language that has just changed.
+pub(crate) fn refresh_open(ctx: &Ctx) {
+    crate::state::APP.with(|a| {
+        let app = a.borrow();
+        let Some(app) = app.as_ref().filter(|a| a.history.window().is_visible()) else { return };
+        let open = app.history_subject.borrow().as_ref().map(|(entity, id, _)| (*entity, id.clone()));
+        if let Some((entity, id)) = open {
+            app.history.set_status(SharedString::new());
+            refresh(ctx, &app.history, &app.history_subject, entity, &id);
+        }
+    });
+}
+
 /// Reloads the revisions and the heading.
 fn refresh(ctx: &Ctx, win: &HistoryWindow, subject: &Subject, entity: Entity, id: &str) {
     // Mutable because reading a memo's past reads the document, and `AutoCommit` settles any

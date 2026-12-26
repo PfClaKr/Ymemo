@@ -69,6 +69,13 @@ pub(crate) fn apply_lang(
     for entry in ctx.stickies.borrow().values() {
         apply_strings(&entry.window.global::<Strings>());
     }
+    // What was put into words here rather than in the windows: times, dates, "(untitled)".
+    if let Some(v) = ctx.vault_ref() {
+        crate::list::refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
+    }
+    crate::list::actions::say_undo(ctx, list);
+    crate::sticky::refresh_dates(ctx);
+    crate::history::refresh_open(ctx);
 }
 
 /// How long after the last change a setting is stored and applied: long enough that a slider
