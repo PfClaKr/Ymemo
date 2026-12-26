@@ -624,7 +624,7 @@ export component ListWindow inherits Window {
                     // The placeholder sits *under* the field rather than beside it: a
                     // TextInput has none of its own, and a sibling in the layout would take
                     // room from the text it is standing in for.
-                    if root.query == "": Text {
+                    if root.query == "" && find.preedit-text == "": Text {
                         x: 0px;
                         width: 100%;
                         text: Strings.ui_list_search;

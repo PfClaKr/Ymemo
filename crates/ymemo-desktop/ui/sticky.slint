@@ -459,7 +459,7 @@ component NotePad {
         // It is also the only place the app says what ``` does: the formatting is marked off
         // deliberately, which is what keeps a shopping list from being reformatted, and a
         // rule nobody is told about is a rule nobody uses.
-        if root.text == "": Text {
+        if root.text == "" && input.preedit-text == "": Text {
             x: 8px;
             y: 5px;
             width: parent.width - 16px;
