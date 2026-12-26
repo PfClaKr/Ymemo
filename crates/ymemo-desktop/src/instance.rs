@@ -83,9 +83,11 @@ pub(crate) fn serve(dir: &Path) {
                 // shuts the sync daemon down on the way out.
                 Ok((n, _)) if &buf[..n] == MSG_QUIT => crate::tray::request_quit(),
                 Ok(_) => {}
+                // Windows reports a datagram too long for `buf` as an error, and one of those
+                // from another program ended the channel for good. The pause is for a real one.
                 Err(e) => {
-                    diag!("the control channel stopped: {e}");
-                    return;
+                    diag!("the control channel: {e}");
+                    std::thread::sleep(Duration::from_secs(1));
                 }
             }
         }
