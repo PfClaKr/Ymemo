@@ -19,6 +19,7 @@ const _dir = '/tmp/ymemo-folder-test';
 /// A vault with folders and nothing else, changed by "another device".
 class _Vault implements RustLibApi {
   final folders = <String, String>{'w': 'Work'};
+  final memos = <FfiMemo>[];
   int reads = 0;
   bool closed = false;
 
@@ -43,9 +44,12 @@ class _Vault implements RustLibApi {
   @override
   Future<List<FfiMemo>> crateApiMemoList() async {
     reads++;
-    return [];
+    return [...memos];
   }
 
+  @override
+  Future<void> crateApiGroupRename({required String id, required String name}) async =>
+      folders[id] = name;
   @override
   Future<List<FfiMemo>> crateApiMemosInGroup({required String groupId}) async => [];
   @override
@@ -164,6 +168,72 @@ void main() {
     await tester.ensureVisible(delete);
     await tester.pump();
     expect(delete.hitTestable(), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a result names its folder, and back ends the search before it leaves',
+      (tester) async {
+    vault.folders
+      ..clear()
+      ..['w'] = 'Work';
+    vault.memos.add(const FfiMemo(
+        id: 'm', title: '', body: 'quarterly plan', color: 'yellow', opacity: 100, groupId: 'w',
+        hasPhoto: false, createdAt: 0, updatedAt: 0));
+    addTearDown(vault.memos.clear);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('dev.ymemo/native'), (call) async => null);
+    await tester.pumpWidget(_app());
+    Future<void> settle() async {
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await settle();
+    await tester.enterText(find.byType(TextField), 'quarterly');
+    await settle();
+    // The folder itself does not match, so this is the result saying where it is.
+    expect(find.text('Work'), findsOneWidget);
+    expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
+
+    // Handled here rather than handed to the system, which would close the app.
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await settle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    expect(find.byIcon(Icons.folder_outlined), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a folder is renamed from inside, but not to nothing', (tester) async {
+    vault.folders
+      ..clear()
+      ..['w'] = 'Work';
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('dev.ymemo/native'), (call) async => null);
+    await tester.pumpWidget(_app());
+    Future<void> settle() async {
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await settle();
+    await tester.tap(find.text('Work'));
+    await settle();
+    await tester.tap(find.text('Work'));
+    await settle();
+    Finder inDialog(Type type) =>
+        find.descendant(of: find.byType(AlertDialog), matching: find.byType(type));
+    final field = inDialog(TextField);
+    final ok = inDialog(FilledButton);
+    await tester.enterText(field, '  ');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(ok).onPressed, isNull);
+    await tester.enterText(field, 'Office');
+    await tester.pump();
+    await tester.tap(ok);
+    await settle();
+    expect(vault.folders['w'], 'Office');
     await tester.pumpWidget(const SizedBox());
   });
 
