@@ -620,7 +620,7 @@ fn preview_of(memo: &Memo, title: &str) -> String {
             let named = line.trim_start_matches('#').trim();
             let title = title.trim();
             let derived = crate::sticky::derive_title(&memo.body);
-            if memo.title.is_empty() || (!title.is_empty() && (named == title || derived.trim() == title)) {
+            if memo.title.trim().is_empty() || (!title.is_empty() && (named == title || derived.trim() == title)) {
                 continue;
             }
         }

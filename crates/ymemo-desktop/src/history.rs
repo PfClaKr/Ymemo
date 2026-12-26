@@ -203,7 +203,7 @@ fn row(index: usize, rev: &Revision, entity: Entity, this_device: &str, current:
     let (heading, body) = match entity {
         Entity::Memo => {
             let (title, body) = (rev.field("title"), rev.field("body"));
-            let title = if title.is_empty() { crate::sticky::derive_title(body) } else { title.to_string() };
+            let title = if title.trim().is_empty() { crate::sticky::derive_title(body) } else { title.to_string() };
             (title, body.to_string())
         }
         Entity::Group => (rev.field("name").to_string(), String::new()),

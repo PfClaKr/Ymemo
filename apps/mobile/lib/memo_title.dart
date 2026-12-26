@@ -64,7 +64,7 @@ String rowTitle(FfiMemo memo, String fallback) =>
 
 /// [`rowTitle`] for a memo held as two loose fields, which is how the editor has it.
 String headingFor(String title, String body, String fallback) {
-  if (title.isNotEmpty) return title;
+  if (title.trim().isNotEmpty) return title; // spaces alone made a row with no name
   final line = firstLine(body);
   return line.isEmpty ? fallback : line;
 }

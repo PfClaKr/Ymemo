@@ -20,7 +20,7 @@ pub(crate) fn derive_title(text: &str) -> String {
 /// none — a memo written on the phone with the title field left blank. The stored title is
 /// left alone; the list, a note's title bar and its history all read the memo this way.
 pub(crate) fn display_title(memo: &Memo) -> String {
-    if memo.title.is_empty() {
+    if memo.title.trim().is_empty() {
         derive_title(&memo.body)
     } else {
         memo.title.clone()
@@ -39,7 +39,7 @@ pub(crate) fn display_title(memo: &Memo) -> String {
 /// produce is this app's own doing and follows the text; anything else was typed by hand
 /// somewhere and is left alone.
 pub(crate) fn title_for(memo: &Memo, text: &str) -> String {
-    if memo.title.is_empty() || memo.title == derive_title(&sticky_text(memo)) {
+    if memo.title.trim().is_empty() || memo.title == derive_title(&sticky_text(memo)) {
         derive_title(text)
     } else {
         memo.title.clone()
@@ -88,6 +88,14 @@ mod tests {
         assert_eq!(derive_title("```\n# \n```"), "");
         // A bare `#` is not a heading, here or in the read view.
         assert_eq!(derive_title("```\n#\n```"), "#");
+    }
+
+    /// A space left in the phone's title field made a row with no name.
+    #[test]
+    fn a_title_of_nothing_but_spaces_is_no_title() {
+        let memo = Memo::new(" ", "first\nsecond");
+        assert_eq!(display_title(&memo), "first");
+        assert_eq!(title_for(&memo, "new\nsecond"), "new");
     }
 
     /// A title typed on the phone survives an edit made here.

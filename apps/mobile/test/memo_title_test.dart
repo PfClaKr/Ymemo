@@ -26,6 +26,11 @@ void main() {
     expect(firstLine(''), '');
   });
 
+  test('a title of nothing but spaces is no title', () {
+    expect(rowTitle(_memo('shopping\nmilk', title: ' '), ''), 'shopping');
+    expect(rowPreview(_memo('shopping\nmilk', title: ' ')), 'milk');
+  });
+
   test('an indented hash is not a heading, here or in the note', () {
     expect(firstLine('```\n  # note\n```'), '# note');
     expect(firstLine('```\n#  note\n```'), 'note');
