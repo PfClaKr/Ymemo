@@ -85,11 +85,12 @@ const HEADER_VERSION: u32 = 2;
 #[derive(Debug, Clone)]
 pub enum Deleted {
     Memo(Memo),
-    /// A folder, plus the ids of what got lifted out of it, so an undo can gather them again.
+    /// A folder, plus the ids of what got lifted out of it, so an undo can gather them again;
+    /// each memo's with the place it had there.
     Group {
         group: Group,
         lifted_groups: Vec<String>,
-        lifted_memos: Vec<String>,
+        lifted_memos: Vec<(String, String)>,
     },
 }
 

@@ -188,14 +188,13 @@ impl Vault {
             child.updated_at = crate::now_millis();
             self.upsert_group(&child)?;
         }
-        // Lift the memos, last one first: each lands on top of the ones before it, so they
-        // come out in the order they were in.
+        // Lift the memos, last one first: in an arranged folder each lands on top of the ones
+        // before it, so they come out in the order they were in. Nothing in them has changed,
+        // so neither does when they were last written.
         let memos = self.store.in_group(id)?;
-        let lifted_memos: Vec<String> = memos.iter().map(|m| m.id.clone()).collect();
-        let now = crate::now_millis();
-        for (above, mut memo) in memos.into_iter().enumerate().rev() {
+        let lifted_memos = memos.iter().map(|m| (m.id.clone(), m.order_key.clone())).collect();
+        for mut memo in memos.into_iter().rev() {
             memo.group_id = parent.clone();
-            memo.updated_at = now - above as i64;
             self.upsert(&memo)?;
         }
 
@@ -232,11 +231,8 @@ impl Vault {
     pub fn undelete(&mut self, deleted: &Deleted) -> Result<()> {
         let now = crate::now_millis();
         match deleted {
-            Deleted::Memo(memo) => {
-                let mut memo = memo.clone();
-                memo.updated_at = now;
-                self.upsert(&memo)
-            }
+            // As it was, its date with it: stamped now, it came back at the top of the list.
+            Deleted::Memo(memo) => self.upsert(memo),
             Deleted::Group { group, lifted_groups, lifted_memos } => {
                 let mut group = group.clone();
                 group.updated_at = now;
@@ -251,18 +247,17 @@ impl Vault {
                         _ => {}
                     }
                 }
-                // Last one first, for the same reason they were lifted that way.
-                for (above, id) in lifted_memos.iter().enumerate().rev() {
+                for (id, order_key) in lifted_memos {
                     match self.store.get(id)? {
                         Some(mut memo) if memo.group_id == group.parent_id => {
                             memo.group_id = group.id.clone();
-                            memo.updated_at = now - above as i64;
                             self.upsert(&memo)?;
+                            self.put_order_key(id, order_key)?;
                         }
                         _ => {}
                     }
                 }
-                Ok(())
+                self.append_local_change()
             }
         }
     }

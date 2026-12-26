@@ -2133,6 +2133,43 @@ fn lifting_memos_out_of_a_folder_keeps_their_order() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// Taken back, a memo is where it was and as old as it was; so are those of a folder, in the
+/// order they had been put in.
+#[test]
+fn an_undo_leaves_every_memo_where_and_as_old_as_it_was() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let folder = Group::new("folder");
+    v.upsert_group(&folder).unwrap();
+    let mut ids = Vec::new();
+    for (i, title) in ["a", "b", "c"].iter().enumerate() {
+        let mut m = Memo::new(*title, "");
+        m.group_id = folder.id.clone();
+        m.updated_at = 1_000 + i as i64;
+        v.upsert(&m).unwrap();
+        ids.push(m.id);
+    }
+    let ages = |v: &Vault| -> Vec<i64> { v.store().list().unwrap().iter().map(|m| m.updated_at).collect() };
+
+    let deleted = v.delete(&ids[1]).unwrap().unwrap();
+    v.undelete(&deleted).unwrap();
+    assert_eq!((order(&v), ages(&v)), (vec!["c".into(), "b".into(), "a".into()], vec![1_002, 1_001, 1_000]));
+
+    // Arranged by hand, against the dates.
+    v.move_memo(&ids[0], &folder.id, None, Some(&ids[2])).unwrap();
+    let arranged = (order(&v), ages(&v));
+    assert_eq!(arranged.0, ["a", "c", "b"]);
+    let deleted = v.delete_group(&folder.id).unwrap().unwrap();
+    assert_eq!(ages(&v), [1_002, 1_001, 1_000], "lifted out, not written in");
+    v.undelete(&deleted).unwrap();
+    assert_eq!((order(&v), ages(&v)), arranged);
+    drop(v);
+    let v = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    assert_eq!((order(&v), ages(&v)), arranged);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// Two photos put in with the caret left where it was: they were drawn over each other, and
 /// taking either out closed the room of both.
 #[test]
