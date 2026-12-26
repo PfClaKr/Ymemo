@@ -39,6 +39,18 @@ class _Sync extends SyncController {
 }
 
 void main() {
+  testWidgets('a code typed with the space it is shown with keeps its last digit',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 4000);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(home: SyncScreen(strings: _Strings(), sync: _Sync())));
+    await tester.pump();
+    final code = find.byType(TextField).first;
+    await tester.enterText(code, '482 913');
+    expect(tester.widget<TextField>(code).controller!.text, '482913');
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a device that connects while the screen is open is shown connected',
       (tester) async {
     tester.view.physicalSize = const Size(1200, 4000);

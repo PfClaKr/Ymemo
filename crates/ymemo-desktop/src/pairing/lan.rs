@@ -36,7 +36,7 @@ pub(super) fn wire(
                         w.set_lan_message(SharedString::from(m));
                     }
                 };
-                let code = code.trim().to_string();
+                let code: String = code.split_whitespace().collect();
                 if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
                     set_msg(&t!("msg.enter_six_digits"));
                     return;

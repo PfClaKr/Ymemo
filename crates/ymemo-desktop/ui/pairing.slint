@@ -129,9 +129,10 @@ export component PairingPanel inherits VerticalLayout {
                     placeholder-text: Strings.ui_pair_lan_placeholder;
                     input-type: InputType.number;
                     // Six digits or nothing: anything else only failed after the whole
-                    // network wait, with nothing on screen saying why.
+                    // network wait, with nothing on screen saying why. Pasted as it is shown it
+                    // has a space in it too, which Rust drops.
                     accepted => {
-                        if (self.text.character-count == 6) {
+                        if (self.text.character-count >= 6) {
                             root.lan-join(self.text);
                             self.text = "";
                         }
@@ -139,7 +140,7 @@ export component PairingPanel inherits VerticalLayout {
                 }
                 Button {
                     text: Strings.ui_pair_lan_connect;
-                    enabled: lan.text.character-count == 6;
+                    enabled: lan.text.character-count >= 6;
                     clicked => { root.lan-join(lan.text); lan.text = ""; }
                 }
             }

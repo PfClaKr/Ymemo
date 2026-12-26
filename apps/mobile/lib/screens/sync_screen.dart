@@ -494,12 +494,14 @@ class _SyncScreenState extends State<SyncScreen> {
         ],
         const SizedBox(height: 12),
         Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
               child: TextField(
                 controller: _lanInput,
                 keyboardType: TextInputType.number,
+                // Typed or pasted the way it is shown, "123 456": the space took the last
+                // digit's place.
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 maxLength: 6,
                 decoration: InputDecoration(
                   labelText: widget.strings.lanEnterCode,
@@ -511,16 +513,11 @@ class _SyncScreenState extends State<SyncScreen> {
               ),
             ),
             const SizedBox(width: 12),
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: ListenableBuilder(
-                listenable: _lanInput,
-                builder: (context, _) => FilledButton(
-                  onPressed: _joining || _lanInput.text.trim().length != 6
-                      ? null
-                      : _joinLan,
-                  child: Text(widget.strings.lanConnect),
-                ),
+            ListenableBuilder(
+              listenable: _lanInput,
+              builder: (context, _) => FilledButton(
+                onPressed: _joining || _lanInput.text.length != 6 ? null : _joinLan,
+                child: Text(widget.strings.lanConnect),
               ),
             ),
           ],
@@ -737,7 +734,6 @@ class _SyncScreenState extends State<SyncScreen> {
             style: Theme.of(context).textTheme.bodySmall),
         const SizedBox(height: 8),
         Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
               child: TextField(
@@ -754,15 +750,12 @@ class _SyncScreenState extends State<SyncScreen> {
               ),
             ),
             const SizedBox(width: 12),
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              // Nothing to register until something is typed, like the six-digit button.
-              child: ListenableBuilder(
-                listenable: _peerInput,
-                builder: (context, _) => FilledButton(
-                  onPressed: _adding || _peerInput.text.trim().isEmpty ? null : _addTypedPeer,
-                  child: Text(widget.strings.addDevice),
-                ),
+            // Nothing to register until something is typed, like the six-digit button.
+            ListenableBuilder(
+              listenable: _peerInput,
+              builder: (context, _) => FilledButton(
+                onPressed: _adding || _peerInput.text.trim().isEmpty ? null : _addTypedPeer,
+                child: Text(widget.strings.addDevice),
               ),
             ),
           ],
