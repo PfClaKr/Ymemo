@@ -827,8 +827,9 @@ export component StickyWindow inherits Window {
                                 // with the title bar's ink around it reads at any colour, and says
                                 // what it will change at the same time.
                                 Rectangle {
-                                    width: 13px;
-                                    height: 13px;
+                                    width: 14px;
+                                    height: 14px;
+                                    // Half the width and no more, or it is drawn squarish.
                                     border-radius: 7px;
                                     background: Palette.swatch(root.sticky-color);
                                     border-width: 1.5px;

@@ -254,6 +254,9 @@ export component ListWindow inherits Window {
     // What the row button under the pointer does; its row writes it. The heading says it, as
     // it does for the toolbar.
     private property <string> row-tip: "";
+    // A row that goes from under the pointer, or puts its buttons away, cannot take it back.
+    private property <string> row-tip-of: root.rows.length + "/" + root.editing-id + "/" + root.coloring-id + "/" + root.drag-id;
+    changed row-tip-of => { root.row-tip = ""; }
 
     // Stores the vault's new name and leaves the heading's edit mode.
     function finish-naming(name: string) {
@@ -1248,8 +1251,6 @@ export component ListWindow inherits Window {
                                 clicked => {
                                     let id = row.id;
                                     let is-group = row.is-group;
-                                    // The row goes, and cannot take its name back itself.
-                                    root.row-tip = "";
                                     root.commit-edit();
                                     root.delete-row(id, is-group);
                                 }
