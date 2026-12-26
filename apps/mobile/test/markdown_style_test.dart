@@ -194,6 +194,13 @@ void main() {
       expect(runs('utf8 = 1', 'rust'), isNot(contains(('8', CodeKind.number))));
     });
 
+    test('Korean ends a number, and a space pasted from a web page is no letter', () {
+      expect(runs('12개', 'python'), [('12', CodeKind.number), ('개', CodeKind.plain)]);
+      expect(runs('\u00a0let x', 'rust'), contains(('let', CodeKind.keyword)));
+      expect(runs('→12', 'rust'), contains(('12', CodeKind.number)));
+      expect(runs('가let', 'rust'), isNot(contains(('let', CodeKind.keyword))));
+    });
+
     test('a block comment runs past the end of a line', () {
       final scanner = CodeScanner('rust');
       scanner.scan('code /* start');

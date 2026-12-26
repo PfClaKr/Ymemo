@@ -272,7 +272,7 @@ class CodeScanner {
 
       if (_isDigit(ch) && !_insideWord(line, i)) {
         flush(i);
-        final end = _wordEnd(line, i, (c) => _isWordChar(c) || c == '.');
+        final end = _wordEnd(line, i, (c) => c.codeUnitAt(0) < 0x80 && _isWordChar(c) || c == '.');
         runs.add(CodeRun(end - i, CodeKind.number));
         i = end;
         plainFrom = i;
@@ -341,8 +341,12 @@ bool _isDigit(String c) => c.codeUnitAt(0) >= 0x30 && c.codeUnitAt(0) <= 0x39;
 
 bool _isLetter(String c) {
   final u = c.codeUnitAt(0);
-  return (u >= 0x41 && u <= 0x5A) || (u >= 0x61 && u <= 0x7A) || u > 0x7F;
+  return (u >= 0x41 && u <= 0x5A) || (u >= 0x61 && u <= 0x7A) || (u > 0x7F && _letter.hasMatch(c));
 }
+
+/// A letter past ASCII. Not everything there is: a web page's own spaces, arrows and quotes
+/// come along in what is copied from it.
+final RegExp _letter = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
 bool _isWordChar(String c) => _isLetter(c) || _isDigit(c) || c == '_';
 
