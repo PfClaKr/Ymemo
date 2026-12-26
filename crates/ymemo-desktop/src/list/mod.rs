@@ -146,14 +146,26 @@ fn replace_rows(model: &VecModel<ListRow>, rows: Vec<ListRow>) {
     update_in_place(model, rows);
 }
 
-/// Where the row at `selected` is in `rows`, or the nearest place left when it is gone.
+/// Where the row at `selected` is in `rows`. Gone from it, the folder that was shut over it, or
+/// else the nearest place left.
 fn selection_after(model: &VecModel<ListRow>, rows: &[ListRow], selected: i32) -> i32 {
     let Some(old) = usize::try_from(selected).ok().and_then(|i| model.row_data(i)) else {
         return selected;
     };
-    rows.iter()
-        .position(|r| r.id == old.id)
-        .map_or_else(|| selected.min(rows.len() as i32 - 1), |i| i as i32)
+    let at = |id: &str| rows.iter().position(|r| r.id == id);
+    if let Some(i) = at(&old.id) {
+        return i as i32;
+    }
+    // Several folders may stand between the two, all of them hidden now.
+    let mut parent = old.parent;
+    while let Some(was) = model.iter().find(|r| r.is_group && r.id == parent) {
+        match at(&was.id) {
+            Some(i) if was.expanded && !rows[i].expanded => return i as i32,
+            Some(_) => break,
+            None => parent = was.parent,
+        }
+    }
+    selected.min(rows.len() as i32 - 1)
 }
 
 /// Rewrites only the rows that differ. `set_vec` throws every row's element away, and with
@@ -846,6 +858,19 @@ mod tests {
         // Gone: the row that took its place, or the last one.
         assert_eq!(selection_after(&model, &rows(&["folder", "gamma", "beta"]), 3), 2);
         assert_eq!(selection_after(&model, &[], 3), -1);
+
+        // Inside a folder that is shut: the folder, not whatever moved up under the mark.
+        let folder = |id: &str, parent: &str, expanded| ListRow {
+            is_group: true,
+            parent: parent.into(),
+            expanded,
+            ..rows(&[id]).remove(0)
+        };
+        let inside = ListRow { parent: "inner".into(), ..rows(&["memo"]).remove(0) };
+        let other = rows(&["other"]).remove(0);
+        let model_in = VecModel::from(vec![folder("outer", "", true), folder("inner", "outer", true), inside, other.clone()]);
+        assert_eq!(selection_after(&model_in, &[folder("outer", "", false), other.clone()], 2), 0);
+        assert_eq!(selection_after(&model_in, &[folder("outer", "", true), folder("inner", "outer", true), other], 2), 2);
 
         update_in_place(&model, opened);
         assert_eq!(find_row(&model, "alpha").unwrap().0, 5);
