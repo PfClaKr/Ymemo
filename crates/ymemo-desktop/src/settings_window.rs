@@ -76,6 +76,7 @@ pub(crate) fn apply_lang(
     crate::list::actions::say_undo(ctx, list);
     crate::sticky::refresh_dates(ctx);
     crate::history::refresh_open(ctx);
+    update::say_again(settings_win);
 }
 
 /// How long after the last change a setting is stored and applied: long enough that a slider

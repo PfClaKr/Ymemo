@@ -93,6 +93,12 @@ pub(crate) fn spawn_check(ctx: &Ctx, announce: bool) {
     });
 }
 
+/// What the last check found, in a language that has just been chosen.
+pub(crate) fn say_again(w: &SettingsWindow) {
+    let found = PENDING.with(|p| p.borrow().as_ref().map(|r| t!("msg.update_found", version = r.version)));
+    w.set_update_status(crate::hangul::said(found.unwrap_or_default()));
+}
+
 /// Opens the download in the user's browser: the package for this machine when the release
 /// carries one, the release page otherwise. Does nothing until a check has found something.
 pub(crate) fn open_download() {
