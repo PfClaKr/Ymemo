@@ -15,6 +15,10 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # What the framework itself says — "Paste" over a selection, "Back" to a screen reader —
+  # in the app's language. Ships with the SDK.
+  flutter_localizations:
+    sdk: flutter
   # Runtime for the generated Rust FFI bindings.
   # **Must match the codegen CLI exactly**, or generate refuses to run:
   #   cargo install flutter_rust_bridge_codegen --version 2.11.1

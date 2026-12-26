@@ -13,6 +13,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'errand.dart';
@@ -228,6 +229,14 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
     await _lockIfAway();
   }
 
+  /// The language the core picks from the same setting: Korean for anything it has no words
+  /// in (`ymemo_i18n::system_lang`).
+  Locale get _locale {
+    final lang = widget.settings.value.lang;
+    final code = lang == 'auto' ? Platform.localeName : lang;
+    return Locale(code.toLowerCase().startsWith('en') ? 'en' : 'ko');
+  }
+
   /// Switches the language everywhere at once: the core's messages and the screens come from
   /// the same catalog, so one re-read is the whole job.
   Future<void> _applyLanguage(String lang) async {
@@ -319,6 +328,11 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
     return MaterialApp(
       title: 'Ymemo',
       navigatorKey: _navigator,
+      // The framework's own words ("Paste", "Back") in the language the app is set to; they
+      // were English over a Korean memo.
+      locale: _locale,
+      supportedLocales: const [Locale('ko'), Locale('en')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: ymemoTheme(Brightness.light),
       darkTheme: ymemoTheme(Brightness.dark),
       themeMode: ThemeMode.system,
