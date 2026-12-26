@@ -77,6 +77,8 @@ final pendingWidgetRequest = ValueNotifier<WidgetRequest?>(null);
 /// Shares a later request came in on top of. Dropping one would lose what was shared.
 final _earlierShares = <WidgetRequest>[];
 
+void shareLater(WidgetRequest share) => _earlierShares.add(share);
+
 List<WidgetRequest> takeEarlierShares() {
   final shares = [..._earlierShares];
   _earlierShares.clear();

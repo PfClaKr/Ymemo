@@ -179,11 +179,11 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   Timer? _autosave;
 
   /// What `YmemoApp` calls before it takes the vault away; see [PendingEdits].
-  late final Future<void> Function({required bool closing}) _flushHook = _flushBeforeLeaving;
+  late final Future<bool> Function({required bool closing}) _flushHook = _flushBeforeLeaving;
 
-  Future<void> _flushBeforeLeaving({required bool closing}) async {
+  Future<bool> _flushBeforeLeaving({required bool closing}) async {
     _autosave?.cancel();
-    await _save();
+    final saved = await _save();
     if (!closing && _mergeWaits) await _onMerged();
     // The same as backing out of a new memo left blank (the list's `_add`), for the way out
     // that never returns to the list.
@@ -191,6 +191,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       await memoDiscardIfBlank(id: _id);
       _writesSeen = null; // gone, should this screen be written in again
     }
+    return saved;
   }
 
   /// Saves, shows the memo's past, and — if a version was put back — takes the restored text

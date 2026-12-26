@@ -163,8 +163,12 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     final request = widgets.pendingWidgetRequest.value;
     if (request == null || !mounted) return;
     widgets.pendingWidgetRequest.value = null;
-    // An editor among it is dropped without being asked, so it is written first.
-    await PendingEdits.flush(closing: true);
+    // An editor among it is dropped without being asked, so it is written first, and stays
+    // when it cannot be. What was shared waits for the next request.
+    if (!await PendingEdits.flush(closing: true)) {
+      if (request.action == widgets.WidgetAction.share) widgets.shareLater(request);
+      return;
+    }
     if (!mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
     for (final share in widgets.takeEarlierShares()) {

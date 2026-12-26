@@ -59,13 +59,13 @@ class OtherWrites {
 class PendingEdits {
   PendingEdits._();
 
-  static Future<void> Function({required bool closing})? _flush;
+  static Future<bool> Function({required bool closing})? _flush;
 
   /// The open editor's "write it now". One editor is open at a time.
-  static void attach(Future<void> Function({required bool closing}) flush) => _flush = flush;
+  static void attach(Future<bool> Function({required bool closing}) flush) => _flush = flush;
 
   /// Called by the editor on its way out; a newer editor's hook is left alone.
-  static void detach(Future<void> Function({required bool closing}) flush) {
+  static void detach(Future<bool> Function({required bool closing}) flush) {
     if (_flush == flush) _flush = null;
   }
 
@@ -74,13 +74,13 @@ class PendingEdits {
   ///
   /// [closing] when the vault goes next and the editor with it. Otherwise the user may come
   /// back to the editor, and the memo under it has to still be there.
-  static Future<void> flush({required bool closing}) async {
-    final flush = _flush;
-    if (flush == null) return;
+  ///
+  /// False when it could not be written: the editor has said why, and holds the only copy.
+  static Future<bool> flush({required bool closing}) async {
     try {
-      await flush(closing: closing);
+      return await _flush?.call(closing: closing) ?? true;
     } catch (_) {
-      // The editor reports its own failures; there is nothing more to do here.
+      return false;
     }
   }
 }

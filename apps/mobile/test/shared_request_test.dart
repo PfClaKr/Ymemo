@@ -20,9 +20,11 @@ class _Strings implements FfiStrings {
 /// A vault that takes writing but has no room for a photo.
 class _Vault implements RustLibApi {
   final bodies = <String, String>{};
+  bool full = false;
 
   @override
   Future<String> crateApiMemoUpsert({String? id, required String title, required String body}) async {
+    if (full) throw const FileSystemException('disk full');
     id ??= 'm${bodies.length}';
     bodies[id] = body;
     return id;
@@ -51,7 +53,19 @@ class _Vault implements RustLibApi {
   @override
   Future<void> crateApiSyncRebuild() async {}
   @override
-  Future<List<FfiMemo>> crateApiMemoList() async => [];
+  Future<List<FfiMemo>> crateApiMemoList() async => [
+        for (final MapEntry(:key, :value) in bodies.entries)
+          FfiMemo(
+              id: key,
+              title: '',
+              body: value,
+              color: 'yellow',
+              opacity: 100,
+              groupId: '',
+              hasPhoto: false,
+              createdAt: 0,
+              updatedAt: 0),
+      ];
   @override
   Future<List<FfiMemo>> crateApiMemosInGroup({required String groupId}) async => [];
   @override
@@ -134,6 +148,26 @@ void main() {
     expect(vault.bodies, isEmpty);
     expect(find.textContaining('disk full'), findsOneWidget);
     expect(file.existsSync(), isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('an editor that cannot be saved stays open, and what was shared then is kept',
+      (tester) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (_) async => null);
+    await startWidgetRequests();
+    await share(tester, {'text': 'first'});
+    await unlock(tester);
+    vault.full = true;
+    addTearDown(() => vault.full = false);
+    await tester.enterText(find.text('first'), 'first, and more');
+    await share(tester, {'text': 'second'});
+    await settle(tester);
+    expect(find.text('first, and more'), findsOneWidget);
+
+    vault.full = false;
+    await share(tester, {'text': 'third'});
+    await settle(tester);
+    expect(vault.bodies.values, ['first, and more', 'second', 'third']);
     await tester.pumpWidget(const SizedBox());
   });
 }
