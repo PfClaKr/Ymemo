@@ -144,7 +144,7 @@ export component LockWindow inherits Window {
             // The app's mark beside its name: the same picture as the tray and the taskbar
             // (packaging/gen_icons.py), so the window reads as Ymemo, not as a dialog.
             if !root.hero: Image {
-                source: @image-url("../../../packaging/assets/ymemo-64.png");
+                source: @image-url("../../../packaging/assets/ymemo.svg");
                 width: 22px;
                 height: 22px;
                 y: (parent.height - self.height) / 2;
@@ -241,7 +241,7 @@ export component LockWindow inherits Window {
                 HorizontalLayout {
                     alignment: center;
                     Image {
-                        source: @image-url("../../../packaging/assets/ymemo-64.png");
+                        source: @image-url("../../../packaging/assets/ymemo.svg");
                         width: 64px;
                         height: 64px;
                     }

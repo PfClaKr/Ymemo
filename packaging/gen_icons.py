@@ -11,7 +11,8 @@ One drawing, in a 1024-unit art space, framed two ways:
 
 - **Unmasked** (`packaging/assets/`: the .desktop entry, the .rpm/.deb, the Windows `.ico`,
   and — embedded — the desktop app's tray and window icon, see `crates/ymemo-desktop/src/
-  icon.rs`): the art fills the canvas, on transparency.
+  icon.rs`): the art fills the canvas, on transparency. `ymemo.svg` is the same art for the
+  desktop app's own windows, which draw it at whatever scale the screen has.
 - **Android** (`mipmap-<density>/ic_launcher.png`, the pre-adaptive bitmap): the art inside
   the middle 72 of a 108 viewport, on white, the way the adaptive icon frames it. The
   adaptive icon itself is the vector `res/drawable/ic_launcher_foreground.xml` (plus
@@ -81,6 +82,28 @@ def art(px):
     return img.resize((px, px), Image.LANCZOS)
 
 
+def svg():
+    """The art as a drawing, for the desktop windows: a bitmap turns jagged at 125% or 150%."""
+    def fill(c):
+        return "#%02x%02x%02x" % c[:3]
+
+    bx0, by0, bx1, by1 = BACK
+    x0, y0, x1, y1 = FRONT
+    r, fx, fy = FRONT_R, x1 - FOLD, y1 - FOLD
+    out = [
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">',
+        f'<rect x="{bx0}" y="{by0}" width="{bx1 - bx0}" height="{by1 - by0}" rx="{BACK_R}" '
+        f'fill="{fill(BLUE)}" transform="rotate({BACK_TURN} {BACK_PIVOT[0]} {BACK_PIVOT[1]})"/>',
+        f'<path fill="{fill(GOLD)}" d="M{x0 + r} {y0}H{x1 - r}A{r} {r} 0 0 1 {x1} {y0 + r}V{fy}'
+        f'L{fx} {y1}H{x0 + r}A{r} {r} 0 0 1 {x0} {y1 - r}V{y0 + r}A{r} {r} 0 0 1 {x0 + r} {y0}Z"/>',
+        f'<path fill="{fill(PEEL)}" d="M{fx} {y1}V{fy}H{x1}Z"/>',
+    ]
+    for lx0, ly, lx1 in LINES:
+        out.append(f'<path stroke="{fill(INK)}" stroke-width="{LINE_W}" stroke-linecap="round" '
+                   f'd="M{lx0} {ly}H{lx1}"/>')
+    return "\n".join(out + ["</svg>", ""])
+
+
 def android(px):
     """The pre-adaptive launcher bitmap: the art in the middle 72 of 108, on white."""
     img = Image.new("RGBA", (px, px), (0, 0, 0, 0))
@@ -97,6 +120,10 @@ def main():
         path = f"{DESKTOP_OUT}/{name}"
         art(size).save(path)
         print(f"{path}  {size}x{size}")
+
+    with open(f"{DESKTOP_OUT}/ymemo.svg", "w") as f:
+        f.write(svg())
+    print(f"{DESKTOP_OUT}/ymemo.svg")
 
     # The Windows icon carries every size in one file; Pillow makes them from the largest.
     ico = f"{DESKTOP_OUT}/ymemo.ico"
