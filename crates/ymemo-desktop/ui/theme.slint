@@ -14,6 +14,10 @@ export global Scroll {
 }
 
 export global Palette {
+    // The fixed-width font of this system, named by `fonts.rs`: "monospace" is no font's name,
+    // and Slint looks for one called that.
+    in property <string> mono: "monospace";
+
     // The paper a note is written on: a near-white tint of its colour, barely translucent
     // so it still reads as a desktop widget. Pale on purpose — the writing has to stay
     // legible at the small default size, and the colour is carried by the title bar and

@@ -26,6 +26,7 @@ slint::include_modules!();
 include!(concat!(env!("OUT_DIR"), "/i18n_apply.rs"));
 
 mod autostart;
+mod fonts;
 mod hangul;
 mod highlight;
 mod history;
@@ -92,6 +93,10 @@ fn main() -> Result<()> {
         history: HistoryWindow::new()?,
         approve: ApproveWindow::new()?,
     };
+
+    for palette in [ui.lock.global(), ui.security.global(), ui.history.global()] {
+        fonts::use_mono(palette);
+    }
 
     let min_password = ymemo_core::crypto::MIN_PASSWORD_CHARS as i32;
     ui.lock.set_min_password(min_password);

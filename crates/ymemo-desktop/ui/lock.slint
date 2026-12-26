@@ -1,7 +1,7 @@
 import { LineEdit, Button, TextEdit, ListView, ScrollView, Slider, SpinBox, Palette as StdPalette } from "std-widgets.slint";
 import { Strings } from "@i18n";
 import { PairingPanel, SharedDeviceRow } from "pairing.slint";
-import { IconButton, SetupChoice, PrimaryButton, Field, Scroll } from "theme.slint";
+import { Palette, IconButton, SetupChoice, PrimaryButton, Field, Scroll } from "theme.slint";
 
 // The name of a field, kept above it rather than inside it.
 //
@@ -529,7 +529,7 @@ export component LockWindow inherits Window {
                             text: root.new-recovery-code;
                             read-only: true;
                             font-size: 14px;
-                            font-family: "monospace";
+                            font-family: Palette.mono;
                             color: #f7e98c;
                             horizontal-alignment: center;
                             wrap: word-wrap;

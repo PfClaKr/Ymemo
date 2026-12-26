@@ -1,6 +1,6 @@
 import { LineEdit, Button, ScrollView, Palette as StdPalette } from "std-widgets.slint";
 import { Strings } from "@i18n";
-import { Scroll, PrimaryButton, Field } from "theme.slint";
+import { Palette, Scroll, PrimaryButton, Field } from "theme.slint";
 
 // ---------------------------------------------------------------------------
 // Security window: change the master password, and issue the recovery code that is the
@@ -259,7 +259,7 @@ export component SecurityWindow inherits Window {
                                     text: root.recovery-code;
                                     read-only: true;
                                     font-size: 15px;
-                                    font-family: "monospace";
+                                    font-family: Palette.mono;
                                     color: #f7e98c;
                                     horizontal-alignment: center;
                                     wrap: word-wrap;
