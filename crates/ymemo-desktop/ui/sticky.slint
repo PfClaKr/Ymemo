@@ -31,6 +31,12 @@ export struct PhotoRow {
     missing: bool,
 }
 
+/// Resamples a photo to the pixels it is drawn at, filled in by Rust: the renderer only skips
+/// or repeats pixels, which left a phone photo jagged and the writing in one unreadable.
+export global PhotoFit {
+    pure callback fitted(image, int, int) -> image;
+}
+
 // ---------------------------------------------------------------------------
 // One photo lying on the note: drag it anywhere, pull its corner to resize, ✕ to detach.
 //
@@ -174,7 +180,7 @@ component PhotoItem inherits Rectangle {
     if !root.photo.missing: Image {
         width: 100%;
         height: 100%;
-        source: root.photo.image;
+        source: PhotoFit.fitted(root.photo.image, Math.round(root.w / 1phx), Math.round(root.h / 1phx));
         image-fit: contain;
     }
     if root.photo.missing: Text {

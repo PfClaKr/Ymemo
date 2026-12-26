@@ -130,6 +130,8 @@ struct PhotoCache {
     images: HashMap<String, slint::Image>,
     /// The hashes each open note is showing, by memo id — what keeps an image alive.
     shown: HashMap<String, Vec<String>>,
+    /// Each image as last resampled, by where its pixels are. See [`fitted_photo`].
+    fitted: HashMap<usize, slint::Image>,
     /// Here, but not a picture this app can draw: not worth trying again.
     unreadable: HashSet<String>,
 }
@@ -139,6 +141,9 @@ impl PhotoCache {
         let live: HashSet<&String> = self.shown.values().flatten().collect();
         self.images.retain(|hash, _| live.contains(hash));
         self.unreadable.retain(|hash| live.contains(hash));
+        let pixels: HashSet<usize> =
+            self.images.values().filter_map(pixels_of).map(|p| p.as_bytes().as_ptr() as usize).collect();
+        self.fitted.retain(|at, _| pixels.contains(at));
     }
 }
 
@@ -222,11 +227,57 @@ pub(super) fn decode_image(bytes: &[u8]) -> Option<slint::Image> {
     if picture.width().max(picture.height()) > LONGEST_SIDE {
         picture = picture.thumbnail(LONGEST_SIDE, LONGEST_SIDE);
     }
-    let decoded = picture.into_rgba8();
-    let (w, h) = decoded.dimensions();
-    let buffer =
-        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(decoded.as_raw(), w, h);
-    Some(slint::Image::from_rgba8(buffer))
+    let mut decoded = picture.into_rgba8();
+    // Premultiplied, or resampling would mix in the colour behind see-through pixels.
+    for image::Rgba([r, g, b, a]) in decoded.pixels_mut().filter(|p| p.0[3] < 255) {
+        for c in [r, g, b] {
+            *c = (u16::from(*c) * u16::from(*a) / 255) as u8;
+        }
+    }
+    Some(to_slint(&decoded))
+}
+
+type Pixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
+
+fn to_slint(picture: &image::RgbaImage) -> slint::Image {
+    let (w, h) = picture.dimensions();
+    slint::Image::from_rgba8_premultiplied(Pixels::clone_from_slice(picture.as_raw(), w, h))
+}
+
+/// The pixels of an image [`decode_image`] made: shared, not copied.
+fn pixels_of(image: &slint::Image) -> Option<Pixels> {
+    image.to_rgba8_premultiplied()
+}
+
+/// `image` at `w` × `h` pixels, for the window's `PhotoFit`. The last size of each is kept:
+/// the rows are rebuilt on every save of a note with a photo in its writing.
+pub(super) fn fitted_photo(image: slint::Image, w: i32, h: i32) -> slint::Image {
+    let (Ok(w), Ok(h)) = (u32::try_from(w), u32::try_from(h)) else { return image };
+    let size = image.size();
+    if w == 0 || h == 0 || size.width == 0 || (size.width, size.height) == (w, h) {
+        return image;
+    }
+    let Some(pixels) = pixels_of(&image) else { return image };
+    let at = pixels.as_bytes().as_ptr() as usize;
+    let kept = PHOTOS.with(|c| c.borrow().fitted.get(&at).cloned());
+    if let Some(kept) = kept.filter(|k| (k.size().width, k.size().height) == (w, h)) {
+        return kept;
+    }
+    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(size.width, size.height, pixels.as_bytes());
+    let Some(source) = source else { return image };
+    let fitted = to_slint(&if w < size.width {
+        image::imageops::thumbnail(&source, w, h)
+    } else {
+        image::imageops::resize(&source, w, h, image::imageops::FilterType::Triangle)
+    });
+    PHOTOS.with(|c| {
+        let mut c = c.borrow_mut();
+        // Only beside its original: nothing would let go of it otherwise.
+        if c.images.values().filter_map(pixels_of).any(|p| p.as_bytes().as_ptr() as usize == at) {
+            c.fitted.insert(at, fitted.clone());
+        }
+    });
+    fitted
 }
 
 /// Refills an open sticky's photo lists after an add, a resize, a mode change or a merge.
@@ -759,6 +810,25 @@ mod tests {
             let size = decode_image(bytes.get_ref()).expect("decoded").size();
             assert_eq!((size.width, size.height), (6, 4), "{format:?}");
         }
+    }
+
+    /// The renderer drops pixels to make a picture smaller, so it is averaged down first.
+    #[test]
+    fn a_photo_is_averaged_down_to_the_size_it_is_drawn_at() {
+        let stripes = image::RgbaImage::from_fn(400, 200, |x, _| {
+            image::Rgba(if x % 2 == 0 { [255, 255, 255, 255] } else { [255, 0, 0, 0] })
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        stripes.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let whole = decode_image(png.get_ref()).expect("decoded");
+
+        let small = fitted_photo(whole.clone(), 100, 50);
+        assert_eq!((small.size().width, small.size().height), (100, 50));
+        for p in pixels_of(&small).unwrap().as_slice() {
+            assert!((120..=135).contains(&p.a) && p.r == p.g && p.g == p.b, "{p:?}");
+        }
+        assert_eq!(fitted_photo(whole.clone(), 700, 350).size().width, 700);
+        assert_eq!(fitted_photo(whole, 0, -1).size().width, 400);
     }
 
     /// The memo comes first and its photo's file later: the note has to notice the file.

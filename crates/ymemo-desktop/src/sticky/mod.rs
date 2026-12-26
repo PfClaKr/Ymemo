@@ -356,6 +356,7 @@ fn build_window(ctx: &Ctx, memo: &Memo) -> Result<StickyWindow> {
     // The globals are per instance, so fill this one with the current strings.
     apply_strings(&window.global::<Strings>());
     crate::fonts::use_mono(window.global());
+    window.global::<crate::PhotoFit>().on_fitted(photos::fitted_photo);
     set_title(&window, &display_title(memo));
     set_body_text(&window, &sticky_text(memo));
     window.set_sticky_color(SharedString::from(memo.color.clone()));
