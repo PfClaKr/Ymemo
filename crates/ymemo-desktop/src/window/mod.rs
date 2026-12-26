@@ -26,9 +26,31 @@ use crate::icon::set_window_icon;
 /// resize to reach the renderer; this is simply a short wait that is certain to be one.
 const NUDGE: Duration = Duration::from_millis(32);
 
+/// Whether the user can see this window's place on the desk: shown, and not minimized, which
+/// Slint counts as visible.
+pub(crate) fn on_screen(window: &slint::Window) -> bool {
+    window.is_visible() && !minimized(window)
+}
+
+/// Windows reports a minimized window at (-32000, -32000), which is not where it belongs.
+pub(crate) fn minimized(window: &slint::Window) -> bool {
+    use i_slint_backend_winit::WinitWindowAccessor;
+    window.with_winit_window(|w| w.is_minimized() == Some(true)).unwrap_or(false)
+}
+
+/// Brings a minimized window back. Neither showing it again nor asking for the focus does on
+/// Windows, so the list stayed down however often the tray was clicked.
+fn unminimize(window: &slint::Window) {
+    use i_slint_backend_winit::WinitWindowAccessor;
+    if minimized(window) {
+        window.with_winit_window(|w| w.set_minimized(false));
+    }
+}
+
 /// Shows `component`, gives it the app icon and makes sure it gets painted.
 pub(crate) fn present<T: ComponentHandle + 'static>(component: &T) {
     let _ = component.show();
+    unminimize(component.window());
     with_window(component, set_window_icon);
     component.window().request_redraw();
     dark_title_bar(component);
@@ -402,6 +424,7 @@ pub(crate) fn reassert_taskbar<T: ComponentHandle + 'static>(component: &T) {
 /// both of which the window manager may refuse — hence no return value to check: this asks,
 /// it does not promise.
 pub(crate) fn raise<T: ComponentHandle + 'static>(component: &T) {
+    unminimize(component.window());
     with_window(component, |window| window.focus_window());
 }
 

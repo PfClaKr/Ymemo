@@ -49,7 +49,7 @@ pub(crate) fn request_raise_notes() {
                 return;
             }
             let raised = crate::sticky::raise_open(&app.ctx);
-            if !app.list.window().is_visible() {
+            if !crate::window::on_screen(app.list.window()) {
                 // Shown last, so the thing that just appeared is the thing in front.
                 present(&app.list);
             } else if raised == 0 {
@@ -69,7 +69,7 @@ pub(crate) fn request_toggle() {
             let woken = wake(app);
             if !app.unlocked.get() {
                 present(&app.lock);
-            } else if app.list.window().is_visible() && !woken {
+            } else if crate::window::on_screen(app.list.window()) && !woken {
                 let _ = app.list.hide();
             } else {
                 present(&app.list);
