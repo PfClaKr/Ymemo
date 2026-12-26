@@ -153,7 +153,11 @@ pub(crate) fn lines(code: &str, lang: &str) -> Vec<CodeLine> {
     let mut in_block = false;
     code.lines()
         .map(|line| {
-            let runs = scan(line, &syntax, &mut in_block);
+            let mut runs = scan(line, &syntax, &mut in_block);
+            // A line with no text in it is drawn no height at all, and blank lines went missing.
+            if runs.is_empty() {
+                runs.push((" ", Kind::Plain));
+            }
             CodeLine {
                 tokens: ModelRc::new(VecModel::from(
                     runs.into_iter()
@@ -320,6 +324,13 @@ mod tests {
         let syntax = syntax(lang).expect("a language this build knows");
         let mut in_block = false;
         scan(line, &syntax, &mut in_block)
+    }
+
+    #[test]
+    fn a_blank_line_keeps_its_place() {
+        let drawn = lines("a\n\n\nb", "rust");
+        assert_eq!(drawn.len(), 4);
+        assert!(drawn.iter().all(|l| slint::Model::row_count(&l.tokens) > 0));
     }
 
     /// Whatever the language, the block comes back whole: this is code someone wrote, and a
