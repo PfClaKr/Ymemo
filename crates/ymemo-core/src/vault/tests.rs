@@ -2487,3 +2487,27 @@ fn memos_of_a_vault_with_another_password_are_carried_over() {
     }
     fs::remove_file(&db).ok();
 }
+
+/// A folder that could not be listed just now read as one with no logs: every memo went off
+/// the screen, and the next one typed took a number our log had already used.
+#[test]
+fn a_log_folder_that_cannot_be_read_takes_nothing_away() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    v.upsert(&Memo::new("하나", "")).unwrap();
+    v.rebuild().unwrap();
+
+    // Any user's test run can do this one: the folder is there, and listing it fails.
+    let (logs, aside) = (dir.join(LOGS_DIR), dir.join("aside"));
+    fs::rename(&logs, &aside).unwrap();
+    fs::write(&logs, b"").unwrap();
+    assert!(!v.rebuild().unwrap());
+    assert_eq!(v.store().list().unwrap().len(), 1);
+
+    fs::remove_file(&logs).unwrap();
+    fs::rename(&aside, &logs).unwrap();
+    v.upsert(&Memo::new("둘", "")).unwrap();
+    let again = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    assert_eq!(again.store().list().unwrap().len(), 2);
+    let _ = fs::remove_dir_all(&dir);
+}

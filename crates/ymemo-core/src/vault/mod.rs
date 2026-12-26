@@ -272,7 +272,15 @@ impl Vault {
         // record that lands halfway through must leave the vault looking out of date rather
         // than be recorded as already merged. The cost of being wrong this way is one more
         // rebuild; the cost of being wrong the other way is a change that never arrives.
-        let state = self.log_state();
+        let state = match self.log_state() {
+            Ok(state) => state,
+            // Not the same as having no logs: what is here stays until the next tick.
+            Err(e) if self.built_from.is_some() => {
+                crate::diag!("could not look at the logs, trying again later: {e}");
+                return Ok(false);
+            }
+            Err(e) => return Err(e.into()),
+        };
         if !self.cache_behind && self.built_from.as_ref() == Some(&state) {
             return Ok(false); // nothing new to merge, and the cache already says so
         }
@@ -366,21 +374,29 @@ impl Vault {
     }
 
     /// The fingerprint [`LogState`] describes, sorted so two readings compare.
-    fn log_state(&self) -> LogState {
+    fn log_state(&self) -> std::io::Result<LogState> {
+        use std::io::ErrorKind::NotFound;
         let mut out = Vec::new();
-        let Ok(entries) = fs::read_dir(self.dir.join(LOGS_DIR)) else {
-            return out; // no logs yet, which is a state like any other
+        let entries = match fs::read_dir(self.dir.join(LOGS_DIR)) {
+            Ok(entries) => entries,
+            // No logs yet, which is a state like any other.
+            Err(e) if e.kind() == NotFound => return Ok(out),
+            Err(e) => return Err(e),
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some(LOG_EXT) {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else { continue };
-            out.push((entry.file_name(), meta.len(), meta.modified().ok()));
+            match entry.metadata() {
+                Ok(meta) => out.push((entry.file_name(), meta.len(), meta.modified().ok())),
+                Err(e) if e.kind() == NotFound => {}
+                Err(e) => return Err(e),
+            }
         }
         out.sort();
-        out
+        Ok(out)
     }
 
     /// Every past version of one memo or folder, oldest first.
