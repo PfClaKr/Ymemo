@@ -283,6 +283,23 @@ mod tests {
         assert_eq!(row(0, &rev, Entity::Memo, "", false).body, "감사 각");
     }
 
+    /// Making a memo sets every field it has; only an edit says which ones moved.
+    #[test]
+    fn the_version_that_made_a_memo_lists_no_fields() {
+        let changed = |kind| {
+            let rev = Revision {
+                at: 0,
+                device: String::new(),
+                kind,
+                fields: [("body".to_string(), "a".to_string())].into(),
+                changed: vec!["title".to_string(), "body".to_string()],
+            };
+            row(0, &rev, Entity::Memo, "", false).changed
+        };
+        assert_eq!(changed(RevisionKind::Created), "");
+        assert_ne!(changed(RevisionKind::Edited), "");
+    }
+
     #[test]
     fn revisions_read_by_day_and_keep_their_time() {
         let now = Utc.with_ymd_and_hms(2026, 9, 27, 15, 0, 0).unwrap();
