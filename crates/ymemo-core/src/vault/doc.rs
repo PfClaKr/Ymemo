@@ -98,14 +98,10 @@ pub(super) fn delete_entry(doc: &mut AutoCommit, key: &str, id: &str) -> Result<
 /// same reason, only more obviously.
 pub(super) fn put_text_if_changed(doc: &mut AutoCommit, obj: &ObjId, key: &str, val: &str) -> Result<()> {
     if let Some((Value::Object(ObjType::Text), text)) = doc.get(obj, key)? {
-        let old = doc.text(&text)?;
-        if old != val {
-            splice_changed_span(doc, &text, &old, val)?;
-        }
-        return Ok(());
+        return super::body::write(doc, &text, val);
     }
     let text = doc.put_object(obj, key, ObjType::Text)?;
-    doc.splice_text(&text, 0, 0, val)?;
+    doc.splice_text(&text, 0, 0, &format!("{val}{}", super::body::END))?;
     Ok(())
 }
 
@@ -160,7 +156,7 @@ pub(super) fn splice_changed_span(doc: &mut AutoCommit, text: &ObjId, old: &str,
 /// Reads a field written by [`put_text_if_changed`], or the plain string an older build left.
 pub(super) fn get_text(doc: &AutoCommit, obj: &ObjId, key: &str) -> Result<String> {
     match doc.get(obj, key)? {
-        Some((Value::Object(ObjType::Text), text)) => Ok(doc.text(&text)?),
+        Some((Value::Object(ObjType::Text), text)) => Ok(super::body::read(doc.text(&text)?)),
         // Written before the change above; still perfectly readable.
         Some((Value::Scalar(s), _)) => match s.as_ref() {
             ScalarValue::Str(v) => Ok(v.to_string()),

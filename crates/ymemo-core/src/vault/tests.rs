@@ -1400,6 +1400,91 @@ fn edits_in_different_places_merge_cleanly() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// One device carries on the last line while the other adds lines below it: each stays on its
+/// own line, whichever of them the merge puts first.
+#[test]
+fn words_on_the_last_line_stay_there_when_a_line_is_added_below() {
+    let cases = [
+        ("one\ntwo", "one\ntwo more", "one\ntwo\nthree", "one\ntwo more\nthree"),
+        ("one\ntwo", "one\ntwo more\nnew", "one\ntwo\nthree", ""),
+        ("one\n", "one\ntyped", "one\n\nbelow", "one\ntyped\nbelow"),
+        ("가나", "가나다", "가나\n라", "가나다\n라"),
+        ("a\nbc", "a\nbX", "a\nbc\nd", "a\nbX\nd"),
+    ];
+    for (base, on_a, on_b, want) in cases {
+        // The order is by device id, which is random: often enough to meet both.
+        for _ in 0..6 {
+            let dir = temp_dir();
+            let mut a = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+            let mut memo = Memo::new("", base);
+            a.upsert(&memo).unwrap();
+            let mut b = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+            memo.body = on_a.into();
+            a.upsert(&memo).unwrap();
+            memo.body = on_b.into();
+            b.upsert(&memo).unwrap();
+            a.rebuild().unwrap();
+            b.rebuild().unwrap();
+            let body = a.store().get(&memo.id).unwrap().unwrap().body;
+            assert_eq!(body, b.store().get(&memo.id).unwrap().unwrap().body);
+            if want.is_empty() {
+                let mut lines: Vec<&str> = body.split('\n').collect();
+                lines.sort_unstable();
+                assert_eq!(lines, ["new", "one", "three", "two more"], "{body:?}");
+            } else {
+                assert_eq!(body, want);
+            }
+            // And writing on after such a merge lands where it was typed.
+            memo.body = format!("{body}!\n\nlast");
+            a.upsert(&memo).unwrap();
+            a.rebuild().unwrap();
+            assert_eq!(a.store().get(&memo.id).unwrap().unwrap().body, memo.body);
+            fs::remove_dir_all(&dir).ok();
+        }
+    }
+}
+
+/// What an older build leaves: no end mark, words typed after one, or two marks at once.
+#[test]
+fn bodies_from_an_older_build_read_and_change_as_they_are() {
+    let bodies = ["", "a", "a\n", "a\u{2029}", "a\u{2029}b", "a\u{2029}\nb\u{2029}", "\u{2029}\u{2029}",
+        "a\u{2029}\u{2029}b\n", "\u{2029}가\u{2029}나"];
+    let edits = ["", "a", "a\n", "a\nb", "a\n\nb", "가\n나", "a\nb\nc\n\n", "\n"];
+    for stored in bodies {
+        for to in edits {
+            let mut doc = AutoCommit::new();
+            let text = doc.put_object(ROOT, "body", ObjType::Text).unwrap();
+            doc.splice_text(&text, 0, 0, stored).unwrap();
+            let reads = read_body(stored.to_string());
+            assert!(!reads.contains('\u{2029}'));
+            put_text_if_changed(&mut doc, &ROOT, "body", &reads).unwrap();
+            assert_eq!(doc.text(&text).unwrap(), stored, "nothing changed, nothing written");
+            put_text_if_changed(&mut doc, &ROOT, "body", to).unwrap();
+            let now = doc.text(&text).unwrap();
+            assert_eq!(read_body(now.clone()), to, "{stored:?} -> {to:?}");
+            assert!(reads == to || now == format!("{to}\u{2029}"), "{stored:?} -> {now:?}");
+        }
+    }
+}
+
+/// The end mark never shows: not in the history, and not from a paste that carries one.
+#[test]
+fn the_end_mark_stays_out_of_what_is_read() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut memo = Memo::new("", "one");
+    v.upsert(&memo).unwrap();
+    memo.body = "one\u{2029}two\u{2029}".into();
+    v.upsert(&memo).unwrap();
+    assert_eq!(v.store().get(&memo.id).unwrap().unwrap().body, "one\ntwo\n");
+    v.rebuild().unwrap();
+    assert_eq!(v.store().get(&memo.id).unwrap().unwrap().body, "one\ntwo\n");
+    let past: Vec<String> = v.history(Entity::Memo, &memo.id).unwrap().iter().map(|r| r.field("body").into()).collect();
+    assert_eq!(past.len(), 2);
+    assert!(past.iter().all(|b| !b.contains('\u{2029}')), "{past:?}");
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// A **label** edited on two devices at once settles on one somebody chose.
 ///
 /// The other half of the rule in `put_text_if_changed`: a folder's name and a memo's
@@ -1500,7 +1585,7 @@ fn every_kind_of_edit_lands_on_the_text_it_was_given() {
         put_text_if_changed(&mut doc, &obj, "body", from).unwrap();
         put_text_if_changed(&mut doc, &obj, "body", to).unwrap();
         let got = match doc.get(&obj, "body").unwrap() {
-            Some((Value::Object(ObjType::Text), t)) => doc.text(&t).unwrap(),
+            Some((Value::Object(ObjType::Text), t)) => read_body(doc.text(&t).unwrap()),
             other => panic!("{from:?} -> {to:?}: not a text object: {other:?}"),
         };
         assert_eq!(&got.as_str(), to, "{from:?} -> {to:?}");
@@ -1543,7 +1628,7 @@ fn a_thousand_random_edits_land_on_the_text_they_were_given() {
 
         put_text_if_changed(&mut doc, &obj, "body", &edited).unwrap();
         let got = match doc.get(&obj, "body").unwrap() {
-            Some((Value::Object(ObjType::Text), t)) => doc.text(&t).unwrap(),
+            Some((Value::Object(ObjType::Text), t)) => read_body(doc.text(&t).unwrap()),
             other => panic!("not a text object: {other:?}"),
         };
         assert_eq!(got, edited, "after editing {body:?}");

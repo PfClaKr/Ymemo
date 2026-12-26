@@ -218,7 +218,7 @@ fn snapshot_at(
             // Reading only scalars here left every title and body **blank** in the history.
             Ok(Some((Value::Object(ObjType::Text), text))) => {
                 if let Ok(v) = doc.text_at(&text, heads) {
-                    fields.insert((*name).to_string(), v);
+                    fields.insert((*name).to_string(), crate::vault::read_body(v));
                 }
             }
             Ok(Some((Value::Scalar(s), _))) => {

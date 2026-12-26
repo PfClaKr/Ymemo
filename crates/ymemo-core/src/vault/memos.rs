@@ -11,6 +11,7 @@ use super::{Deleted, Vault};
 impl Vault {
     /// Inserts or updates a memo, writing only changed fields so merges stay field-level.
     pub fn upsert(&mut self, memo: &Memo) -> Result<()> {
+        let memo = &*super::body::plain(memo);
         // Before anything is written: a photo standing in the writing is anchored to a line
         // number, and this is the one moment those line numbers can move. See
         // `reanchor_attachments`.
@@ -24,6 +25,7 @@ impl Vault {
 
     /// [`Vault::upsert`] without moving the photos, for a caller that has placed them itself.
     pub(super) fn write_memo(&mut self, memo: &Memo) -> Result<()> {
+        let memo = &*super::body::plain(memo);
         let order_key = self.key_for_new(memo)?;
         let obj = entry_or_create(&mut self.doc, "memos", &memo.id)?;
         // The title is a **label**, not prose: see `put_text_if_changed` for why merging one

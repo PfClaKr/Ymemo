@@ -44,6 +44,7 @@ use crate::crypto::{generate_salt, MasterKey};
 use crate::history::{Entity, Revision, RevisionKind};
 use crate::{Group, Memo, Store};
 
+mod body;
 mod devices;
 mod doc;
 mod forks;
@@ -62,6 +63,7 @@ use header::{
     heal_divergent_log, read_header, to_hex, unlock_header, verify_key, write_header, VaultHeader,
 };
 use doc::{get_str_or, non_empty};
+pub(crate) use body::read as read_body;
 pub(crate) use doc::root_maps;
 
 const HEADER_FILE: &str = "vault.json";
