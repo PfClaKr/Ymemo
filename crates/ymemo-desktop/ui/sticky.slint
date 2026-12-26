@@ -471,7 +471,8 @@ component NotePad {
         scroll := ScrollView {
             x: 7px;
             y: 5px;
-            width: parent.width - 14px;
+            // As far as the note's edge, so its bar runs in the margin and not over the words.
+            width: parent.width - 8px;
             // Never negative: folding a sticky drives the note to nothing, and a scroll view
             // asked for a negative height is a size no layout can resolve.
             height: max(parent.height - 5px - root.pad-bottom, 0px);
@@ -479,6 +480,7 @@ component NotePad {
             content-height: max(self.visible-height, input.preferred-height);
 
             input := TextInput {
+                width: scroll.visible-width - 6px;
                 single-line: false;
                 wrap: word-wrap;
                 font-size: root.font-size;
