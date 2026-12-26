@@ -849,11 +849,12 @@ pub fn memo_history(id: String) -> Result<Vec<FfiRevision>> {
                     RevisionKind::Deleted => t!("ui.history_deleted"),
                 },
                 // `created_at` is left out: it only moves when a deleted memo comes back, and
-                // listing it beside the fields the user actually changed is noise.
+                // listing it beside the fields the user actually changed is noise. So is every
+                // field there is, on the revision that made the memo.
                 changed: r
                     .changed
                     .iter()
-                    .filter(|f| *f != "created_at")
+                    .filter(|f| *f != "created_at" && r.kind != RevisionKind::Created)
                     .map(|f| field_label(f))
                     .collect::<Vec<_>>()
                     .join(", "),

@@ -191,11 +191,12 @@ fn row(index: usize, rev: &Revision, entity: Entity, this_device: &str, current:
     }
     // Field names are the document's, so they are translated for display here. `created_at`
     // is left out: it only moves when a deleted memo is brought back, and listing it beside
-    // the fields the user actually changed is noise.
+    // the fields the user actually changed is noise. So is every field there is, on the
+    // revision that made the memo.
     let changed: Vec<String> = rev
         .changed
         .iter()
-        .filter(|f| *f != "created_at")
+        .filter(|f| *f != "created_at" && rev.kind != RevisionKind::Created)
         .map(|f| field_label(f))
         .collect();
     let (heading, body) = match entity {
