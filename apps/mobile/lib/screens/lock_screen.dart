@@ -423,10 +423,14 @@ class _LockScreenState extends State<LockScreen> {
   }
 
   /// A message in the theme's error colour, under the field it is about.
-  Widget _errorText(String text) => Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Text(text, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-      );
+  /// Not [wrong] is a rule while the password is being typed: red, it scolded the first letter.
+  Widget _errorText(String text, {bool wrong = true}) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Text(text, style: TextStyle(color: wrong ? colors.error : colors.onSurfaceVariant)),
+    );
+  }
 
   /// The first screen on a device with no vault: the two ways to start, each saying what
   /// pressing it will do.
@@ -479,7 +483,7 @@ class _LockScreenState extends State<LockScreen> {
           obscureText: !_reveal,
           // The one thing to do here is type, so the keyboard comes up with the screen — unless
           // the fingerprint prompt is about to, which a keyboard would sit under.
-          autofocus: _vaultExists && !widget.settings.value.biometricUnlock,
+          autofocus: !_vaultExists || !widget.settings.value.biometricUnlock,
           // Shown in the clear, a password is otherwise text the keyboard learns from and
           // offers back as a suggestion — measured: Gboard put it on its strip.
           autocorrect: false,
@@ -514,7 +518,7 @@ class _LockScreenState extends State<LockScreen> {
             onChanged: (_) => setState(() {}),
           ),
           if (_password.text.isNotEmpty && _tooShort(_password.text))
-            _errorText(s.passwordTooShort)
+            _errorText(s.passwordTooShort, wrong: _confirm.text.isNotEmpty)
           else if (_confirm.text.isNotEmpty && _confirm.text != _password.text)
             _errorText(s.repeatMismatch),
         ],
@@ -577,6 +581,7 @@ class _LockScreenState extends State<LockScreen> {
           const SizedBox(height: 12),
           TextField(
             controller: _recoveryCode,
+            autofocus: true,
             autocorrect: false,
             enableSuggestions: false,
             decoration: InputDecoration(labelText: s.recoveryCode),
@@ -605,7 +610,7 @@ class _LockScreenState extends State<LockScreen> {
             onChanged: (_) => setState(() {}),
           ),
           if (_recoveryPassword.text.isNotEmpty && _tooShort(_recoveryPassword.text))
-            _errorText(s.passwordTooShort)
+            _errorText(s.passwordTooShort, wrong: _recoveryConfirm.text.isNotEmpty)
           else if (_recoveryConfirm.text.isNotEmpty &&
               _recoveryConfirm.text != _recoveryPassword.text)
             _errorText(s.repeatMismatch),

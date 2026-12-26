@@ -367,7 +367,7 @@ export component LockWindow inherits Window {
                     if newpw.text != "" && newpw.text.character-count < root.min-password: Text {
                         text: Strings.ui_password_too_short;
                         font-size: 11px;
-                        color: #e79a9a;
+                        color: newpw2.text == "" ? #b8b2a2 : #e79a9a;
                         wrap: word-wrap;
                     }
                     if newpw.text.character-count >= root.min-password && newpw2.text != "" && newpw.text != newpw2.text: Text {
@@ -475,7 +475,8 @@ export component LockWindow inherits Window {
                 if npw.text != "" && npw.text.character-count < root.min-password: Text {
                     text: Strings.ui_password_too_short;
                     font-size: 11px;
-                    color: #e79a9a;
+                    // A rule while the password is being typed, a mistake once past it.
+                    color: npw2.text == "" ? #b8b2a2 : #e79a9a;
                     wrap: word-wrap;
                 }
                 if npw.text.character-count >= root.min-password && npw2.text != "" && npw.text != npw2.text: Text {

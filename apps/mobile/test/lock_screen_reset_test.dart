@@ -109,7 +109,10 @@ void main() {
 
     await tester.tap(find.text(s.setupNewTitle));
     await tester.pump();
-    expect(tester.widget<TextField>(find.byType(TextField).first).controller!.text, isEmpty);
+    final password = tester.widget<TextField>(find.byType(TextField).first);
+    expect(password.controller!.text, isEmpty);
+    // Ready to type into, without another tap.
+    expect(password.focusNode!.hasFocus, isTrue);
     await tester.pumpWidget(const SizedBox());
   });
 

@@ -1327,14 +1327,9 @@ export component ListWindow inherits Window {
         }
     }
 
-        // What a delete left behind, for as long as it can still be taken back. A bar and not
-        // a dialog: the delete already happened, and a question in front of every one of them
-        // is a tax on the many that were meant.
-        //
-        // Floating over the foot of the list, not a row at its top. At the top it pushed every
-        // row down by its own height the moment a delete landed, so the row under the pointer
-        // became the one above it — with its delete button right there, and a second click
-        // took a second memo. A bar that moves nothing cannot do that.
+        // What a delete left behind, for as long as it can still be taken back. Over the foot of
+        // the list, not a row at its top: that pushed the rows down, and a second click on the
+        // delete button took a second memo.
         if root.undo-message != "": Rectangle {
             x: 12px;
             y: parent.height - self.height - 12px;
