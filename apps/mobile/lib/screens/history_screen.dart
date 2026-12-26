@@ -162,6 +162,21 @@ class _HistoryScreenState extends State<HistoryScreen> {
                             ),
                             if (open) ...[
                               Divider(height: 1, color: ink.withValues(alpha: 0.12)),
+                              // Its title too, unless the writing opens with it: a version
+                              // that changed only the title looked like the one before it.
+                              if (revision.body.isNotEmpty &&
+                                  revision.title.trim().isNotEmpty &&
+                                  revision.title.trim() != firstLine(revision.body).trim())
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                                  child: Text(
+                                    revision.title,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium
+                                        ?.copyWith(fontWeight: FontWeight.w700, color: ink),
+                                  ),
+                                ),
                               Padding(
                                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                                 child: _VersionText(
