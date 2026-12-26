@@ -69,13 +69,9 @@ class PendingEdits {
     if (_flush == flush) _flush = null;
   }
 
-  /// Writes whatever the open editor holds. Never throws: it runs on the way to closing the
-  /// vault, and a failure here must not keep the vault open.
-  ///
-  /// [closing] when the vault goes next and the editor with it. Otherwise the user may come
-  /// back to the editor, and the memo under it has to still be there.
-  ///
-  /// False when it could not be written: the editor has said why, and holds the only copy.
+  /// Writes whatever the open editor holds. Never throws: a failure must not keep the vault
+  /// open. False when it could not be written. [closing] when the vault goes next; otherwise
+  /// the user may come back to the editor, and the memo under it has to still be there.
   static Future<bool> flush({required bool closing}) async {
     try {
       return await _flush?.call(closing: closing) ?? true;

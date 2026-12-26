@@ -197,10 +197,8 @@ fn row(
     if current && rev.kind != RevisionKind::Deleted {
         kind = format!("{kind} · {}", t!("ui.history_current"));
     }
-    // Field names are the document's, so they are translated for display here. `created_at`
-    // is left out: it only moves when a deleted memo is brought back, and listing it beside
-    // the fields the user actually changed is noise. So is every field there is, on the
-    // revision that made the memo.
+    // `created_at` only moves when a deleted memo is brought back: noise beside what the user
+    // changed. So is every field there is, on the revision that made the memo.
     let mut changed: Vec<String> = rev
         .changed
         .iter()

@@ -583,10 +583,8 @@ export component ListWindow inherits Window {
             }
         }
 
-        // Find. Always on screen rather than behind a sixth toolbar button: a memo app whose
-        // search has to be discovered is a memo app without one, and the row costs 28px.
-        // While it has something in it the list is a flat list of matches, so the tree
-        // controls below (indent, drag, folders) are the ones that stand down, not this.
+        // Find. Always on screen rather than behind a toolbar button. While it has something in
+        // it the list is flat matches, so indent, drag and folders stand down, not this.
         if !root.show-sync: Rectangle {
             height: 28px;
             border-radius: 6px;
@@ -801,16 +799,9 @@ export component ListWindow inherits Window {
                 // top of every row's time and count.
                 width: rows-view.visible-width
                     - (root.rows.length * root.row-h > rows-view.visible-height ? Scroll.gutter : 0px);
-                // Whether the memo's preview gets the rest of the line. Not when the title
-                // alone is most of it: squeezed, the preview is a lone "…", and the layout
-                // shrinks the title to its ellipsis first to make room for it. Measured here,
-                // at the row, because both the title and the preview sit in `if`s of their
-                // own and neither can see into the other.
-                //
-                // Asked of the room actually left: the indent, the marks and the time at the
-                // end take a fixed share of the row, and a title that passed a simple ratio
-                // still left the preview a lone "두 …" between itself and the time.
-                // Rows past the eighth level stay in line with it: their names had no room left.
+                // Whether the preview gets the rest of the line: not when it would be a lone "…".
+                // Measured here because the title and the preview sit in `if`s of their own. Rows
+                // past the eighth level stay in line with it, or their names have no room.
                 property <length> indent: min(row.depth, 7) * 14px;
                 property <bool> preview-fits: title-measure.preferred-width + row-box.indent
                     + 108px + 64px <= self.width;
@@ -1145,22 +1136,9 @@ export component ListWindow inherits Window {
                     }
                 }
 
-                // The row's buttons, laid **over** its right end rather than beside it. Kept
-                // in the row's layout they held their width even while invisible, so every
-                // count and time sat a thumb's width in from the edge with nothing after it.
-                // On hover they come in over the time on a patch of the hover colour.
-                // Past versions and delete, for folders and memos alike. Both appear on
-                // hover only, so neither competes with the name for room — and, more to
-                // the point, so they behave alike: delete used to be the one icon always
-                // drawn on every row, which left the only button that loses writing
-                // permanently on screen while the harmless one beside it hid. What
-                // softens it now is the undo bar, not a dialog in front of it.
-                //
-                // The two live in one `if` so each can see the other's hover: the row's
-                // own TouchArea loses `has-hover` to whichever of these the pointer is
-                // over, and without the other two terms an icon would blink out exactly
-                // as it was being aimed at.
-                // Away while anything is dragged: they hung over the row being moved.
+                // The row's buttons, on hover and **over** its right end: in the layout they held
+                // their width while invisible. In one `if`, so each sees the other's hover and none
+                // blinks out as it is aimed at. Away while a row is dragged.
                 if root.coloring-id != row.id && root.editing-id != row.id && root.drag-id == "": Rectangle {
                     x: parent.width - self.width - 4px;
                     property <string> tip: add-ta.has-hover ? Strings.ui_list_tip_new_memo_here
@@ -1184,15 +1162,9 @@ export component ListWindow inherits Window {
                         }
                         strip := HorizontalLayout {
                             spacing: 0px;
-                            // Start a note **in this folder**. Every other way of making one puts
-                            // it at the top level, so filing anything meant making it and then
-                            // dragging it in — on an app whose folders are the point.
-                            //
-                            // Folders only, but **not** behind an `if`: an id declared in a
-                            // conditional cannot be reached from its siblings, and the two icons
-                            // beside it have to see this one's hover or they blink out exactly as
-                            // the pointer arrives here. Zero-wide on a memo instead, which has
-                            // nothing to put inside it.
+                            // Start a note **in this folder**. Zero-wide on a memo rather than
+                            // behind an `if`: the icons beside it have to see this one's hover,
+                            // and an id inside a conditional cannot be reached from them.
                             Rectangle {
                                 width: row.is-group ? 24px : 0px;
                                 opacity: row.is-group && (ta.has-hover || hist-ta.has-hover

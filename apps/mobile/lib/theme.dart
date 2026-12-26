@@ -64,10 +64,8 @@ ThemeData ymemoTheme(Brightness brightness) {
               fontFamily: 'Pretendard', fontSize: 14, height: 1.43, fontWeight: FontWeight.w700),
         ),
       ),
-      // The + in the app's gold, in both modes. Material's primary container is a dim olive in
-      // the dark and a pale cream in the light, which made the one button that starts a memo
-      // a different colour from "first memo" right above it and from the desktop's +.
-      // Switches too, as the desktop's are.
+      // The + in the app's gold, in both modes, and the switches too, as the desktop's are:
+      // Material's primary container is a dim olive in the dark and a pale cream in the light.
       switchTheme: SwitchThemeData(
         trackColor: WidgetStateProperty.resolveWith((states) =>
             states.contains(WidgetState.selected) && !states.contains(WidgetState.disabled)

@@ -569,20 +569,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     super.dispose();
   }
 
-  /// Skips the write when nothing changed; an empty change is pure sync traffic.
-  ///
-  /// Returns whether the memo is safely in the vault. A write can fail — a full disk, or
-  /// storage the app cannot reach — and leaving the screen on a false would throw away what
-  /// is typed in it with nothing said, so the caller stays put and shows why. The core's
-  /// message says what went wrong; it is shown as it is.
-  ///
-  /// What is written is taken **before** its await, and that is what is recorded as saved.
-  /// Reading the fields again afterwards marked anything typed while the write was in flight
-  /// as saved without it ever being written — every later save then found nothing changed,
-  /// and those letters were lost the moment the app went away.
-  ///
-  /// [typed] for the save that typing asks for: it leaves the field to one that has gone on,
-  /// and the next one writes.
+  /// Whether the memo is safely in the vault; leaving the screen on a false loses what is typed.
+  /// What is written is read **before** the await and recorded as saved, or letters typed while
+  /// it was in flight are lost. [typed]: typing asked, and leaves the field to a newer save.
   Future<bool> _save({bool typed = false}) {
     final messenger = ScaffoldMessenger.of(context);
     return OtherWrites.apart(() => _write(messenger, typed));

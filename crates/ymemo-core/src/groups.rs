@@ -6,12 +6,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::Group;
 
-/// Safe parent -> children map, keyed by parent id (`""` = top level) with children sorted
-/// by name, whatever its case.
-///
-/// Concurrent re-parenting on two devices can produce a cycle (A -> B, B -> A); the CRDT
-/// keeps both. Rendering that as-is would recurse forever, so any group whose ancestor
-/// chain never reaches the root is lifted to the top level.
+/// Safe parent -> children map, keyed by parent id (`""` = top level), children sorted by name.
+/// Two devices re-parenting at once can leave a cycle (A -> B, B -> A), which would recurse
+/// forever: a group whose ancestors never reach the root is lifted to the top level.
 pub fn group_children(groups: &[Group]) -> HashMap<String, Vec<Group>> {
     let by_id: HashMap<&str, &Group> = groups.iter().map(|g| (g.id.as_str(), g)).collect();
     let mut out: HashMap<String, Vec<Group>> = HashMap::new();

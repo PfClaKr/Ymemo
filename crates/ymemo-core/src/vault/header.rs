@@ -87,22 +87,9 @@ impl Vault {
     }
 }
 
-/// Heals a diverged vault key.
-///
-/// Background: a device that entered its password before pairing had delivered vault.json
-/// used to create its own header with a different salt. Syncthing resolves the two as a
-/// conflict, keeping one as `vault.json` and renaming the loser to
-/// `vault.sync-conflict-*.json`, so every device converges on the canonical salt.
-///
-/// If our log does not open under `canonical_key` (already verified against the header),
-/// this looks for the old key among the conflict headers' salts and re-encrypts our log and
-/// the photos sealed under it.
-/// Other devices' logs are left alone; each heals itself. Returns whether our log is lost: no
-/// key at hand opens anything in it.
-///
-/// Conflict files are never deleted: a device that has not healed yet may still need its
-/// old salt, and the deletion would sync over and strip that away. Once healed, the log
-/// opens under the canonical key and this search never runs again.
+/// Moves our log and photos to `canonical_key` from the key of a header that lost a sync
+/// conflict, found by its salt in the conflict files. Those are never deleted: another device
+/// may still need its old salt. Returns whether our log is lost, with no key that opens it.
 pub(super) fn heal_divergent_log(
     dir: &Path,
     device_id: &str,
@@ -291,11 +278,9 @@ pub fn recovery_code_exists(dir: impl AsRef<Path>) -> bool {
     read_header(dir.as_ref()).is_ok_and(|h| !h.recovery_key.is_empty() && !h.recovery_salt.is_empty())
 }
 
-/// Sets a new master password using the recovery code, for a vault nobody can unlock.
-///
-/// Nothing is decrypted beyond the header, so this is as fast as two Argon2id runs. The
-/// recovery code stays valid afterwards — it wraps the same data key — and can be replaced
-/// from an unlocked vault with [`Vault::issue_recovery_code`].
+/// Sets a new master password using the recovery code, for a vault nobody can unlock. The code
+/// stays valid afterwards, as it wraps the same data key, and can be replaced from an unlocked
+/// vault with [`Vault::issue_recovery_code`].
 pub fn reset_password_with_recovery(
     dir: impl AsRef<Path>,
     code: &str,

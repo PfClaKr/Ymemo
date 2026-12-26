@@ -128,15 +128,9 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
     });
 }
 
-/// Tells the daemon about the removals the vault carries, in both directions.
-///
-/// Two things, because a removal reaches this device as data and has to become configuration:
-/// the peers on the list are dropped (one off it again is woken), and a device that finds **itself** on the list stops
-/// syncing altogether rather than dialling machines that will not answer.
-///
-/// Best effort by design. The device being removed may never see the change — it is usually
-/// unshared before the log reaches it — so this is what the *remaining* devices do, and the
-/// removed one simply finds that nobody talks to it any more.
+/// Tells the daemon about the removals the vault carries: peers on the list are dropped, one
+/// off it again is woken, and a device that finds **itself** on it stops syncing. Best effort:
+/// the removed device may never see the list, and only finds that nobody talks to it.
 pub(crate) fn apply_revocations(ctx: &Ctx, vault: &ymemo_core::vault::Vault) {
     let guard = ctx.syncthing.borrow();
     let Some(st) = guard.as_ref() else { return };

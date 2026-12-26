@@ -336,14 +336,9 @@ int _headingLevel(String line) {
   return level;
 }
 
-/// Emphasis inside one line. Longest markers first, so `**bold**` is not read as two
-/// italics; a marker with nothing between it is left as plain text.
-///
-/// A link is read before the single marks, so the `_` in an address does not start an
-/// italic: its text is underlined and the brackets and address fade like any other marker —
-/// the desktop's read view draws the same link in the note's ink.
-///
-/// An underscore inside a word is part of it, as on the desktop: `a_b and c_d` is no italic.
+/// Emphasis inside one line. Longest markers first, so `**bold**` is not two italics, and a
+/// link before the single marks, so the `_` in an address starts none. An underscore inside a
+/// word is part of it, as on the desktop: `a_b and c_d` is no italic.
 final RegExp _inlinePattern = RegExp(
   r'(\*\*)(?=\S)(.+?)(?<=\S)(\*\*)'
   r'|(?<![\p{L}\p{N}_])(__)(?=[^\s_])(.+?)(?<=[^\s_])(__)(?![\p{L}\p{N}_])'

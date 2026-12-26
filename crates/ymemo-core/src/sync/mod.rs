@@ -260,10 +260,9 @@ impl Syncthing {
         self.device_id().map(drop)
     }
 
-    /// This daemon's device id — the value a pairing QR carries.
-    ///
-    /// Asked for once: it never changes, and with no way out to the internet this call has
-    /// taken up to 14 seconds, on the desktop's UI thread.
+    /// This daemon's device id — the value a pairing QR carries. Asked for once: it never
+    /// changes, and with no way out to the internet this call has taken up to 14 seconds, on
+    /// the desktop's UI thread.
     pub fn device_id(&self) -> Result<String> {
         if let Some(id) = self.my_id.get() {
             return Ok(id.clone());

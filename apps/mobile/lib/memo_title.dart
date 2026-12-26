@@ -62,10 +62,9 @@ String _stripHeading(String line) {
 String rowTitle(FfiMemo memo, String fallback) =>
     headingFor(memo.title, memo.body, fallback);
 
-/// [`rowTitle`] for a memo held as two loose fields, which is how the editor has it.
-///
-/// A title taken from the writing is the whole line, for the row to cut where it runs out of
-/// room: stopped at forty letters it ended mid-word with nothing to say so.
+/// [`rowTitle`] for a memo held as two loose fields, as the editor has it. A title taken from
+/// the writing is the whole line, for the row to cut where it runs out of room: stopped at
+/// forty letters it ended mid-word with nothing to say so.
 String headingFor(String title, String body, String fallback) {
   // Spaces alone made a row with no name.
   if (title.trim().isNotEmpty && title != firstLine(body)) return title;
