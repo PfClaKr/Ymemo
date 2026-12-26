@@ -75,6 +75,15 @@ void main() {
       expect(styleOf(md('**b**'), '**').color, const Color(0xFF888888));
     });
 
+    test('an underscore inside a word is part of it, and two around one are bold', () {
+      const names = 'file_name and other_name_2';
+      expect(styleOf(md(names), names).fontStyle, isNull);
+      expect(styleOf(md('밑_줄_은'), '밑_줄_은').fontStyle, isNull);
+      expect(styleOf(md('a __b_c__ d'), 'b_c').fontWeight, FontWeight.w700);
+      expect(styleOf(md('(_b_)'), 'b').fontStyle, FontStyle.italic);
+      expect(rebuilt(md('__a__ _b_ c_d')), md('__a__ _b_ c_d'));
+    });
+
     test('a heading is bigger, and only with a space after the hashes', () {
       expect(styleOf(md('# Title'), 'Title').fontSize, greaterThan(14));
       expect(styleOf(md('## Title'), 'Title').fontSize, greaterThan(14));

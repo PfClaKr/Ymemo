@@ -342,13 +342,17 @@ int _headingLevel(String line) {
 /// A link is read before the single marks, so the `_` in an address does not start an
 /// italic: its text is underlined and the brackets and address fade like any other marker —
 /// the desktop's read view draws the same link in the note's ink.
+///
+/// An underscore inside a word is part of it, as on the desktop: `a_b and c_d` is no italic.
 final RegExp _inlinePattern = RegExp(
   r'(\*\*)(?=\S)(.+?)(?<=\S)(\*\*)'
+  r'|(?<![\p{L}\p{N}_])(__)(?=[^\s_])(.+?)(?<=[^\s_])(__)(?![\p{L}\p{N}_])'
   r'|(~~)(?=\S)(.+?)(?<=\S)(~~)'
   r'|(`)([^`]+)(`)'
   r'|(\[)([^\]]+)(\]\([^)\s]+\))'
   r'|(\*)(?=\S)([^*]+?)(?<=\S)(\*)'
-  r'|(_)(?=\S)([^_]+?)(?<=\S)(_)',
+  r'|(?<![\p{L}\p{N}_])(_)(?=[^\s_])(.+?)(?<=[^\s_])(_)(?![\p{L}\p{N}_])',
+  unicode: true,
 );
 
 List<_Run> _inline(
@@ -364,13 +368,13 @@ List<_Run> _inline(
     if (m.start > at) runs.add(_Run(lineStart + at, lineStart + m.start, base));
     // Which alternative matched decides the style; the groups come in threes.
     final TextStyle inner;
-    if (m.group(1) != null) {
+    if (m.group(1) != null || m.group(4) != null) {
       inner = base.copyWith(fontWeight: FontWeight.w700);
-    } else if (m.group(4) != null) {
-      inner = base.copyWith(decoration: TextDecoration.lineThrough);
     } else if (m.group(7) != null) {
-      inner = mono.merge(TextStyle(fontSize: base.fontSize));
+      inner = base.copyWith(decoration: TextDecoration.lineThrough);
     } else if (m.group(10) != null) {
+      inner = mono.merge(TextStyle(fontSize: base.fontSize));
+    } else if (m.group(13) != null) {
       inner = base.copyWith(
         decoration: TextDecoration.underline,
         decorationColor: marker.color,
@@ -378,10 +382,9 @@ List<_Run> _inline(
     } else {
       inner = base.copyWith(fontStyle: FontStyle.italic);
     }
-    final open =
-        (m.group(1) ?? m.group(4) ?? m.group(7) ?? m.group(10) ?? m.group(13) ?? m.group(16))!;
-    final close =
-        (m.group(3) ?? m.group(6) ?? m.group(9) ?? m.group(12) ?? m.group(15) ?? m.group(18))!;
+    final opening = [1, 4, 7, 10, 13, 16, 19].firstWhere((g) => m.group(g) != null);
+    final open = m.group(opening)!;
+    final close = m.group(opening + 2)!;
     final openEnd = m.start + open.length;
     final closeStart = m.end - close.length;
     runs.add(_Run(lineStart + m.start, lineStart + openEnd, marker.merge(inner).copyWith(color: marker.color)));
