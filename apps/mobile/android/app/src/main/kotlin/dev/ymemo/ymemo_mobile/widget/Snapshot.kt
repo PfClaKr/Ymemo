@@ -35,6 +35,8 @@ internal data class Entry(
      * level. Published for one reason: a list widget can be pointed at a single folder.
      */
     val parent: String,
+    /** A memo's place in the app's own list, which the user may have arranged by hand. */
+    val order: Int,
 )
 
 internal data class Snapshot(
@@ -56,7 +58,7 @@ internal data class Snapshot(
      * the same as picking the top-level folder: it is the **top-level folders plus every
      * memo**, wherever it is filed, which is what this widget has always drawn and what a
      * shortcut surface wants. Naming a folder narrows it to that folder's own subfolders and
-     * its own memos, which is what the app's folder screen shows.
+     * its own memos, in the order the app's folder screen shows them.
      */
     fun rows(folder: String, picks: Set<String> = emptySet()): List<Pair<Boolean, Entry>> {
         if (folder == WidgetStore.PICKED) {
@@ -69,7 +71,7 @@ internal data class Snapshot(
                 memos.map { false to it }
         }
         return folders.filter { it.parent == folder }.map { true to it } +
-            memos.filter { it.parent == folder }.map { false to it }
+            memos.filter { it.parent == folder }.sortedBy { it.order }.map { false to it }
     }
 
     /**
@@ -179,6 +181,7 @@ internal object WidgetStore {
                     // Absent in a snapshot written before folders could be picked; the top
                     // level is the reading that keeps such a widget showing what it showed.
                     parent = o.optString("parent"),
+                    order = o.optInt("order"),
                 )
             }
         }

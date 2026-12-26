@@ -75,6 +75,7 @@ void main() {
     // The one edited last is first, wherever it was dragged to in the app.
     vault.arranged = 'm0';
     await publishWidgets();
-    expect(((jsonDecode(sent!)['memos'] as List).first as Map)['id'], 'm0');
+    final first = (jsonDecode(sent!)['memos'] as List).first as Map;
+    expect((first['id'], first['order']), ('m0', 149));
   });
 }
