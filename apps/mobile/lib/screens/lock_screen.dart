@@ -51,6 +51,7 @@ class _LockScreenState extends State<LockScreen> {
   static const _probeInterval = Duration(seconds: 3);
 
   final _password = TextEditingController();
+  final _passwordFocus = FocusNode();
   /// Typed again when a vault is being created. This is the one password in the app that is
   /// never checked against anything before it is used: a slip encrypts every memo under a
   /// password nobody knows, and the recovery code that would rescue it is only issued on the
@@ -180,6 +181,7 @@ class _LockScreenState extends State<LockScreen> {
   void dispose() {
     _probe?.cancel();
     _password.dispose();
+    _passwordFocus.dispose();
     _confirm.dispose();
     _recoveryCode.dispose();
     _recoveryPassword.dispose();
@@ -247,10 +249,11 @@ class _LockScreenState extends State<LockScreen> {
       }
       await widget.onUnlocked();
     } catch (e) {
-      // Core errors already arrive in the current language. The password is selected, so a
-      // retry is typed straight over it rather than deleted first.
+      // Core errors already arrive in the current language. The password is selected and the
+      // keyboard, which its own button put away, is back: a retry is typed straight over it.
       if (!mounted) return;
       setState(() => _error = errorMessage(e));
+      _passwordFocus.requestFocus();
       _password.selection = TextSelection(baseOffset: 0, extentOffset: _password.text.length);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -472,6 +475,7 @@ class _LockScreenState extends State<LockScreen> {
           ),
         TextField(
           controller: _password,
+          focusNode: _passwordFocus,
           obscureText: !_reveal,
           // The one thing to do here is type, so the keyboard comes up with the screen — unless
           // the fingerprint prompt is about to, which a keyboard would sit under.

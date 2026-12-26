@@ -76,6 +76,18 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('after a wrong password the next one is typed straight over it', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await start(tester);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'mistyped');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(field.controller!.selection, const TextSelection(baseOffset: 0, extentOffset: 8));
+  });
+
   testWidgets('starting over says so and forgets the password that was tried', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
     await start(tester);
