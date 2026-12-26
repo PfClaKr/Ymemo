@@ -202,11 +202,11 @@ String revisionTime(int millis, FfiStrings s, {DateTime? now}) {
       .split(RegExp(r'\s+'))
       .where((w) => w.isNotEmpty)
       .join(' ');
-  // Compared in runes, so a match cannot start or end halfway through a character.
+  // Compared in runes, so a match cannot start or end halfway through a character, each
+  // lower-cased by itself: 'İ' becomes two, and the copy no longer lined up with the text.
   final chars = flat.runes.toList();
-  final lower = flat.toLowerCase().runes.toList();
+  final lower = [for (final c in chars) String.fromCharCode(c).toLowerCase().runes.first];
   final want = q.runes.toList();
-  if (lower.length != chars.length) return null; // lower-casing changed the length; rare
   var at = -1;
   for (var i = 0; i + want.length <= lower.length; i++) {
     var hit = true;

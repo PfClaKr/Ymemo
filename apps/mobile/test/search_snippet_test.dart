@@ -20,6 +20,11 @@ void main() {
     expect(searchSnippet('anything', '  '), isNull);
   });
 
+  test('a letter that grows when lower-cased does not hide the match', () {
+    final hit = searchSnippet('İzmir gezisi: Otel', 'otel')!;
+    expect((hit.before, hit.match, hit.after), ('…gezisi: ', 'Otel', ''));
+  });
+
   test('fences and indentation stay out of the snippet', () {
     final hit = searchSnippet('코드\n```rust\nfn main() {\n    println!("hi");\n}\n```', 'print')!;
     expect(hit.before, '…main() { ');
