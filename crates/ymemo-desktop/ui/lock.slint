@@ -9,7 +9,7 @@ import { Palette, IconButton, SetupChoice, PrimaryButton, Field, Scroll } from "
 // box and not fine for two: two rows of dots with nothing to tell them apart, on the screen
 // where a slip cannot be undone. Everywhere passwords come in pairs, they are labelled.
 component FieldLabel inherits Text {
-    font-size: 10px;
+    font-size: 11px;
     color: #a8a294;
 }
 
@@ -111,9 +111,9 @@ export component LockWindow inherits Window {
     private property <length> panel-height:
         // With no sync daemon the panel is one line saying so, not a screenful of codes.
         root.show-sync ? (root.sync-available ? 580px : 320px)
-        : root.new-recovery-code != "" ? 245px
-        : root.recovering ? (root.has-recovery ? 425px : 260px)
-        : !root.vault-exists ? (root.creating ? 285px : 400px)
+        : root.new-recovery-code != "" ? 262px
+        : root.recovering ? (root.has-recovery ? 432px : 268px)
+        : !root.vault-exists ? (root.creating ? 292px : 400px)
         // The password prompt, plus a line for whatever went wrong last time.
         : root.said == "" ? 262px : 292px;
     // The password prompt is the screen the app opens on and returns to on every lock, so it
@@ -397,7 +397,7 @@ export component LockWindow inherits Window {
                 Rectangle { height: 1px; background: #4a453c; }
                 Text {
                     text: Strings.ui_lock_reset_hint;
-                    font-size: 10px;
+                    font-size: 11px;
                     color: #a8a294;
                     wrap: word-wrap;
                 }
@@ -539,7 +539,7 @@ export component LockWindow inherits Window {
                 }
                 Text {
                     text: Strings.ui_lock_code_warning;
-                    font-size: 10px;
+                    font-size: 11px;
                     color: #e8d98a;
                     wrap: word-wrap;
                 }
