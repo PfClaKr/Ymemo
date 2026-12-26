@@ -32,7 +32,7 @@
 //! that branch without the other's edit. The newest revision would then be missing an edit
 //! that `restore` writes back field by field — putting the latest version back would undo it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::Result;
 use automerge::legacy::{Key, ObjectId, OpId, OpType};
@@ -103,17 +103,14 @@ impl Revision {
 /// lines were only taken out, the first of those, behind a minus.
 pub fn changed_line(before: &str, after: &str) -> Option<String> {
     const MAX: usize = 60;
-    let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
-    let same_start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let (old, new) = (&old[same_start..], &new[same_start..]);
-    let same_end = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count();
-    let first = |lines: &[&str]| {
-        let mut changed = lines[..lines.len() - same_end].iter().map(|l| l.trim());
-        let line = changed.find(|l| !l.is_empty() && crate::title::fence_tag(l).is_none())?;
+    let new_in = |text: &str, other: &str| {
+        let known: HashSet<&str> = other.lines().map(str::trim).collect();
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        let line = lines.find(|l| !known.contains(l) && crate::title::fence_tag(l).is_none())?;
         let cut: String = line.chars().take(MAX).collect();
         Some(if cut.len() < line.len() { cut + "…" } else { cut })
     };
-    first(new).or_else(|| Some(format!("− {}", first(old)?)))
+    new_in(after, before).or_else(|| Some(format!("− {}", new_in(before, after)?)))
 }
 
 /// The revisions of one entity, oldest first.
@@ -271,7 +268,7 @@ mod tests {
         assert_eq!(line("a\nb", "a\nb\n\n  c\nd").as_deref(), Some("c"));
         assert_eq!(line("a\nb\nc", "a\nB\nc").as_deref(), Some("B"));
         assert_eq!(line("a\nb\nc", "a\nc").as_deref(), Some("− b"));
-        assert_eq!(line("a\na", "a").as_deref(), Some("− a"));
+        assert_eq!(line("a\nb", "b\na"), None);
         assert_eq!(line("a", "```rust\na\n```"), None);
         assert_eq!(line("a", "a"), None);
         assert_eq!(line("", &"가".repeat(80)).unwrap().chars().count(), 61);

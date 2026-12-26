@@ -406,7 +406,7 @@ impl Store {
         Ok(())
     }
 
-    /// All groups, in the order [`crate::groups::by_name`] lists them.
+    /// All groups, by name, the numbers in it in order.
     pub fn list_groups(&self) -> Result<Vec<Group>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, parent_id, color, created_at, updated_at FROM groups",
