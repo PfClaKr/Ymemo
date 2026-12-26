@@ -32,6 +32,10 @@ const CODE_TTL: Duration = Duration::from_secs(60);
 /// Minimum gap between attempts: caps Argon2 abuse and brute-force speed alike.
 const MIN_ATTEMPT_GAP: Duration = Duration::from_millis(200);
 
+/// How long a device whose answer got lost may ask again with the code it already used; a
+/// joiner gives up after eight seconds.
+const ASK_AGAIN: Duration = Duration::from_secs(10);
+
 const MAGIC: &[u8; 6] = b"YMLAN1";
 const MSG_HELLO: u8 = 1; // joiner -> host: "anyone know this code? here is my id"
 const MSG_WELCOME: u8 = 2; // host -> joiner: "yes, here is mine"
@@ -80,11 +84,13 @@ struct Codes {
     current: String,
     previous: Option<String>,
     rotated_at: Instant,
+    /// The code used last, by which device and when. It is spent for everyone else.
+    used: Option<(String, String, Instant)>,
 }
 
 impl Codes {
     fn new() -> Self {
-        Self { current: gen_code(), previous: None, rotated_at: Instant::now() }
+        Self { current: gen_code(), previous: None, rotated_at: Instant::now(), used: None }
     }
     fn maybe_rotate(&mut self) {
         if self.rotated_at.elapsed() >= CODE_TTL {
@@ -94,6 +100,14 @@ impl Codes {
     fn rotate(&mut self) {
         self.previous = Some(std::mem::replace(&mut self.current, gen_code()));
         self.rotated_at = Instant::now();
+    }
+    /// Takes `code` out of use now that `peer` has paired with it.
+    fn spend(&mut self, code: String, peer: String) {
+        if code == self.current {
+            self.rotate();
+        }
+        self.previous = None;
+        self.used = Some((code, peer, Instant::now()));
     }
 }
 
@@ -187,10 +201,20 @@ fn recv_loop(
         }
         last_attempt = Instant::now();
 
-        let (current, previous) = {
+        let (current, previous, used) = {
             let c = codes.lock().unwrap_or_else(|e| e.into_inner());
-            (c.current.clone(), c.previous.clone())
+            (c.current.clone(), c.previous.clone(), c.used.clone())
         };
+        // The same request over another network, or again because the answer was lost: answer,
+        // and no more.
+        if let Some((code, peer, _)) = used.filter(|(_, _, at)| at.elapsed() < ASK_AGAIN) {
+            if decode(MSG_HELLO, &code, packet).as_deref() == Some(peer.as_str()) {
+                if let Ok(welcome) = encode(MSG_WELCOME, &code, &device_id) {
+                    let _ = socket.send_to(&welcome, src);
+                }
+                continue;
+            }
+        }
         let matched = decode(MSG_HELLO, &current, packet)
             .map(|id| (id, current))
             .or_else(|| previous.and_then(|p| decode(MSG_HELLO, &p, packet).map(|id| (id, p))));
@@ -200,9 +224,8 @@ fn recv_loop(
         if let Ok(welcome) = encode(MSG_WELCOME, &code, &device_id) {
             let _ = socket.send_to(&welcome, src);
         }
-        let _ = peers_tx.send(peer_id);
-        // Rotate immediately, so the code cannot be reused or replayed.
-        codes.lock().unwrap_or_else(|e| e.into_inner()).rotate();
+        let _ = peers_tx.send(peer_id.clone());
+        codes.lock().unwrap_or_else(|e| e.into_inner()).spend(code, peer_id);
     }
 }
 
@@ -349,6 +372,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(got.as_deref(), Some("JOIN-DEVICE-ID"));
+    }
+
+    /// A used code is spent, except for the device that used it asking again.
+    #[test]
+    fn a_code_pairs_one_device() {
+        let host = PairListener::start_on("HOST", (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let (code, target) = (host.code(), host.local_addr());
+        let ask = |id: &str, secs| join_to(&code, id, Duration::from_secs(secs), &[target]).unwrap();
+        assert_eq!(ask("FIRST", 60).as_deref(), Some("HOST"));
+        assert_ne!(host.code(), code);
+        assert_eq!(ask("SECOND", 3), None);
+        assert_eq!(ask("FIRST", 5).as_deref(), Some("HOST"));
+        assert_eq!(host.next_paired_peer().as_deref(), Some("FIRST"));
+        assert_eq!(host.next_paired_peer(), None);
     }
 
     /// A wrong code gets no answer, so the join must time out.
