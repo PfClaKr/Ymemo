@@ -29,21 +29,30 @@ pub(crate) fn folder_choices() -> ModelRc<FolderChoice> {
 /// changed: the list is refreshed on every keystroke in the find box, and replacing the model
 /// under an open menu would close it.
 fn update_folder_choices(children: &HashMap<String, Vec<ymemo_core::Group>>) {
-    fn walk(parent: &str, depth: usize, children: &HashMap<String, Vec<ymemo_core::Group>>, out: &mut Vec<FolderChoice>) {
+    const NAME_MAX: usize = 20;
+    fn walk(parent: &str, path: &str, depth: usize, children: &HashMap<String, Vec<ymemo_core::Group>>, out: &mut Vec<FolderChoice>) {
         for g in children.get(parent).map(Vec::as_slice).unwrap_or_default() {
-            let name = format!("{}{}", "    ".repeat(depth), g.name);
+            // A menu is as wide as its longest name, and in a small window ran out of it.
+            let mut name: String = g.name.chars().take(NAME_MAX).collect();
+            if name.len() < g.name.len() {
+                name.push('…');
+            }
+            let name = format!("{}{name}", "    ".repeat(depth.min(6)));
+            let path = format!("{path} {}", g.id);
             out.push(FolderChoice {
                 id: SharedString::from(g.id.as_str()),
                 name: SharedString::from(crate::hangul::for_slint(&name)),
+                path: SharedString::from(&path),
             });
-            walk(&g.id, depth + 1, children, out);
+            walk(&g.id, &path, depth + 1, children, out);
         }
     }
     let mut next = vec![FolderChoice {
         id: SharedString::new(),
         name: SharedString::from(crate::hangul::for_slint(&t!("ui.list_menu_top_level"))),
+        path: SharedString::new(),
     }];
-    walk("", 0, children, &mut next);
+    walk("", "", 0, children, &mut next);
     FOLDER_CHOICES.with(|m| {
         if m.iter().ne(next.iter().cloned()) {
             m.set_vec(next);
@@ -470,6 +479,7 @@ pub(crate) fn group_row(
 ) -> ListRow {
     ListRow {
         id: SharedString::from(group.id.clone()),
+        parent: SharedString::from(group.parent_id.clone()),
         title: SharedString::from(crate::hangul::for_slint(&group.name)),
         color: SharedString::from(group.color.clone()),
         depth,
@@ -496,6 +506,7 @@ pub(crate) fn memo_row(memo: &Memo, depth: i32, has_photo: bool) -> ListRow {
     let title = crate::sticky::display_title(memo);
     ListRow {
         id: SharedString::from(memo.id.clone()),
+        parent: SharedString::from(memo.group_id.clone()),
         title: SharedString::from(crate::hangul::for_slint(&title)),
         color: SharedString::from(memo.color.clone()),
         depth,
@@ -677,8 +688,30 @@ fn plain_line(line: &str) -> String {
         .iter()
         .find_map(|m| line.strip_prefix(m))
         .unwrap_or(line);
-    let line = unwrap_double(&unwrap_double(line, '*'), '_').replace('`', "");
+    let line = unwrap_links(line);
+    let line = unwrap_double(&unwrap_double(&line, '*'), '_');
+    let line = unwrap_double(&line, '~').replace('`', "");
     unwrap_emphasis(&unwrap_emphasis(&line, '*'), '_')
+}
+
+/// `[words](address)` as `words`: the address is not what a memo says.
+fn unwrap_links(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(middle) = rest.find("](") {
+        let open = rest[..middle].rfind('[').filter(|at| at + 1 < middle);
+        let close = rest[middle + 2..].find(|c: char| "()".contains(c) || c.is_whitespace());
+        let close = close.filter(|len| *len > 0 && rest[middle + 2 + len..].starts_with(')'));
+        let (Some(open), Some(len)) = (open, close) else {
+            out.push_str(&rest[..middle + 2]);
+            rest = &rest[middle + 2..];
+            continue;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[open + 1..middle]);
+        rest = &rest[middle + 2 + len + 1..];
+    }
+    out + rest
 }
 
 /// `**word**` as `word`: a pair around something, so `2**10` keeps its stars. Underscores are
@@ -923,6 +956,8 @@ mod tests {
         assert_eq!(plain_line("**굵게**는 __밑줄__"), "굵게는 밑줄");
         assert_eq!(plain_line("2**10 = 1024"), "2**10 = 1024");
         assert_eq!(plain_line("a__b__c"), "a__b__c");
+        assert_eq!(plain_line("~~취소~~ [링크](https://a.b/c) 끝"), "취소 링크 끝");
+        assert_eq!(plain_line("a[0](x y) [](b) f[1]("), "a[0](x y) [](b) f[1](");
     }
 
     /// Nothing in code is markup, the block the title came out of included.

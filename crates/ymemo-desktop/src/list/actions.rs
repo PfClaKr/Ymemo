@@ -405,6 +405,7 @@ fn wire_move_row(ctx: &Ctx, ui: &Ui) {
 
 /// The right-click menu's "Move to".
 fn wire_move_to_folder(ctx: &Ctx, ui: &Ui) {
+    ui.list.on_runs_through(|path, id| path.split(' ').any(|step| step == id.as_str()));
     let list = &ui.list;
     let ctx = ctx.clone();
     list.on_move_to_folder(move |id, is_group, folder| {

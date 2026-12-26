@@ -137,7 +137,7 @@ String _plainLine(String line) {
       break;
     }
   }
-  plain = _unwrapDouble(plain).replaceAll('`', '');
+  plain = _unwrapDouble(plain.replaceAllMapped(_link, (m) => m[1]!)).replaceAll('`', '');
   return _unwrapEmphasis(_unwrapEmphasis(plain, '*'), '_');
 }
 
@@ -145,8 +145,12 @@ String _plainLine(String line) {
 /// read as a pair only at the ends of words. `unwrap_double` on the desktop.
 String _unwrapDouble(String line) => line
     .replaceAllMapped(_stars, (m) => m[1]!)
-    .replaceAllMapped(_underscores, (m) => m[1]!);
+    .replaceAllMapped(_underscores, (m) => m[1]!)
+    .replaceAllMapped(_tildes, (m) => m[1]!);
 
+/// `[words](address)`, read as its words: the address is not what a memo says.
+final RegExp _link = RegExp(r'\[([^\[\]]+)\]\([^()\s]+\)');
+final RegExp _tildes = RegExp(r'~~(?=\S)(.+?)(?<=\S)~~', unicode: true);
 final RegExp _stars = RegExp(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', unicode: true);
 final RegExp _underscores =
     RegExp(r'(?<![\p{L}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{N}_])', unicode: true);

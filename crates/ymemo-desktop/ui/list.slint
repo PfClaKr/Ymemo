@@ -10,10 +10,13 @@ import { PairingPanel, SharedDeviceRow } from "pairing.slint";
 export struct FolderChoice {
     id: string,
     name: string,
+    // The ids from the top down to this one, for telling a folder's own subtree.
+    path: string,
 }
 
 export struct ListRow {
     id: string,
+    parent: string,    // the folder it is in, "" at the top
     title: string,
     color: string,     // memo accent color, ignored for groups
     depth: int,        // indent level
@@ -132,6 +135,8 @@ export component ListWindow inherits Window {
     // Every folder, in tree order and indented, with the top level first (empty id): what the
     // right-click menu's "Move to" offers. Kept up to date by `refresh_list`.
     in property <[FolderChoice]> folder-choices;
+    // Whether a folder's path runs through the folder with this id.
+    pure callback runs-through(path: string, id: string) -> bool;
     callback move-to-folder(string, bool, string); // id, is-group, destination folder ("" = top)
     callback move-row(string, int);        // dragged row's id, drop row (out of range = top level)
     callback reorder-row(string, int);     // dragged row's id, gap to drop it in (0 = above everything)
@@ -810,7 +815,9 @@ export component ListWindow inherits Window {
                 // Asked of the room actually left: the indent, the marks and the time at the
                 // end take a fixed share of the row, and a title that passed a simple ratio
                 // still left the preview a lone "두 …" between itself and the time.
-                property <bool> preview-fits: title-measure.preferred-width + row.depth * 14px
+                // Rows past the eighth level stay in line with it: their names had no room left.
+                property <length> indent: min(row.depth, 7) * 14px;
+                property <bool> preview-fits: title-measure.preferred-width + row-box.indent
                     + 108px + 64px <= self.width;
                 title-measure := Text {
                     visible: false;
@@ -843,7 +850,7 @@ export component ListWindow inherits Window {
                 // just made for it. Drawn on the row below the gap, and on the bottom edge of
                 // the last row for the gap past the end of the list.
                 if root.drag-gap == idx: Rectangle {
-                    x: 6px + row.depth * 14px;
+                    x: 6px + row-box.indent;
                     // Straddles the row's top edge, except on the first row, where the half
                     // above it falls outside the list and is clipped away.
                     y: idx == 0 ? 0px : -1px;
@@ -853,7 +860,7 @@ export component ListWindow inherits Window {
                     background: #e2c22a;
                 }
                 if root.drag-gap == idx + 1 && idx == root.rows.length - 1: Rectangle {
-                    x: 6px + row.depth * 14px;
+                    x: 6px + row-box.indent;
                     y: parent.height - 1px;
                     width: parent.width - self.x - 8px;
                     height: 2px;
@@ -934,7 +941,7 @@ export component ListWindow inherits Window {
                 }
 
                 HorizontalLayout {
-                    padding-left: 6px + row.depth * 14px; // tree indent
+                    padding-left: 6px + row-box.indent; // tree indent
                     padding-right: 4px;
                     spacing: 6px;
                     // Lean away from the gap, so the two rows either side of the drop visibly
@@ -1324,8 +1331,11 @@ export component ListWindow inherits Window {
                             title: Strings.ui_list_menu_move_to;
                             for folder in root.folder-choices: MenuItem {
                                 title: folder.name;
-                                // Not into itself; Rust also refuses its own subtree.
-                                enabled: folder.id != row.id;
+                                // Marked where it is, as on the phone.
+                                checkable: true;
+                                checked: folder.id == row.parent;
+                                // Not into itself or a folder inside it.
+                                enabled: !row.is-group || !root.runs-through(folder.path, row.id);
                                 activated => {
                                     let id = row.id;
                                     let is-group = row.is-group;

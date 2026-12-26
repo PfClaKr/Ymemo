@@ -99,6 +99,8 @@ void main() {
     expect(preview('**굵게**는 __밑줄__'), '굵게는 밑줄');
     expect(preview('2**10 = 1024'), '2**10 = 1024');
     expect(preview('a__b__c'), 'a__b__c');
+    expect(preview('~~취소~~ [링크](https://a.b/c) 끝'), '취소 링크 끝');
+    expect(preview('a[0](x y) [](b) f[1]('), 'a[0](x y) [](b) f[1](');
   });
 
   test('code is previewed as it is written', () {
