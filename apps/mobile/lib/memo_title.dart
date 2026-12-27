@@ -121,7 +121,7 @@ bool? _pastFence(bool? code, String tag) => code != null ? null : tag.isNotEmpty
 /// sight.
 ({String before, String match, String after})? resultSnippet(FfiMemo memo, String query) =>
     searchSnippet(_afterTitle(memo).$1, query) ??
-    (String.fromCharCodes(rowTitle(memo, '').runes.take(40)).toLowerCase().contains(query.trim().toLowerCase())
+    (holds(String.fromCharCodes(rowTitle(memo, '').runes.take(40)), searchNeedle(query))
         ? null
         : searchSnippet(memo.body, query));
 
@@ -230,13 +230,25 @@ String revisionTime(int millis, FfiStrings s, {DateTime? now}) {
   return fill(s.whenDateYear, {'year': t.year, 'month': t.month, 'day': t.day, 'time': time});
 }
 
+/// What is looked for when [query] is typed: lower-cased, every run of spaces one.
+String searchNeedle(String query) => _oneLine(query).toLowerCase();
+
+String _oneLine(String text) => text.trim().replaceAll(_spaces, ' ');
+final RegExp _spaces = RegExp(r'\s+');
+
+/// Whether [text] has [needle], from [searchNeedle], in it. A space in it is any run of them,
+/// line breaks too: a snippet shows two lines as one. `holds` on the desktop.
+bool holds(String text, String needle) =>
+    text.toLowerCase().contains(needle) ||
+    needle.contains(' ') && _oneLine(text).toLowerCase().contains(needle);
+
 /// Where in `text` the search `query` was found: a few words before the first match, more
 /// after, on one line, with "…" where it was cut — as three parts, so the caller can set the
 /// match apart. Null when there is no match. The desktop builds the same stretch
 /// (`search_snippet` in its list module).
 ({String before, String match, String after})? searchSnippet(String text, String query) {
   const before = 12, after = 40;
-  final q = query.trim().toLowerCase();
+  final q = searchNeedle(query);
   if (q.isEmpty) return null;
   // Fence lines left out (markup, not writing) and every run of whitespace one space, the
   // same as the desktop's `searchable`: an indented code line opened a gap before the match.

@@ -100,7 +100,7 @@ pub(crate) fn refresh_list(
     let children = ymemo_core::group_children(&groups);
     update_folder_choices(&children);
 
-    let needle = query.trim().to_lowercase();
+    let needle = one_line(query).to_lowercase();
     if !needle.is_empty() {
         let mut rows: Vec<ListRow> = groups
             .iter()
@@ -608,9 +608,21 @@ fn searchable(text: &str) -> impl Iterator<Item = char> + '_ {
     words.flat_map(|(i, word)| (i > 0).then_some(' ').into_iter().chain(word.chars()))
 }
 
-/// Whether `text` has `needle` (already lower-cased) in it, in any case. Lower-casing a copy of
-/// every memo for each key typed is only for needles like "é", whose case is not one bit.
+/// `text` with every run of spaces and line breaks one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `text` has `needle` in it, in any case; `needle` is lower-cased, and [`one_line`].
+/// A space in it is any run of them: a snippet shows two lines as one, and what it shows is
+/// what gets typed.
 fn holds(text: &str, needle: &str) -> bool {
+    holds_as_is(text, needle) || (needle.contains(' ') && holds_as_is(&one_line(text), needle))
+}
+
+/// [`holds`], spaces as they are. Lower-casing a copy of every memo for each key typed is only
+/// for needles like "é", whose case is not one bit.
+fn holds_as_is(text: &str, needle: &str) -> bool {
     if needle.chars().any(|c| !c.is_ascii() && (c.is_lowercase() || c.is_uppercase())) {
         return text.to_lowercase().contains(needle);
     }
@@ -1115,6 +1127,14 @@ mod tests {
             // Matched on a word that is only in the body, and in the other case.
             refresh_list(v, &ctx.model, &collapsed, "sugar");
             assert_eq!(titles(&ctx), vec!["cake".to_string()]);
+
+            // Two spaces typed, or a line break between the words, are still a match.
+            v.upsert(&Memo::new("shop", "bread\n  milk")).unwrap();
+            refresh_list(v, &ctx.model, &collapsed, "flour  and sugar");
+            assert_eq!(titles(&ctx), vec!["cake".to_string()]);
+            refresh_list(v, &ctx.model, &collapsed, "Bread milk");
+            assert_eq!(titles(&ctx), vec!["shop".to_string()]);
+            assert!(slint::Model::row_data(&*ctx.model, 0).unwrap().has_snippet);
 
             // Folders match on their own name.
             refresh_list(v, &ctx.model, &collapsed, "recip");

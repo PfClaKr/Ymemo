@@ -32,6 +32,12 @@ void main() {
     expect(searchSnippet('anything', '  '), isNull);
   });
 
+  test('two spaces typed, or a line break between the words, are still a match', () {
+    expect(holds('bread\n  milk', searchNeedle('Bread  milk ')), isTrue);
+    expect(holds('breadmilk', searchNeedle('bread milk')), isFalse);
+    expect(searchSnippet('bread\n  milk', 'bread  milk')!.match, 'bread milk');
+  });
+
   test('a letter that grows when lower-cased does not hide the match', () {
     final hit = searchSnippet('İzmir gezisi: Otel', 'otel')!;
     expect((hit.before, hit.match, hit.after), ('…gezisi: ', 'Otel', ''));

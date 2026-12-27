@@ -349,21 +349,19 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     // Every memo with its text, so read once however many of the steps below want it.
     List<FfiMemo>? all;
     Future<List<FfiMemo>> everyMemo() async => all ??= await memoList();
-    final needle = _query.trim().toLowerCase();
+    final needle = searchNeedle(_query);
     // Searching looks through the whole vault, not this folder: a memo's folder is exactly
     // what someone searching has forgotten. Matches are on the body as well as the title,
     // since a title here is often just the first line of what was written.
     final folders = needle.isEmpty
         ? await groupChildren(parentId: widget.groupId)
         : (await groupList())
-            .where((g) => g.name.toLowerCase().contains(needle))
+            .where((g) => holds(g.name, needle))
             .toList();
     final memos = needle.isEmpty
         ? await memosInGroup(groupId: widget.groupId)
         : (await everyMemo())
-            .where((m) =>
-                m.title.toLowerCase().contains(needle) ||
-                m.body.toLowerCase().contains(needle))
+            .where((m) => holds(m.title, needle) || holds(m.body, needle))
             .toList();
     final folderNames = needle.isEmpty
         ? const <String, String>{}
