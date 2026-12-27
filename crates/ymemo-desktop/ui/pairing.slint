@@ -206,6 +206,9 @@ export component PairingPanel inherits VerticalLayout {
                 spacing: 6px;
                 peer := Field {
                     placeholder-text: Strings.ui_pair_remote_placeholder;
+                    // Emptied once the code in it is on its way; a wrong one stays to be fixed.
+                    property <string> sent: root.waiting-code;
+                    changed sent => { if (self.sent != "") { self.text = ""; } }
                     accepted => {
                         if (self.text != "") { root.add-peer(self.text); }
                     }

@@ -375,7 +375,7 @@
   "ui.pair_unshare_warning": "This device will no longer sync with the vault. The memos already on it are not deleted, and it has to be connected again to sync.",
   "ui.pair_verification": "Verification code",
   "ui.pair_waiting": "Waiting for the other device to allow it…",
-  "ui.pair_waiting_hint": "The request arrives only while Ymemo is running on the other device, which should show the same code as below.",
+  "ui.pair_waiting_hint": "The request arrives only while Ymemo is running on the other device, which should show the same code as above.",
   "ui.password_too_short": "Use at least 8 characters",
   "ui.security_change_button": "Change password",
   "ui.security_change_password": "Change password",

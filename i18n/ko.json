@@ -375,7 +375,7 @@
   "ui.pair_unshare_warning": "이 기기와 더 이상 동기화하지 않습니다. 그 기기에 있는 메모는 지워지지 않으며, 다시 동기화하려면 새로 연결해야 합니다.",
   "ui.pair_verification": "확인 코드",
   "ui.pair_waiting": "상대 기기의 허용을 기다리는 중…",
-  "ui.pair_waiting_hint": "상대 기기에서 Ymemo가 실행 중이어야 요청이 전달됩니다. 상대 화면에도 아래와 같은 확인 코드가 보여야 합니다.",
+  "ui.pair_waiting_hint": "상대 기기에서 Ymemo가 실행 중이어야 요청이 전달됩니다. 상대 화면에도 위와 같은 확인 코드가 보여야 합니다.",
   "ui.password_too_short": "비밀번호는 8자 이상이어야 합니다",
   "ui.security_change_button": "비밀번호 변경",
   "ui.security_change_password": "비밀번호 변경",
