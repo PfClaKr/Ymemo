@@ -90,10 +90,11 @@ pub fn spread(count: usize) -> Vec<String> {
     if count == 0 {
         return Vec::new();
     }
-    // Enough digits that every key is distinct with gaps left over: 62^width > count + 1.
+    // Enough digits to keep the keys two or more apart, so the step off a '0' below never
+    // lands on the next key.
     let mut width = 1usize;
     let mut capacity = DIGITS.len() as u128;
-    while capacity <= count as u128 + 1 {
+    while capacity < 2 * (count as u128 + 1) {
         width += 1;
         capacity *= DIGITS.len() as u128;
     }
@@ -167,7 +168,7 @@ mod tests {
 
     #[test]
     fn a_spread_is_ascending_and_leaves_gaps() {
-        for count in [1usize, 2, 5, 61, 62, 63, 100, 4000] {
+        for count in [1usize, 2, 5, 30, 31, 61, 62, 63, 100, 1921, 1922, 2000, 3000, 3842, 4000] {
             let keys = spread(count);
             assert_eq!(keys.len(), count);
             for pair in keys.windows(2) {
