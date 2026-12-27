@@ -138,6 +138,11 @@ void main() {
     tester.widget<TextField>(body).scrollController!.jumpTo(30);
     await tester.pump();
     expect(tester.getTopLeft(find.byType(Image)).dy, top - 30);
+
+    // A finger on the photo scrolls the note too: a tall one left nowhere else to do it from.
+    await tester.drag(find.byType(Image), const Offset(0, -60));
+    await tester.pump();
+    expect(tester.widget<TextField>(body).scrollController!.offset, greaterThan(60));
   });
 
   testWidgets('a double tap on the remove button leaves the writing alone', (tester) async {

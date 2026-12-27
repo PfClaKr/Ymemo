@@ -909,6 +909,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                         attachment: photo,
                                         inWriting: true,
                                         placeAt: top - _bodyScroll,
+                                        scroll: _bodyScrollCtl,
                                         canvas: canvas,
                                         baseFont: baseFont,
                                         ink: ink,
