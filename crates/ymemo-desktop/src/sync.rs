@@ -6,7 +6,7 @@
 use ymemo_core::diag;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, TimerMode};
 use ymemo_core::sync::{SharedDevice, Syncthing};
@@ -191,44 +191,71 @@ pub(crate) fn start_syncthing(data_dir: &std::path::Path, vault_dir: &std::path:
     }
 }
 
-/// Where a daemon that is not up yet, or has died, is on its way.
-#[derive(Clone, Copy, PartialEq)]
-enum Restart {
-    NotNeeded,
-    Due,
-    Starting,
-}
+/// How long the daemon stays up for a device that has yet to answer or to ask: long enough to
+/// carry the code to it, after the pairing panel was last open.
+const PAIRING_FOR: Duration = Duration::from_secs(30 * 60);
 
 thread_local! {
-    static RESTART: Cell<Restart> = const { Cell::new(Restart::NotNeeded) };
+    /// Whether a daemon is on its way up or down.
+    static CHANGING: Cell<bool> = const { Cell::new(false) };
+    /// When pairing was last under way; see [`PAIRING_FOR`].
+    static PAIRING: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Starts the daemon beside the windows; [`keep_running`] tries again if it does not come up.
+/// Starts the daemon beside the windows if there is a device to sync with, or a new one here
+/// that is about to be linked. [`keep_running`] tries again if it does not come up.
 pub(crate) fn start(ctx: &Ctx) {
-    RESTART.set(Restart::Due);
+    if !ctx.dir.join("vault").join("vault.json").exists() {
+        PAIRING.set(Some(Instant::now()));
+    }
     keep_running(ctx);
 }
 
-/// Whether a daemon is on its way up: running perhaps, and not yet ours to talk to.
-pub(crate) fn is_starting() -> bool {
-    RESTART.get() == Restart::Starting
+/// The pairing panel opened: the daemon has the code it shows.
+pub(crate) fn start_for_pairing(ctx: &Ctx) {
+    PAIRING.set(Some(Instant::now()));
+    keep_running(ctx);
 }
 
-/// Brings the daemon back when it is gone. The app sits in the tray for weeks, and until it
-/// was next started nothing synced and nothing said so.
+/// Whether pairing is under way, or was a moment ago.
+pub(crate) fn is_pairing() -> bool {
+    if crate::pairing::in_use() {
+        PAIRING.set(Some(Instant::now()));
+    }
+    PAIRING.get().is_some_and(|at| at.elapsed() < PAIRING_FOR)
+}
+
+/// Whether there is anything for the daemon to do. With no other device it only took memory
+/// and announced this one to the network, more of both than the app itself.
+fn is_wanted(ctx: &Ctx) -> bool {
+    is_pairing() || Syncthing::is_folder_shared(&ctx.dir.join("syncthing"), SYNC_FOLDER_ID)
+}
+
+/// Whether a daemon is on its way up or down: running perhaps, and not ours to talk to.
+pub(crate) fn is_changing() -> bool {
+    CHANGING.get()
+}
+
+/// Starts the daemon when it is wanted and not there, one that died included, and stops it when
+/// no device is left to sync with.
 pub(crate) fn keep_running(ctx: &Ctx) {
+    if is_changing() {
+        return;
+    }
+    let wanted = is_wanted(ctx);
     {
         let Ok(mut slot) = ctx.syncthing.try_borrow_mut() else { return };
         if slot.as_mut().is_some_and(Syncthing::has_exited) {
             diag!("syncthing is gone; starting it again");
             *slot = None;
-            RESTART.set(Restart::Due);
+        }
+        match (slot.is_some(), wanted) {
+            (true, false) => return stop(slot.take()),
+            (false, true) if Syncthing::find_binary().is_some() => {}
+            _ => return,
         }
     }
-    if RESTART.get() != Restart::Due {
-        return;
-    }
-    RESTART.set(Restart::Starting);
+    CHANGING.set(true);
     let dir = ctx.dir.to_path_buf();
     std::thread::spawn(move || {
         let started = start_syncthing(&dir, &dir.join("vault"));
@@ -244,9 +271,27 @@ pub(crate) fn keep_running(ctx: &Ctx) {
     });
 }
 
+/// Shuts the daemon down on a thread of its own: it takes a second or more to go.
+fn stop(daemon: Option<Syncthing>) {
+    CHANGING.set(true);
+    APP.with_borrow(|app| {
+        if let Some(app) = app.as_ref() {
+            crate::pairing::hide_own_code(&app.lock, &app.list);
+        }
+    });
+    std::thread::spawn(move || {
+        drop(daemon);
+        let _ = slint::invoke_from_event_loop(|| {
+            CHANGING.set(false);
+            // The panel may have been opened meanwhile.
+            APP.with_borrow(|app| app.iter().for_each(|app| keep_running(&app.ctx)));
+        });
+    });
+}
+
 /// The end of [`keep_running`], back on the UI thread. A failed start is tried again.
 fn restarted(started: Option<Syncthing>) {
-    RESTART.set(if started.is_some() { Restart::NotNeeded } else { Restart::Due });
+    CHANGING.set(false);
     APP.with(|a| {
         let app = a.borrow();
         let Some(app) = app.as_ref() else { return };

@@ -154,7 +154,7 @@ fn main() -> Result<()> {
     list::actions::wire(&ctx, &ui, &unlocked);
 
     // Device linking (pairing, shared devices) is wired up by the pairing module.
-    let _pairing = pairing::wire(
+    pairing::wire(
         &ui.lock,
         &ui.list,
         &ui.approve,

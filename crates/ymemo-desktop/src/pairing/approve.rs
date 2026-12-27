@@ -14,8 +14,11 @@ use crate::window::present_dialog;
 
 use super::{lift_revocation, PENDING_POLL};
 
+/// With no pairing under way only every fifth poll asks the daemon.
+const UNASKED_POLL: u32 = 5;
+
 /// Watches for devices asking to connect and wires the approval window's answers. The
-/// returned timer is the poll; it runs only while held.
+/// returned timer is the poll, for as long as a daemon is up.
 pub(super) fn wire(
     approve: &ApproveWindow,
     syncthing: &Rc<RefCell<Option<Syncthing>>>,
@@ -35,8 +38,14 @@ pub(super) fn wire(
         let rejected = rejected.clone();
         let shown = shown.clone();
         let approve_w = approve.as_weak();
+        let mut polls = 0u32;
         pending_timer.start(TimerMode::Repeated, PENDING_POLL, move || {
             let Some(win) = approve_w.upgrade() else { return };
+            super::ASKING.set(shown.borrow().is_some());
+            polls = polls.wrapping_add(1);
+            if !polls.is_multiple_of(UNASKED_POLL) && !crate::sync::is_pairing() {
+                return;
+            }
             let guard = syncthing.borrow();
             let Some(st) = guard.as_ref() else { return };
 
@@ -75,8 +84,10 @@ pub(super) fn wire(
             win.set_status(SharedString::new());
             win.set_status_is_error(false);
             *shown.borrow_mut() = Some(next.id.clone());
+            super::ASKING.set(true);
             present_dialog(&win, (400.0, 420.0), None);
         });
+        pending_timer.stop(); // until a daemon is up
     }
 
     {

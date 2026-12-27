@@ -124,6 +124,15 @@ impl Syncthing {
         None
     }
 
+    /// Whether the folder is shared with another device, read from the daemon's own config so
+    /// that nothing has to be running. One that cannot be read counts as shared.
+    pub fn is_folder_shared(home_dir: &Path, folder_id: &str) -> bool {
+        match std::fs::read_to_string(home_dir.join("config.xml")) {
+            Ok(xml) => folder_devices(&xml, folder_id) > 1, // this device is one of them
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+
     /// Starts the daemon with its own home directory on a free local port, no browser and
     /// no default folder. Waits out first-run key generation and reads the API key from
     /// `config.xml`.
@@ -379,6 +388,18 @@ fn parse_api_key(xml: &str) -> Option<String> {
     (!key.is_empty()).then(|| key.to_string())
 }
 
+/// How many devices a folder in config.xml lists.
+fn folder_devices(xml: &str, folder_id: &str) -> usize {
+    xml.split("<folder ")
+        .skip(1)
+        .filter_map(|rest| rest.split("</folder>").next())
+        .find(|folder| {
+            let tag = folder.split('>').next().unwrap_or_default();
+            tag.split_whitespace().any(|a| a == format!("id=\"{folder_id}\""))
+        })
+        .map_or(0, |folder| folder.matches("<device ").count())
+}
+
 /// Picks a free local port.
 fn free_port() -> Result<u16> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
@@ -399,6 +420,30 @@ mod tests {
         assert_eq!(parse_api_key(xml).as_deref(), Some("abcDEF123456"));
         assert_eq!(parse_api_key("<gui></gui>"), None);
         assert_eq!(parse_api_key("<apikey></apikey>"), None);
+    }
+
+    #[test]
+    fn a_folder_is_shared_once_a_second_device_is_in_it() {
+        let folder = |id: &str, devices: usize| {
+            let device = r#"<device id="AAAAAAA" introducedBy=""><encryptionPassword></encryptionPassword></device>"#;
+            format!(r#"<folder id="{id}" label="Ymemo Vault" path="/a b">{}</folder>"#, device.repeat(devices))
+        };
+        // The devices themselves, and the template for new folders, are listed outside it.
+        let config = |folders: String| {
+            format!(r#"<configuration>{folders}<device id="B"></device><defaults>{}</defaults></configuration>"#, folder("", 1))
+        };
+        assert_eq!(folder_devices(&config(folder("v", 1)), "v"), 1);
+        assert_eq!(folder_devices(&config(folder("other", 3) + &folder("v", 2)), "v"), 2);
+        assert_eq!(folder_devices(&config(String::new()), "v"), 0);
+
+        let home = std::env::temp_dir().join(format!("ymemo-shared-{}", uuid::Uuid::new_v4()));
+        assert!(!Syncthing::is_folder_shared(&home, "v"), "never started");
+        std::fs::create_dir_all(&home).unwrap();
+        for (devices, shared) in [(1, false), (2, true)] {
+            std::fs::write(home.join("config.xml"), config(folder("v", devices))).unwrap();
+            assert_eq!(Syncthing::is_folder_shared(&home, "v"), shared);
+        }
+        std::fs::remove_dir_all(&home).ok();
     }
 
     /// Round-trip against a real daemon; skipped when no binary is available.

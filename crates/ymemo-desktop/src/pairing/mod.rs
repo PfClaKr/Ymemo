@@ -215,15 +215,14 @@ pub(crate) struct VaultOrigin<'a> {
     pub(crate) created_here: Rc<Cell<bool>>,
 }
 
-/// The periodic work runs only while the returned [`PairingTimers`] is alive; `main` holds
-/// it to the end.
+/// The periodic work is in [`PairingTimers`], each part running only while it has a use.
 pub(crate) fn wire(
     lock: &LockWindow,
     list: &ListWindow,
     approve: &ApproveWindow,
     syncthing: &Rc<RefCell<Option<Syncthing>>>,
     vault: VaultOrigin<'_>,
-) -> PairingTimers {
+) {
     let VaultOrigin { dir: vault_dir, created_here } = vault;
     // Whose answer we are waiting on, shared by the two panels: registering from either
     // window is the same act, so both show the same waiting state.
@@ -231,13 +230,15 @@ pub(crate) fn wire(
 
     wire_add_peer(lock, list, syncthing, &waiting);
     let pair = lan::wire(lock, list, syncthing);
-    let vault_watch = watch_for_vault(lock, vault_dir, created_here);
+    let vault_watch = Rc::new(slint::Timer::default());
+    watch_for_vault(&vault_watch, lock, vault_dir, created_here);
     let (devices, refresh_devices) = devices::wire(lock, list, syncthing, &waiting);
     let pending = approve::wire(approve, syncthing, &refresh_devices);
     REFRESH_DEVICES.set(Some(refresh_devices));
+    lock.on_sync_toggled(|open| panel_toggled(1, open));
     wire_panel_resize(list);
 
-    PairingTimers { _pair: pair, _vault_watch: vault_watch, _devices: devices, _pending: pending }
+    TIMERS.set(Some(PairingTimers { pair, vault_watch, devices, pending }));
 }
 
 /// Pairing by pasting a full device id (both windows, the fallback path).
@@ -277,20 +278,25 @@ pub(crate) fn open_releases_page() {
 /// existing device", switch the lock screen to password entry. Without this the user could
 /// enter a password first and create a vault with its own salt, diverging keys.
 ///
-/// Runs for the life of the app: a reset puts the first-run choice back at any time.
+/// Stops once there is one; a reset starts it again ([`watch_for_vault_again`]).
 fn watch_for_vault(
+    watch: &Rc<slint::Timer>,
     lock: &LockWindow,
     vault_dir: &std::path::Path,
     created_here: Rc<Cell<bool>>,
-) -> slint::Timer {
-    let watch = slint::Timer::default();
+) {
+    let timer = Rc::downgrade(watch);
     let lock_weak = lock.as_weak();
     let vault_json = vault_dir.join("vault.json");
     watch.start(TimerMode::Repeated, Duration::from_millis(800), move || {
         let Some(lock) = lock_weak.upgrade() else { return };
         // Said once per arrival, or it would keep wiping "wrong password". A vault this device
         // made is not news: the create path puts the right screen up.
-        if lock.get_vault_exists() || created_here.get() || !vault_json.exists() {
+        if lock.get_vault_exists() || created_here.get() {
+            timer.upgrade().iter().for_each(|t| t.stop());
+            return;
+        }
+        if !vault_json.exists() {
             return;
         }
         lock.set_vault_exists(true);
@@ -303,7 +309,11 @@ fn watch_for_vault(
         lock.set_lock_message(Default::default());
         lock.set_lock_news(t!("msg.paired_enter_password").into());
     });
-    watch
+}
+
+/// After a reset: the next vault may come from another device.
+pub(crate) fn watch_for_vault_again() {
+    TIMERS.with_borrow(|t| t.iter().for_each(|t| t.vault_watch.restart()));
 }
 
 /// Resize the window as the pairing panel opens and closes. The panel has to fit on one
@@ -313,18 +323,40 @@ fn wire_panel_resize(list: &ListWindow) {
     let saved = Rc::new(Cell::new(None));
     let weak = list.as_weak();
     list.on_sync_toggled(move |open| {
+        panel_toggled(0, open);
         if let Some(w) = weak.upgrade() {
             grow_for_panel(w.window(), open, PAIRING_MIN_SIZE, &saved);
         }
     });
 }
 
-/// Keeps the pairing timers alive; dropping it stops them.
-pub(crate) struct PairingTimers {
-    _pair: slint::Timer,
-    _vault_watch: slint::Timer,
-    _devices: slint::Timer,
-    _pending: slint::Timer,
+/// A pairing panel opened or closed, the list window's (0) or the lock window's (1). The daemon
+/// and the 6-digit code are there only while they have a use.
+fn panel_toggled(window: usize, open: bool) {
+    PANELS.with_borrow_mut(|panels| panels[window] = open);
+    if !open {
+        return;
+    }
+    TIMERS.with_borrow(|t| t.iter().for_each(|t| t.pair.restart()));
+    APP.with_borrow(|app| app.iter().for_each(|app| crate::sync::start_for_pairing(&app.ctx)));
+}
+
+/// Whether either pairing panel is open.
+fn panel_open() -> bool {
+    PANELS.with_borrow(|panels| panels.contains(&true))
+}
+
+/// Whether someone is pairing: a panel is open, or a device is waiting to be answered.
+pub(crate) fn in_use() -> bool {
+    panel_open() || ASKING.get()
+}
+
+/// The pairing timers. `devices` and `pending` ask the daemon, so they run while it does.
+struct PairingTimers {
+    pair: Rc<slint::Timer>,
+    vault_watch: Rc<slint::Timer>,
+    devices: slint::Timer,
+    pending: slint::Timer,
 }
 
 /// The two windows that carry a pairing panel, so the same update can be written to either.
@@ -356,6 +388,11 @@ thread_local! {
     static DECIDED: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
     /// This device's id, once a daemon has said it: one that came up late counts too.
     static MY_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Which pairing panels are open; see [`panel_toggled`].
+    static PANELS: RefCell<[bool; 2]> = const { RefCell::new([false; 2]) };
+    /// Whether the approval window is showing a request.
+    static ASKING: Cell<bool> = const { Cell::new(false) };
+    static TIMERS: RefCell<Option<PairingTimers>> = const { RefCell::new(None) };
     /// Reads the shared devices again; see [`refresh_devices`].
     static REFRESH_DEVICES: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
@@ -389,6 +426,25 @@ pub(crate) fn show_own_code(st: &Syncthing, lock: &LockWindow, list: &ListWindow
     lock.set_sync_available(true);
     list.set_sync_available(true);
     MY_ID.set(Some(id));
+    TIMERS.with_borrow(|t| {
+        if let Some(t) = t {
+            t.devices.restart();
+            t.pending.restart();
+        }
+    });
+}
+
+/// The daemon is going: its code leaves the panels, which say so while the next one starts.
+pub(crate) fn hide_own_code(lock: &LockWindow, list: &ListWindow) {
+    lock.set_my_pairing_code(SharedString::new());
+    list.set_my_pairing_code(SharedString::new());
+    MY_ID.set(None);
+    TIMERS.with_borrow(|t| {
+        if let Some(t) = t {
+            t.devices.stop();
+            t.pending.stop();
+        }
+    });
 }
 
 /// The LAN pairing listener: swaps device ids over a 6-digit code. Only started once our own

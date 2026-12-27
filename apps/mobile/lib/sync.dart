@@ -9,13 +9,15 @@
 //    refusing to start, which is what a debug build without the bundled daemon does.
 //  - **When it runs.** Only while the app is in the foreground. Android freezes background
 //    processes anyway, so keeping it alive would mean a foreground service and a permanent
-//    notification for a memo app that syncs perfectly well whenever it is opened.
+//    notification for a memo app that syncs perfectly well whenever it is opened. And only
+//    with a device to sync with, or one being linked: see [SyncController.startIfNeeded].
 //
 // It starts **before the vault is unlocked**, exactly as on the desktop: a brand-new device
 // has to pair and receive vault.json first, or unlocking would create a second vault with a
 // different salt and the two would never converge.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
@@ -92,8 +94,48 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
   bool get starting => _starting;
   bool get running => _code != null;
 
+  /// Not running because there is nothing to run for; opening the pairing screen starts it.
+  bool get idle => available && !running && !_starting && _error == null;
+
   /// False when this build ships no daemon — the UI says so instead of offering pairing.
   bool get available => _binaryPath != null;
+
+  /// When the pairing screen was last open. The other device may take a while to answer, and
+  /// the app be left meanwhile to send it the code.
+  DateTime? _paired;
+  static const _pairingFor = Duration(minutes: 30);
+
+  /// Starts the daemon for the pairing screen, which shows the code it has.
+  Future<void> startForPairing() {
+    _paired = DateTime.now();
+    return start();
+  }
+
+  /// Starts the daemon if there is a device to sync with, or if this one is new and about to
+  /// be linked. With neither it only cost memory and battery for as long as the app was open.
+  Future<void> startIfNeeded() async {
+    final paired = _paired;
+    final pairing = paired != null && DateTime.now().difference(paired) < _pairingFor;
+    if (pairing || !File('${paths.vaultDir}/vault.json').existsSync() || _isShared()) {
+      await start();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  /// Whether the vault folder has a second device in it, from the daemon's own config: the
+  /// core's `Syncthing::is_folder_shared`. One that cannot be read counts as shared.
+  bool _isShared() {
+    final config = File('${paths.homeDir}/config.xml');
+    if (!config.existsSync()) return false;
+    try {
+      final folder = RegExp(r'<folder [^>]*\bid="ymemo-vault".*?</folder>', dotAll: true)
+          .stringMatch(config.readAsStringSync());
+      return '<device '.allMatches(folder ?? '').length > 1; // this device is one of them
+    } on FileSystemException {
+      return true;
+    }
+  }
 
   /// Begins observing the lifecycle and starts the daemon. Call once, at app start.
   Future<void> init() async {
@@ -106,7 +148,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners(); // available == false; the UI explains it
       return;
     }
-    await start();
+    await startIfNeeded();
   }
 
   @override
@@ -120,7 +162,7 @@ class SyncController extends ChangeNotifier with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
-        start();
+        startIfNeeded();
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
       case AppLifecycleState.hidden:

@@ -34,7 +34,7 @@ class SyncButton extends StatelessWidget {
             height: 18,
             child: CircularProgressIndicator(strokeWidth: 2),
           );
-        } else if (sync.running) {
+        } else if (sync.running || sync.idle) {
           state = const Icon(Icons.devices);
         } else {
           state = const Icon(Icons.cloud_off);
@@ -119,6 +119,8 @@ class _SyncScreenState extends State<SyncScreen> {
   @override
   void initState() {
     super.initState();
+    // Not in the middle of a build: what listens to it would redraw.
+    scheduleMicrotask(widget.sync.startForPairing);
     _reloadDevices();
     _devicePoll = Timer.periodic(_devicePollInterval, (_) => _pollDevices());
     _startLan();
@@ -663,7 +665,7 @@ class _SyncScreenState extends State<SyncScreen> {
     if (!sync.available) {
       return Prose(widget.strings.syncUnavailable);
     }
-    if (sync.starting) {
+    if (sync.starting || sync.idle) {
       return Row(
         children: [
           const SizedBox(

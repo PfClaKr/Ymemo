@@ -92,6 +92,9 @@ export component LockWindow inherits Window {
 
     // in-out so Rust can close it when the vault arrives.
     in-out property <bool> show-sync: false;
+    // As in ListWindow: the sync daemon is up only while there is something for it to do.
+    callback sync-toggled(bool);
+    changed show-sync => { root.sync-toggled(self.show-sync); }
     // Whether a new device chose "create" and moved on to setting a password.
     private property <bool> creating: false;
     // Whether the "forgot the password" panel is open, and whether the wipe inside it has

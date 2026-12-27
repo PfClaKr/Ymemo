@@ -1,7 +1,7 @@
 //! Pairing over the 6-digit code two devices on one network can read to each other.
 
 use slint::{ComponentHandle, SharedString, TimerMode};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 use ymemo_core::{lan_pair, sync::Syncthing};
@@ -9,16 +9,18 @@ use ymemo_i18n::t;
 
 use crate::{ListWindow, LockWindow};
 
-use super::{register_peer, start_lan, MY_ID};
+use super::{panel_open, register_peer, start_lan, MY_ID};
 
 /// Wires the 6-digit LAN code on both windows. The returned timer keeps the code on screen
-/// fresh and registers whoever paired; it runs only while held.
+/// fresh and registers whoever paired, while a panel is open or an answer is on its way.
 pub(super) fn wire(
     lock: &LockWindow,
     list: &ListWindow,
     syncthing: &Rc<RefCell<Option<Syncthing>>>,
-) -> slint::Timer {
-    let pair_timer = slint::Timer::default();
+) -> Rc<slint::Timer> {
+    let pair_timer = Rc::new(slint::Timer::default());
+    // How many joins have yet to answer.
+    let joining = Rc::new(Cell::new(0u32));
     // join blocks for seconds, so it runs on a thread and sends its result back through a
     // channel, which pair_timer below drains and registers.
     let (join_tx, join_rx) = std::sync::mpsc::channel::<Result<Option<String>, String>>();
@@ -27,6 +29,7 @@ pub(super) fn wire(
             let lock_w = lock.as_weak();
             let list_w = list.as_weak();
             let join_tx = join_tx.clone();
+            let joining = joining.clone();
             move |code: SharedString| {
                 let set_msg = |m: &str| {
                     if let Some(w) = lock_w.upgrade() {
@@ -47,6 +50,7 @@ pub(super) fn wire(
                 };
                 set_msg(&t!("msg.connecting"));
                 let join_tx = join_tx.clone();
+                joining.set(joining.get() + 1);
                 std::thread::spawn(move || {
                     let res = lan_pair::join(&code, &my_id, Duration::from_secs(6))
                         .map_err(|e| e.to_string());
@@ -71,8 +75,11 @@ pub(super) fn wire(
     // user to check eight characters against a device which, having paired over the six
     // digits already, has no reason to be showing them.
     {
-        // Tried once, when this device's id is known: at startup, or once a late daemon is up.
+        // Tried once each time a panel opens, when this device's id is known.
         let mut lan: Option<Option<lan_pair::PairListener>> = None;
+        // The last one letting go of the port, which takes it up to half a second.
+        let mut closing: Option<std::thread::JoinHandle<()>> = None;
+        let timer = Rc::downgrade(&pair_timer);
         let lock_w = lock.as_weak();
         let list_w = list.as_weak();
         let syncthing = syncthing.clone();
@@ -86,7 +93,9 @@ pub(super) fn wire(
                     w.set_lan_message(m);
                 }
             };
-            if lan.is_none() {
+            closing.take_if(|c| c.is_finished());
+            let open = panel_open();
+            if open && lan.is_none() && closing.is_none() {
                 lan = MY_ID.with_borrow(Clone::clone).map(start_lan);
             }
             if let Some(Some(lan)) = lan.as_ref() {
@@ -108,8 +117,16 @@ pub(super) fn wire(
                     set_msg(register_peer(&syncthing, &peer));
                 }
             }
+            // Listening only while the code is on show: six digits are not much to guess.
+            if !open {
+                closing = lan.take().map(|lan| std::thread::spawn(move || drop(lan))).or(closing.take());
+                if joining.get() == 0 {
+                    timer.upgrade().iter().for_each(|t| t.stop());
+                }
+            }
             // Results of us joining with their code (joiner side).
             while let Ok(res) = join_rx.try_recv() {
+                joining.set(joining.get().saturating_sub(1));
                 match res {
                     Ok(Some(peer)) => set_msg(register_peer(&syncthing, &peer)),
                     Ok(None) => set_msg(t!("msg.lan_peer_not_found")),

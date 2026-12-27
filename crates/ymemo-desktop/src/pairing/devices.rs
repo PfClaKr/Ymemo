@@ -77,9 +77,17 @@ pub(super) fn wire(
 
     {
         let refresh = refresh_devices.clone();
-        devices_timer.start(TimerMode::Repeated, Duration::from_secs(4), refresh);
+        let waiting = waiting.clone();
+        let list_w = list.as_weak();
+        devices_timer.start(TimerMode::Repeated, Duration::from_secs(4), move || {
+            // Nobody sees it otherwise, and each time asks the daemon three things.
+            let seen = || list_w.upgrade().is_some_and(|w| crate::window::on_screen(w.window()));
+            if waiting.borrow().is_some() || super::panel_open() || seen() {
+                refresh();
+            }
+        });
+        devices_timer.stop(); // until a daemon is up
     }
-    refresh_devices(); // once at startup
 
     {
         let syncthing = syncthing.clone();

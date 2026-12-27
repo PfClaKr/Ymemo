@@ -114,7 +114,7 @@ fn close_other_windows(ctx: &Ctx) {
 /// If the folder cannot be released, nothing is deleted at all — nor while a daemon is still
 /// starting, which may be carrying the folder already.
 pub(crate) fn reset_vault(ctx: &Ctx, syncthing: &Rc<RefCell<Option<Syncthing>>>) -> Result<()> {
-    if crate::sync::is_starting() {
+    if crate::sync::is_changing() {
         bail!(t!("msg.unshare_before_reset"));
     }
     if let Some(st) = syncthing.borrow().as_ref() {
@@ -496,6 +496,7 @@ fn wire_reset(
                 // The next vault here may come from another device, which the watch announces.
                 created_here.set(false);
                 lock.set_vault_exists(false);
+                crate::pairing::watch_for_vault_again();
                 lock.set_has_recovery(false);
                 lock.set_lock_news(SharedString::from(t!("msg.reset_done")));
             }
