@@ -83,6 +83,11 @@ impl Memo {
             updated_at: now,
         }
     }
+
+    /// Whether nothing is written on it; spaces and line breaks alone are nothing.
+    pub fn is_blank(&self) -> bool {
+        self.title.trim().is_empty() && self.body.trim().is_empty()
+    }
 }
 
 /// A photo attached to a memo. The bytes live content-addressed in [`crate::blob`]; this record

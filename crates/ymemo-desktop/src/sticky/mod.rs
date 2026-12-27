@@ -494,7 +494,7 @@ pub(crate) fn discard_if_blank(ctx: &Ctx, id: &str) {
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
         match v.store().get(id) {
-            Ok(Some(memo)) if memo.title.is_empty() && memo.body.is_empty() => {
+            Ok(Some(memo)) if memo.is_blank() => {
                 // A photo makes it a note, and a cache that cannot be read is not grounds for
                 // deleting anything.
                 match v.store().attachments_of(id) {

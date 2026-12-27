@@ -762,7 +762,7 @@ pub fn memo_discard_if_blank(id: String) -> Result<bool> {
         let Some(memo) = v.store().get(&id)? else {
             return Ok(false);
         };
-        if !memo.title.is_empty() || !memo.body.is_empty() {
+        if !memo.is_blank() {
             return Ok(false);
         }
         // A photo makes it a note, and a cache that cannot be read is not grounds for
@@ -1801,7 +1801,13 @@ mod tests {
         sync_rebuild().unwrap();
         assert_eq!(memo_list().unwrap().len(), 1);
 
+        assert!(!memo_discard_if_blank(id.clone()).unwrap());
         memo_delete(id).unwrap();
+        assert!(memo_list().unwrap().is_empty());
+
+        // A space or a line break is no writing: the row stayed in the list with no name.
+        let blank = memo_upsert(None, " ".into(), "\n  ".into()).unwrap();
+        assert!(memo_discard_if_blank(blank).unwrap());
         assert!(memo_list().unwrap().is_empty());
 
         vault_close().unwrap();
