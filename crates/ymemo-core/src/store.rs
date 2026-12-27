@@ -236,7 +236,6 @@ impl Store {
         Ok(())
     }
 
-    /// Empties the memo/group/attachment tables before replaying the log; keeps `meta`.
     /// Opens a transaction over the cache.
     ///
     /// Every write here is its own transaction otherwise, which is both a needless fsync each
@@ -260,6 +259,7 @@ impl Store {
         Ok(())
     }
 
+    /// Empties the memo/group/attachment tables before replaying the log; keeps `meta`.
     pub fn clear_memos(&self) -> Result<()> {
         self.conn.execute("DELETE FROM memos", [])?;
         self.conn.execute("DELETE FROM groups", [])?;
@@ -526,7 +526,7 @@ fn row_to_memo(row: &rusqlite::Row) -> rusqlite::Result<Memo> {
     })
 }
 
-/// One `groups` row to a [`Group`].
+/// One `attachments` row to an [`Attachment`].
 fn row_to_attachment(row: &rusqlite::Row) -> rusqlite::Result<Attachment> {
     Ok(Attachment {
         id: row.get(0)?,
@@ -545,6 +545,7 @@ fn row_to_attachment(row: &rusqlite::Row) -> rusqlite::Result<Attachment> {
     })
 }
 
+/// One `groups` row to a [`Group`].
 fn row_to_group(row: &rusqlite::Row) -> rusqlite::Result<Group> {
     Ok(Group {
         id: row.get(0)?,
