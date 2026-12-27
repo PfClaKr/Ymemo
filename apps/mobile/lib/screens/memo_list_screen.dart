@@ -5,7 +5,8 @@ import 'dart:async';
 import 'dart:io' show Directory, File, FileSystemEvent, Platform;
 import 'dart:math' show min;
 
-import 'package:flutter/foundation.dart' show Uint8List, listEquals, mapEquals;
+import 'package:flutter/foundation.dart'
+    show Uint8List, ValueListenable, listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart' show ImagePicker;
 
@@ -274,18 +275,22 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
       logs.createSync(recursive: true);
       _logWatch = logs.watch().listen(
         (_) {
-          // One arrival is a burst of writes — syncthing writes a temporary file and renames
-          // it — so this settles before reading rather than merging once per event.
-          _logSettle?.cancel();
-          _logSettle = Timer(const Duration(milliseconds: 400), () {
-            if (mounted) _mergeNow();
-          });
+          _mergeSoon();
         },
         onError: (Object e) => debugPrint('log watch stopped: $e'),
       );
     } catch (e) {
       debugPrint('cannot watch the log directory: $e');
     }
+  }
+
+  /// One arrival is a burst of writes — syncthing writes a temporary file and renames it — so
+  /// this settles before reading rather than merging once per event.
+  void _mergeSoon() {
+    _logSettle?.cancel();
+    _logSettle = Timer(const Duration(milliseconds: 400), () {
+      if (mounted) _mergeNow();
+    });
   }
 
   /// Arms the catch-up merges, replacing any burst still running.
@@ -304,6 +309,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _visible?.removeListener(_onVisible);
     _merge?.cancel();
     _times?.cancel();
     _logWatch?.cancel();
@@ -336,8 +342,12 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// over, this folder is gone and waits to be closed, or they could not be read — the way
   /// back from an editor that a lock closed ends here, with no vault open.
   Future<bool> _reload() async {
+    // Taken before the reading: what is written during it is still new to the next merge.
+    final state = _logState();
     try {
-      return await _readLists();
+      final read = await _readLists();
+      if (read) _shownLogs = state;
+      return read;
     } catch (e) {
       debugPrint('could not read the memos: ${errorMessage(e)}');
       return false;
@@ -1009,27 +1019,46 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
 
   /// Folds in whatever the other devices have delivered, then redraws.
   Future<void> _mergeNow() async {
-    // Taken before the merge: what lands during it is still new to the next one.
-    final logs = _logState();
+    final bool merged;
     try {
-      await OtherWrites.run(syncRebuild);
+      merged = await OtherWrites.run(syncRebuild, wrote: (merged) => merged);
     } catch (e) {
       // A merge failure is not worth interrupting note-taking over; the next tick retries.
       debugPrint('merge failed: $e');
       return;
     }
+    if (merged) vaultMerged.value++;
+    // Behind an editor nobody sees the list, and it was read whole, every memo in it, each time
+    // the typing paused. [_onVisible] sees to it on the way back.
+    if (!mounted || !(_visible?.value.enabled ?? true)) return;
     // Everything on screen comes out of the logs, so while they stand still there is nothing
     // to read again. On 2,000 memos that was 50 ms of a PC at every tick. Measured.
+    final logs = _logState();
     if (logs != null && logs == _shownLogs) return widgets.publishIfPinsChanged();
-    vaultMerged.value++;
-    if (await _reload()) _shownLogs = logs;
+    await _reload();
   }
 
-  /// The logs as [_mergeNow] last put them on screen.
+  /// False while another screen covers this one.
+  ValueListenable<TickerModeData>? _visible;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.getValuesNotifier(context);
+    if (visible == _visible) return;
+    _visible?.removeListener(_onVisible);
+    _visible = visible..addListener(_onVisible);
+  }
+
+  void _onVisible() {
+    if (_visible?.value.enabled ?? false) _mergeSoon();
+  }
+
+  /// The logs as [_reload] last put them on screen.
   String? _shownLogs;
 
-  /// Each log's name, size and time, or null when they cannot be read. Every change to the
-  /// vault, from here or from another device, is written to one of them.
+  /// How often something was merged and each log's name, size and time, or null when they cannot
+  /// be read. Every change to the vault is written to one, before it is merged.
   String? _logState() {
     try {
       final logs = [
@@ -1037,6 +1066,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
           if (f.path.endsWith('.ymlog')) (f.path, f.statSync()),
       ]..sort((a, b) => a.$1.compareTo(b.$1));
       return [
+        '${vaultMerged.value}',
         for (final (path, s) in logs) '$path ${s.size} ${s.modified.microsecondsSinceEpoch}',
       ].join('\n');
     } catch (e) {

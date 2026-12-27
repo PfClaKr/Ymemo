@@ -197,7 +197,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<List<FfiPendingDevice>> crateApiSyncPendingDevices();
 
-  Future<void> crateApiSyncRebuild();
+  Future<bool> crateApiSyncRebuild();
 
   Future<void> crateApiSyncRejectDevice({required String deviceId});
 
@@ -1431,7 +1431,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<void> crateApiSyncRebuild() {
+  Future<bool> crateApiSyncRebuild() {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -1439,7 +1439,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             funcId: 48, port: port_);
       },
       codec: SseCodec(
-        decodeSuccessData: sse_decode_unit,
+        decodeSuccessData: sse_decode_bool,
         decodeErrorData: sse_decode_AnyhowException,
       ),
       constMeta: kCrateApiSyncRebuildConstMeta,

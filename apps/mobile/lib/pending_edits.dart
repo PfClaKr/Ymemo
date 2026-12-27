@@ -25,13 +25,18 @@ class OtherWrites {
   static int _running = 0;
   static int _done = 0;
 
-  static Future<T> run<T>(Future<T> Function() write) => apart(() async {
+  /// [wrote] tells from the answer whether anything was written, when it may not have been.
+  static Future<T> run<T>(Future<T> Function() write, {bool Function(T)? wrote}) =>
+      apart(() async {
         _running++;
+        var counts = true;
         try {
-          return await write();
+          final result = await write();
+          counts = wrote?.call(result) ?? true;
+          return result;
         } finally {
           _running--;
-          _done++;
+          if (counts) _done++;
         }
       });
 
@@ -63,6 +68,9 @@ class PendingEdits {
 
   /// The open editor's "write it now". One editor is open at a time.
   static void attach(Future<bool> Function({required bool closing}) flush) => _flush = flush;
+
+  /// Whether there is an editor open.
+  static bool get editing => _flush != null;
 
   /// Called by the editor on its way out; a newer editor's hook is left alone.
   static void detach(Future<bool> Function({required bool closing}) flush) {

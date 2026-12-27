@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_revocations`, `body_of_attachment`, `field_label`, `sanitize`, `share_with_peer`
+// These functions are ignored because they are not marked as `pub`: `apply_revocations`, `body_of_attachment`, `changes`, `field_label`, `sanitize`, `share_with_peer`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `fmt`, `from`, `from`, `from`
 
 /// Sets the language of core error messages (`"ko"`, `"en"`, or a locale like `"ko-KR"`).
@@ -291,8 +291,9 @@ Future<void> groupDelete({required String id}) =>
     RustLib.instance.api.crateApiGroupDelete(id: id);
 
 /// Merges the other devices' logs into the local state; call it after the transport has
-/// delivered new logs.
-Future<void> syncRebuild() => RustLib.instance.api.crateApiSyncRebuild();
+/// delivered new logs. Whether there was anything new from them; this device's own writes are
+/// not.
+Future<bool> syncRebuild() => RustLib.instance.api.crateApiSyncRebuild();
 
 /// Starts the daemon and registers the vault directory, returning this device's pairing code.
 ///

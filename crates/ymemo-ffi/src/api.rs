@@ -1171,14 +1171,15 @@ pub fn group_delete(id: String) -> Result<()> {
 }
 
 /// Merges the other devices' logs into the local state; call it after the transport has
-/// delivered new logs.
-pub fn sync_rebuild() -> Result<()> {
-    with_vault(|v| {
+/// delivered new logs. Whether there was anything new from them; this device's own writes are
+/// not.
+pub fn sync_rebuild() -> Result<bool> {
+    let merged = with_vault(|v| {
         settle_decided(v);
         v.rebuild()
     })?;
     apply_revocations();
-    Ok(())
+    Ok(merged)
 }
 
 /// Tells the daemon about the removals the vault carries; see the desktop's twin in

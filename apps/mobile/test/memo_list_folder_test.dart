@@ -22,6 +22,7 @@ class _Vault implements RustLibApi {
   final memos = <FfiMemo>[];
   int reads = 0;
   bool closed = false;
+  bool arrived = false;
 
   /// Every change to a real vault is a record in a log, which is what the list goes by.
   void change(void Function() how) {
@@ -38,7 +39,20 @@ class _Vault implements RustLibApi {
   @override
   Future<String> crateApiVaultName() async => 'vault';
   @override
-  Future<void> crateApiSyncRebuild() async {}
+  Future<bool> crateApiSyncRebuild() async {
+    final merged = arrived;
+    arrived = false;
+    return merged;
+  }
+
+  @override
+  Future<List<FfiAttachment>> crateApiAttachmentList({required String memoId}) async => [];
+  @override
+  Future<String> crateApiMemoUpsert(
+      {String? id, required String title, required String body}) async {
+    change(() => memos[0] = _memo(body));
+    return 'a';
+  }
   @override
   Future<void> crateApiGroupDelete({required String id}) async => folders.remove(id);
   @override
@@ -51,7 +65,8 @@ class _Vault implements RustLibApi {
   Future<void> crateApiGroupRename({required String id, required String name}) async =>
       folders[id] = name;
   @override
-  Future<List<FfiMemo>> crateApiMemosInGroup({required String groupId}) async => [];
+  Future<List<FfiMemo>> crateApiMemosInGroup({required String groupId}) async =>
+      groupId.isEmpty ? [...memos] : [];
   @override
   Future<List<FfiGroup>> crateApiGroupList() async => _all;
   @override
@@ -60,6 +75,17 @@ class _Vault implements RustLibApi {
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
+
+FfiMemo _memo(String body) => FfiMemo(
+    id: 'a',
+    title: '',
+    body: body,
+    color: 'yellow',
+    opacity: 100,
+    groupId: '',
+    hasPhoto: false,
+    createdAt: 0,
+    updatedAt: 0);
 
 Widget _app() => MaterialApp(
   home: MemoListScreen(
@@ -131,6 +157,49 @@ void main() {
     }
     expect(vault.reads, reads);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('writing in a memo does not read the list behind it until it shows again',
+      (tester) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('dev.ymemo/native'), (call) async => null);
+    vault.folders.clear();
+    vault.memos.add(_memo('milk'));
+    Future<void> settle([Duration by = const Duration(milliseconds: 100)]) async {
+      await tester.pump(by);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await tester.pumpWidget(_app());
+    await settle();
+    await tester.tap(find.text('milk'));
+    await settle();
+    final body = find.byType(TextField).last;
+    await tester.enterText(body, 'milk and eggs');
+    await settle(const Duration(seconds: 16));
+    final reads = vault.reads;
+    for (final more in ['!', '!!', '!!!']) {
+      await tester.enterText(body, 'milk and eggs$more');
+      await settle(const Duration(seconds: 16));
+    }
+    expect(vault.memos.single.body, 'milk and eggs!!!');
+    expect(vault.reads, reads);
+
+    // What another device wrote still comes in.
+    vault.change(() => vault.memos[0] = _memo('milk and eggs!!! tea'));
+    vault.arrived = true;
+    await settle(const Duration(seconds: 16));
+    expect(find.text('milk and eggs!!! tea'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.check));
+    await settle();
+    await settle();
+    expect(find.byType(TextField), findsOneWidget); // the find box
+    expect(find.text('milk and eggs!!! tea'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    vault.memos.clear();
   });
 
   testWidgets('coming back to a list the lock has closed under it is no error', (tester) async {

@@ -33,7 +33,7 @@ class _Vault implements RustLibApi {
   @override
   Future<String> crateApiVaultName() async => 'vault';
   @override
-  Future<void> crateApiSyncRebuild() async {}
+  Future<bool> crateApiSyncRebuild() async => false;
   @override
   Future<List<FfiMemo>> crateApiMemoList() async => [_memo];
   @override

@@ -177,6 +177,8 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
     // Not for the camera or a file picker the app itself put up: what comes back from it
     // needs the memo it was for.
     if (!Errand.running) await _lockIfLeft();
+    // The list under an open editor does not tell the home screen what was written.
+    if (_unlocked && PendingEdits.editing) await widgets.publishWidgets();
   }
 
   /// Closes the vault when the settings say leaving the app does.
