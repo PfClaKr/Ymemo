@@ -36,6 +36,12 @@ class _Sync extends SyncController {
   Future<List<String>> lanPollPaired() async => const [];
   @override
   Future<void> lanStop() async {}
+  @override
+  Future<String> pairWith(String code) async => 'PEER-1';
+  @override
+  Future<String> verificationCode(String peerDeviceId) async => 'ABCD-1234';
+  @override
+  Future<void> unpair(String deviceId) async {}
 }
 
 void main() {
@@ -71,6 +77,27 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await tester.pump();
     expect(find.text('desk'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('removing the device it waits for ends the wait', (tester) async {
+    tester.view.physicalSize = const Size(1200, 4000);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(home: SyncScreen(strings: _Strings(), sync: _Sync())));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField).last, 'YMEMO1:PEER');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('ABCD-1234'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.delete_outline));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byType(FilledButton).last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(find.text('ABCD-1234'), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
   });

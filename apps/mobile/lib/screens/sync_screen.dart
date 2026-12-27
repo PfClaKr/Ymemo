@@ -350,6 +350,8 @@ class _SyncScreenState extends State<SyncScreen> {
     if (!sure || !mounted) return;
     try {
       await widget.sync.unpair(device.id);
+      // Nobody is left to wait for: its code stayed up for good.
+      if (device.id == _waitingPeer) _stopWaiting();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errorMessage(e))));
@@ -532,7 +534,6 @@ class _SyncScreenState extends State<SyncScreen> {
     );
   }
 
-  /// The top block: what the daemon is doing, and this device's code once it is up.
   /// One incoming request, with the comparison the user is being asked to make.
   ///
   /// A card rather than a dialog: a request can arrive at any moment, and a dialog thrown
@@ -656,6 +657,7 @@ class _SyncScreenState extends State<SyncScreen> {
     );
   }
 
+  /// What the daemon is doing, while it is not simply running.
   Widget _status(BuildContext context) {
     final sync = widget.sync;
     if (!sync.available) {
