@@ -71,6 +71,24 @@ Future<bool?> saveAs({
       return answer == 'cancelled' ? null : answer == 'saved';
     });
 
+/// Asks where a new file should go and has [write] fill it, given a descriptor it must close.
+/// Answers like [saveAs]; for a file too large to hand over in one piece.
+Future<bool?> createFile({
+  required String name,
+  required String mime,
+  required Future<void> Function(int fd) write,
+}) async {
+  final fd = await Errand.run(() => _invoke<Object>('createFile', {'name': name, 'mime': mime}));
+  if (fd is! int) return fd == 'cancelled' ? null : false;
+  try {
+    await write(fd);
+    return true;
+  } catch (_) {
+    await _invoke<void>('discardFile'); // half a file would pass for a backup
+    rethrow;
+  }
+}
+
 /// A HEIC or AVIF picture as a JPEG, or null when this phone cannot decode it. The desktop has
 /// no decoder for either; see `sharedPicture` in `ui_util.dart`.
 Future<Uint8List?> toJpeg(Uint8List bytes) => _invoke<Uint8List>('toJpeg', bytes);

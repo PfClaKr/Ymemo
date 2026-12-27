@@ -965,9 +965,19 @@ pub fn attachment_add(
 }
 
 /// Every memo as Markdown files in a zip, photos included; see `ymemo_core::export`.
-/// **Plaintext** — for the user's own "save as" and nothing else.
-pub fn export_markdown_zip() -> Result<Vec<u8>> {
-    with_vault(|v| ymemo_core::export::markdown_zip(v))
+/// **Plaintext** — for the user's own "save as" and nothing else. Written to `fd`, which is
+/// closed here: whole in memory, a vault with many photos was more than the phone allows.
+pub fn export_markdown_zip(fd: i32) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::FromRawFd;
+        // SAFETY: the host detached the descriptor for this call, so nothing else owns it.
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let export = with_vault(|v| ymemo_core::export::Export::of(v))?;
+        export.write_to(std::io::BufWriter::new(file))
+    }
+    #[cfg(not(unix))]
+    anyhow::bail!("no descriptor {fd} on this system")
 }
 
 /// Photo bytes. Errors while the blob has not synced yet; draw a placeholder instead.
@@ -1987,6 +1997,30 @@ mod tests {
         assert_eq!(removed(), 0);
 
         vault_close().unwrap();
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Written to the descriptor the phone's file picker gave, which is closed after.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_goes_to_the_picked_file() {
+        use std::os::fd::IntoRawFd;
+        let _guard = lock_vault_for_test();
+        let base = std::env::temp_dir().join(format!("ymemo-ffi-zip-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        vault_open(
+            base.join("vault").to_string_lossy().into(),
+            base.join("cache.db").to_string_lossy().into(),
+            "pw".into(),
+        )
+        .unwrap();
+        let zip = base.join("out.zip");
+        export_markdown_zip(std::fs::File::create(&zip).unwrap().into_raw_fd()).unwrap();
+        assert_eq!(std::fs::read(&zip).unwrap()[..4], *b"PK\x05\x06", "an empty vault's zip");
+
+        vault_close().unwrap();
+        let fd = std::fs::File::create(&zip).unwrap().into_raw_fd();
+        assert!(export_markdown_zip(fd).is_err());
         std::fs::remove_dir_all(&base).ok();
     }
 

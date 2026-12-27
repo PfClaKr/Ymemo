@@ -542,11 +542,12 @@ fn wire__crate__api__export_markdown_zip_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_fd = <i32>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || {
-                        let output_ok = crate::api::export_markdown_zip()?;
+                        let output_ok = crate::api::export_markdown_zip(api_fd)?;
                         Ok(output_ok)
                     })(),
                 )

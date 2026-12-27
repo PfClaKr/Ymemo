@@ -349,6 +349,11 @@ impl Vault {
         self.blobs.get(hash)
     }
 
+    /// The photos on their own, for reading them away from the vault.
+    pub(crate) fn blobs(&self) -> crate::blob::BlobStore {
+        self.blobs.clone()
+    }
+
     /// Whether the photo has arrived on this device.
     pub fn has_blob(&self, hash: &str) -> bool {
         self.blobs.has(hash)

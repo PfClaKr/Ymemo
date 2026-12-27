@@ -262,17 +262,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   /// Every memo as a zip of Markdown files, through the system's own "save as". The zip is
-  /// plaintext and exists only in memory until the user names a place for it.
+  /// plaintext, and is written nowhere but the place the user names.
   Future<void> _export() async {
     final s = widget.strings;
     try {
-      final zip = await exportMarkdownZip();
       final now = DateTime.now();
       String two(int n) => n.toString().padLeft(2, '0');
-      final ok = await host.saveAs(
+      final ok = await host.createFile(
         name: 'Ymemo-${now.year}-${two(now.month)}-${two(now.day)}.zip',
         mime: 'application/zip',
-        bytes: zip,
+        write: (fd) => exportMarkdownZip(fd: fd),
       );
       if (!mounted || ok == null) return;
       _say(ok ? s.exported : s.exportFailed);

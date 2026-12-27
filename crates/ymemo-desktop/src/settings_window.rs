@@ -356,15 +356,14 @@ fn wire_updates(ctx: &Ctx, ui: &Ui) {
 
 /// Writes every memo out as a zip of Markdown files, to a file the user picks.
 ///
-/// The zip is built here, on the UI thread, because that is where the vault lives; it is a
-/// copy of text and already-encrypted blobs decrypted once, which is quick. Only the dialog
-/// and the write go to a worker, for the same reason the photo dialogs do.
+/// The writing is read here, on the UI thread, because that is where the vault lives. The
+/// dialog, the photos and the write go to a worker.
 fn export_memos(ctx: &Ctx, weak: slint::Weak<SettingsWindow>) {
     touch(ctx);
-    let zip = {
+    let export = {
         let Some(v) = ctx.vault_ref() else { return };
-        match ymemo_core::export::markdown_zip(&v) {
-            Ok(zip) => zip,
+        match ymemo_core::export::Export::of(&v) {
+            Ok(export) => export,
             Err(e) => {
                 diag!("could not export the memos: {e}");
                 if let Some(w) = weak.upgrade() {
@@ -385,7 +384,10 @@ fn export_memos(ctx: &Ctx, weak: slint::Weak<SettingsWindow>) {
         else {
             return; // cancelled
         };
-        let status = match ymemo_core::fsutil::write_atomic(&path, &zip) {
+        let written = ymemo_core::fsutil::write_atomic_with(&path, |file| {
+            export.write_to(std::io::BufWriter::new(file))
+        });
+        let status = match written {
             Ok(()) => t!("msg.exported", path = path.display()),
             Err(e) => {
                 diag!("could not write the export: {e}");

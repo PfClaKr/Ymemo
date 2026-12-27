@@ -82,15 +82,15 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingAction: Map<String, String>? = null
 
     /**
-     * A photo waiting for the user to say where to put it, and the Dart call that is waiting
-     * to be told whether it landed.
-     *
-     * The system's own "save as" runs as a separate activity, so the bytes have to sit here
-     * across it. They are a copy of a memo's photo in memory for the length of one dialog —
-     * nothing is written until the user names a place — and are dropped either way.
+     * What to do with the place the user names, off the UI thread, and the Dart call waiting
+     * for its answer. The system's own "save as" runs as a separate activity, so a photo's
+     * bytes sit in here across it, and are dropped whichever way it goes.
      */
-    private var pendingSave: ByteArray? = null
+    private var pendingSave: ((Uri) -> Any)? = null
     private var pendingSaveResult: MethodChannel.Result? = null
+
+    /** The file Dart was last given to write; see [openForDart]. */
+    private var created: Uri? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -125,6 +125,16 @@ class MainActivity : FlutterFragmentActivity() {
                         call.argument<ByteArray>("bytes") ?: ByteArray(0),
                         result,
                     )
+                    "createFile" -> pickPlace(
+                        call.argument<String>("name") ?: "file",
+                        call.argument<String>("mime") ?: "",
+                        result,
+                        ::openForDart,
+                    )
+                    "discardFile" -> {
+                        discardCreated()
+                        result.success(null)
+                    }
                     "toJpeg" -> toJpeg(call.arguments as? ByteArray ?: ByteArray(0), result)
                     "shareText" -> result.success(
                         shareText(call.argument<String>("title") ?: "", call.argument<String>("text") ?: ""),
@@ -135,20 +145,29 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    /** Hands a photo to the system's own file picker: "save as", not "download". */
+    private fun saveAs(name: String, mime: String, bytes: ByteArray, result: MethodChannel.Result) =
+        pickPlace(name, mime, result) { uri -> if (writeTo(uri, bytes)) "saved" else "failed" }
+
     /**
-     * Hands a photo to the system's own file picker: "save as", not "download".
+     * Asks where a file should go, and answers with what [then] makes of the place.
      *
      * `ACTION_CREATE_DOCUMENT` is the whole of the permission story — the user names the
      * place, and the app writes to the one Uri they chose. Nothing is asked for, and nothing
      * outside that file is reachable.
      */
-    private fun saveAs(name: String, mime: String, bytes: ByteArray, result: MethodChannel.Result) {
+    private fun pickPlace(
+        name: String,
+        mime: String,
+        result: MethodChannel.Result,
+        then: (Uri) -> Any,
+    ) {
         if (pendingSaveResult != null) {
             // A second dialog would strand the first call, which Dart is still awaiting.
             result.success("failed")
             return
         }
-        pendingSave = bytes
+        pendingSave = then
         pendingSaveResult = result
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -165,25 +184,47 @@ class MainActivity : FlutterFragmentActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != SAVE_AS_REQUEST) return
         val uri = data?.data
-        val bytes = pendingSave
-        if (resultCode != RESULT_OK || uri == null || bytes == null) {
+        val save = pendingSave
+        if (resultCode != RESULT_OK || uri == null || save == null) {
             finishSave("cancelled")
             return
         }
         // Off the UI thread: the place picked may be a cloud drive, and a photo is megabytes.
         thread {
-            var begun = false
-            val written = runCatching {
-                // "wt": plain "w" need not cut a longer file that is being replaced.
-                contentResolver.openOutputStream(uri, "wt")?.use {
-                    begun = true
-                    it.write(bytes)
-                } != null
-            }.getOrDefault(false)
-            // Half a file would pass for a backup.
-            if (begun && !written) runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }
-            runOnUiThread { finishSave(if (written) "saved" else "failed") }
+            val outcome = save(uri)
+            runOnUiThread { finishSave(outcome) }
         }
+    }
+
+    private fun writeTo(uri: Uri, bytes: ByteArray): Boolean {
+        var begun = false
+        val written = runCatching {
+            // "wt": plain "w" need not cut a longer file that is being replaced.
+            contentResolver.openOutputStream(uri, "wt")?.use {
+                begun = true
+                it.write(bytes)
+            } != null
+        }.getOrDefault(false)
+        if (begun && !written) delete(uri)
+        return written
+    }
+
+    /** The file as a descriptor for the Rust side to write and close, or "failed". */
+    private fun openForDart(uri: Uri): Any = runCatching<Any> {
+        val fd = contentResolver.openFileDescriptor(uri, "wt")!!.detachFd()
+        created = uri
+        fd
+    }.getOrDefault("failed")
+
+    /** Half a file would pass for a backup. */
+    private fun discardCreated() {
+        val uri = created ?: return
+        created = null
+        thread { delete(uri) }
+    }
+
+    private fun delete(uri: Uri) {
+        runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }
     }
 
     /** Re-encodes a HEIC or AVIF picture, the right way up; null when it cannot be decoded. */
@@ -229,7 +270,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     /** Answers the waiting Dart call and lets go of the bytes, whichever way it went. */
-    private fun finishSave(outcome: String) {
+    private fun finishSave(outcome: Any) {
         pendingSave = null
         pendingSaveResult?.success(outcome)
         pendingSaveResult = null

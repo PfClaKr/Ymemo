@@ -14,19 +14,71 @@
 //! format simple enough that a dependency would be most of the code.
 
 use std::collections::{HashMap, HashSet};
+use std::io::{self, Write};
 
 use anyhow::Result;
 use ymemo_i18n::t;
 
+use crate::blob::BlobStore;
 use crate::vault::Vault;
 use crate::{group_children, Memo};
 
-/// The vault as a zip, ready to be written to a file of the user's choosing.
-///
-/// Everything sits under one top-level directory named after the vault, so unpacking it
-/// does not scatter memos across whatever folder it lands in. A photo whose blob has not
-/// arrived yet is left out rather than failing the whole export.
-pub fn markdown_zip(vault: &Vault) -> Result<Vec<u8>> {
+/// What an export is made of: the writing, and which photos go beside it. Those are read one at
+/// a time as it is written, on any thread; all at once they took as much memory as the vault.
+pub struct Export {
+    memos: Vec<MemoFile>,
+    blobs: BlobStore,
+}
+
+struct MemoFile {
+    /// The path in the zip, without `.md`.
+    path: String,
+    text: String,
+    modified: i64,
+    photos: Vec<PhotoFile>,
+}
+
+struct PhotoFile {
+    hash: String,
+    path: String,
+    /// The line in the memo's text that shows it.
+    link: String,
+}
+
+impl Export {
+    /// Everything sits under one top-level directory named after the vault, so unpacking it
+    /// does not scatter memos across whatever folder it lands in.
+    pub fn of(vault: &Vault) -> Result<Self> {
+        Ok(Self { memos: memo_files(vault)?, blobs: vault.blobs() })
+    }
+
+    /// Writes the zip. A photo whose blob has not arrived yet, or does not open, is left out
+    /// rather than failing the whole export.
+    pub fn write_to(&self, out: impl Write) -> Result<()> {
+        let mut zip = ZipWriter::new(out);
+        for memo in &self.memos {
+            let mut links = Vec::new();
+            for photo in &memo.photos {
+                let Ok(bytes) = self.blobs.get(&photo.hash) else { continue };
+                zip.add(&photo.path, &bytes, memo.modified)?;
+                links.push(photo.link.as_str());
+            }
+            let mut text = memo.text.clone();
+            if !links.is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push('\n');
+                text.push_str(&links.join("\n"));
+                text.push('\n');
+            }
+            zip.add(&format!("{}.md", memo.path), text.as_bytes(), memo.modified)?;
+        }
+        Ok(zip.finish()?)
+    }
+}
+
+fn memo_files(vault: &Vault) -> Result<Vec<MemoFile>> {
     let store = vault.store();
     let root = match safe_name(&vault.name()) {
         name if name.is_empty() => "Ymemo".to_string(),
@@ -55,33 +107,29 @@ pub fn markdown_zip(vault: &Vault) -> Result<Vec<u8>> {
         folder_path.entry(id).or_insert(path);
     }
 
-    let mut zip = ZipWriter::default();
+    let mut files = Vec::new();
     let mut memos = store.list()?;
     memos.sort_by(|a, b| a.order_key.cmp(&b.order_key).then_with(|| a.id.cmp(&b.id)));
     for memo in &memos {
         let dir = folder_path.get(&memo.group_id).unwrap_or(&root).clone();
         let base = unique(&mut taken, &dir, &memo_name(memo), ".md");
-        let mut text = full_text(memo);
-        let photos = store.attachments_of(&memo.id)?;
-        let mut links = Vec::new();
-        for (i, a) in photos.iter().enumerate() {
-            let Ok(bytes) = vault.attachment_bytes(&a.hash) else { continue };
+        let mut photos = Vec::new();
+        for (i, a) in store.attachments_of(&memo.id)?.into_iter().enumerate() {
+            if !vault.has_blob(&a.hash) {
+                continue;
+            }
             let ext = extension(&a.name, &a.mime);
             let file = unique(&mut taken, &dir, &format!("{base} {}", i + 1), &format!(".{ext}"));
-            zip.add(&format!("{dir}/{file}.{ext}"), &bytes, memo.updated_at);
-            links.push(format!("![{}](<{file}.{ext}>)", a.name.replace(['[', ']'], "")));
+            photos.push(PhotoFile {
+                path: format!("{dir}/{file}.{ext}"),
+                link: format!("![{}](<{file}.{ext}>)", a.name.replace(['[', ']'], "")),
+                hash: a.hash,
+            });
         }
-        if !links.is_empty() {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push('\n');
-            text.push_str(&links.join("\n"));
-            text.push('\n');
-        }
-        zip.add(&format!("{dir}/{base}.md"), text.as_bytes(), memo.updated_at);
+        let (path, text) = (format!("{dir}/{base}"), full_text(memo));
+        files.push(MemoFile { path, text, modified: memo.updated_at, photos });
     }
-    Ok(zip.finish())
+    Ok(files)
 }
 
 /// What goes in a memo's file. The title is the file's name; where that cannot say it all, it
@@ -172,23 +220,36 @@ fn extension(name: &str, mime: &str) -> String {
 
 /// A zip of stored (uncompressed) files. Names are UTF-8 and flagged as such, so Korean
 /// file names come out as written.
-#[derive(Default)]
-struct ZipWriter {
-    out: Vec<u8>,
+struct ZipWriter<W> {
+    out: W,
+    written: u64,
     central: Vec<u8>,
-    count: u16,
+    count: u64,
 }
 
-impl ZipWriter {
-    fn add(&mut self, path: &str, data: &[u8], modified_ms: i64) {
+impl<W: Write> ZipWriter<W> {
+    fn new(out: W) -> Self {
+        Self { out, written: 0, central: Vec::new(), count: 0 }
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.written += bytes.len() as u64;
+        self.out.write_all(bytes)
+    }
+
+    fn add(&mut self, path: &str, data: &[u8], modified_ms: i64) -> io::Result<()> {
         let name = path.as_bytes();
         let crc = crc32(data);
         let (time, date) = dos_time(modified_ms);
-        let offset = self.out.len() as u32;
-        let size = data.len() as u32;
-        // Version 2.0, bit 11 = UTF-8 names, method 0 = stored.
-        let common = |buf: &mut Vec<u8>| {
-            buf.extend_from_slice(&20u16.to_le_bytes());
+        let offset = self.written;
+        // Past 4 GB the offset does not fit its field and goes in an extra one (zip64).
+        let far = offset >= u32::MAX as u64;
+        let size = u32::try_from(data.len()).map_err(io::Error::other)?;
+        // Version 2.0 (4.5 for zip64), bit 11 = UTF-8 names, method 0 = stored.
+        let version = if far { 45u16 } else { 20 };
+        let common = |extra: u16| {
+            let mut buf = Vec::with_capacity(26);
+            buf.extend_from_slice(&version.to_le_bytes());
             buf.extend_from_slice(&0x0800u16.to_le_bytes());
             buf.extend_from_slice(&0u16.to_le_bytes());
             buf.extend_from_slice(&time.to_le_bytes());
@@ -197,44 +258,72 @@ impl ZipWriter {
             buf.extend_from_slice(&size.to_le_bytes());
             buf.extend_from_slice(&size.to_le_bytes());
             buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            buf.extend_from_slice(&0u16.to_le_bytes()); // extra field length
+            buf.extend_from_slice(&extra.to_le_bytes()); // extra field length
+            buf
         };
 
-        self.out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        common(&mut self.out);
-        self.out.extend_from_slice(name);
-        self.out.extend_from_slice(data);
+        self.put(&0x0403_4b50u32.to_le_bytes())?;
+        self.put(&common(0))?;
+        self.put(name)?;
+        self.put(data)?;
 
         self.central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-        // Made by: Unix (3), spec 2.0. With MS-DOS here, the unzip most Linux systems ship
+        // Made by: Unix (3). With MS-DOS here, the unzip most Linux systems ship
         // ignores the UTF-8 flag and runs the names through an OEM code page, so every Korean
         // file name came out garbled (measured with Ubuntu's unzip 6.0; bsdtar and Python
         // were fine). Unix also makes the external attributes a file mode.
-        self.central.extend_from_slice(&((3u16 << 8) | 20).to_le_bytes());
-        common(&mut self.central);
+        self.central.extend_from_slice(&((3u16 << 8) | version).to_le_bytes());
+        self.central.extend_from_slice(&common(if far { 12 } else { 0 }));
         self.central.extend_from_slice(&0u16.to_le_bytes()); // comment length
         self.central.extend_from_slice(&0u16.to_le_bytes()); // disk number
         self.central.extend_from_slice(&0u16.to_le_bytes()); // internal attributes
         self.central.extend_from_slice(&(0o100644u32 << 16).to_le_bytes()); // rw-r--r--
-        self.central.extend_from_slice(&offset.to_le_bytes());
+        self.central.extend_from_slice(&capped(offset).to_le_bytes());
         self.central.extend_from_slice(name);
+        if far {
+            self.central.extend_from_slice(&1u16.to_le_bytes()); // the zip64 field
+            self.central.extend_from_slice(&8u16.to_le_bytes());
+            self.central.extend_from_slice(&offset.to_le_bytes());
+        }
         self.count += 1;
+        Ok(())
     }
 
-    fn finish(mut self) -> Vec<u8> {
-        let central_offset = self.out.len() as u32;
-        let central_size = self.central.len() as u32;
-        self.out.append(&mut self.central);
-        self.out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-        self.out.extend_from_slice(&0u16.to_le_bytes()); // this disk
-        self.out.extend_from_slice(&0u16.to_le_bytes()); // disk with the directory
-        self.out.extend_from_slice(&self.count.to_le_bytes());
-        self.out.extend_from_slice(&self.count.to_le_bytes());
-        self.out.extend_from_slice(&central_size.to_le_bytes());
-        self.out.extend_from_slice(&central_offset.to_le_bytes());
-        self.out.extend_from_slice(&0u16.to_le_bytes()); // comment length
-        self.out
+    fn finish(mut self) -> io::Result<()> {
+        let offset = self.written;
+        let central = std::mem::take(&mut self.central);
+        let size = central.len() as u64;
+        self.put(&central)?;
+        let end = self.written;
+        if offset >= u32::MAX as u64 || size >= u32::MAX as u64 || self.count >= u16::MAX as u64 {
+            self.put(&0x0606_4b50u32.to_le_bytes())?;
+            self.put(&44u64.to_le_bytes())?; // the rest of this record
+            self.put(&((3u16 << 8) | 45).to_le_bytes())?;
+            self.put(&45u16.to_le_bytes())?;
+            self.put(&[0; 8])?; // this disk, disk with the directory
+            for n in [self.count, self.count, size, offset] {
+                self.put(&n.to_le_bytes())?;
+            }
+            self.put(&0x0706_4b50u32.to_le_bytes())?; // where that record is
+            self.put(&0u32.to_le_bytes())?;
+            self.put(&end.to_le_bytes())?;
+            self.put(&1u32.to_le_bytes())?;
+        }
+        let count = u16::try_from(self.count).unwrap_or(u16::MAX);
+        self.put(&0x0605_4b50u32.to_le_bytes())?;
+        self.put(&[0; 4])?; // this disk, disk with the directory
+        self.put(&count.to_le_bytes())?;
+        self.put(&count.to_le_bytes())?;
+        self.put(&capped(size).to_le_bytes())?;
+        self.put(&capped(offset).to_le_bytes())?;
+        self.put(&0u16.to_le_bytes())?; // comment length
+        self.out.flush()
     }
+}
+
+/// `n` for a field of the old format; all ones where it does not fit, for the zip64 one.
+fn capped(n: u64) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// MS-DOS time and date, in local time, as zip stores a file's modification time.
@@ -264,6 +353,12 @@ fn crc32(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn markdown_zip(vault: &Vault) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        Export::of(vault)?.write_to(&mut out)?;
+        Ok(out)
+    }
     use crate::{Group, Store};
 
     #[test]
@@ -280,6 +375,31 @@ mod tests {
         assert_eq!(safe_name("회의록"), "회의록");
         assert_eq!(safe_name(&"a".repeat(200)).len(), 80);
         assert_eq!(safe_name(&"가".repeat(200)).len(), 198);
+    }
+
+    /// Read back by another program where there is one: ours would share its mistakes. Not on
+    /// Windows, which writes the hole out.
+    #[cfg(unix)]
+    #[test]
+    fn past_four_gigabytes_and_65535_files_the_zip_still_opens() {
+        let path = std::env::temp_dir().join(format!("ymemo-zip64-{}.zip", uuid::Uuid::new_v4()));
+        let mut file = std::fs::File::create(&path).unwrap();
+        // The first file's data is a hole; only its place in the zip matters here.
+        let start = u32::MAX as u64 + 10;
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start)).unwrap();
+        let mut zip = ZipWriter::new(std::io::BufWriter::new(file));
+        zip.written = start;
+        for i in 0..70_000 {
+            zip.add(&format!("메모 {i}.md"), format!("{i}").as_bytes(), 0).unwrap();
+        }
+        zip.finish().unwrap();
+        let script = "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); \
+                      print(len(z.namelist()), z.read('메모 69999.md').decode())";
+        let read = std::process::Command::new("python3").args(["-c", script]).arg(&path).output();
+        std::fs::remove_file(&path).ok();
+        if let Ok(read) = read {
+            assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "70000 69999", "{read:?}");
+        }
     }
 
     #[test]

@@ -175,9 +175,10 @@ Future<FfiAttachment> attachmentAdd(
         heightPx: heightPx);
 
 /// Every memo as Markdown files in a zip, photos included; see `ymemo_core::export`.
-/// **Plaintext** — for the user's own "save as" and nothing else.
-Future<Uint8List> exportMarkdownZip() =>
-    RustLib.instance.api.crateApiExportMarkdownZip();
+/// **Plaintext** — for the user's own "save as" and nothing else. Written to `fd`, which is
+/// closed here: whole in memory, a vault with many photos was more than the phone allows.
+Future<void> exportMarkdownZip({required int fd}) =>
+    RustLib.instance.api.crateApiExportMarkdownZip(fd: fd);
 
 /// Photo bytes. Errors while the blob has not synced yet; draw a placeholder instead.
 Future<Uint8List> attachmentBytes({required String hash}) =>

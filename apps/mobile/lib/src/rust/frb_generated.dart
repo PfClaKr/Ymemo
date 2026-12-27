@@ -118,7 +118,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<String> crateApiDiagTail({required int maxBytes});
 
-  Future<Uint8List> crateApiExportMarkdownZip();
+  Future<void> crateApiExportMarkdownZip({required int fd});
 
   Future<FfiSettings> crateApiFfiSettingsDefault();
 
@@ -604,26 +604,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<Uint8List> crateApiExportMarkdownZip() {
+  Future<void> crateApiExportMarkdownZip({required int fd}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_i_32(fd, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 14, port: port_);
       },
       codec: SseCodec(
-        decodeSuccessData: sse_decode_list_prim_u_8_strict,
+        decodeSuccessData: sse_decode_unit,
         decodeErrorData: sse_decode_AnyhowException,
       ),
       constMeta: kCrateApiExportMarkdownZipConstMeta,
-      argValues: [],
+      argValues: [fd],
       apiImpl: this,
     ));
   }
 
   TaskConstMeta get kCrateApiExportMarkdownZipConstMeta => const TaskConstMeta(
         debugName: "export_markdown_zip",
-        argNames: [],
+        argNames: ["fd"],
       );
 
   @override
