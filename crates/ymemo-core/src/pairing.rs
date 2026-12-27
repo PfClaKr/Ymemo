@@ -42,16 +42,53 @@ impl PairingCode {
         format!("{PREFIX}{}", self.syncthing_device_id)
     }
 
-    /// Parses a code, whatever its case and spacing; a bare device ID without the prefix is
-    /// accepted too.
+    /// Parses a code, whatever its case, spacing and dashes; a bare device ID without the
+    /// prefix is accepted too. The id comes back spelled the way Syncthing spells it, because
+    /// it is compared as text with the ids Syncthing lists.
     pub fn decode(s: &str) -> Result<Self> {
         let typed: String = s.split_whitespace().collect::<String>().to_ascii_uppercase();
         let id = typed.strip_prefix(PREFIX).unwrap_or(&typed);
-        if id.len() < 7 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            bail!(t!("core.bad_pairing_code"));
+        match spelled_out(id) {
+            Some(id) => Ok(Self::new(id)),
+            None => bail!(t!("core.bad_pairing_code")),
         }
-        Ok(Self::new(id))
     }
+}
+
+/// Base32, the alphabet of a device id.
+const ID_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/// A device id as Syncthing writes it, eight dashed groups of seven, or `None` if a character
+/// is missing or wrong. Like Syncthing, reads 0, 1 and 8 as the letters they get mistaken for.
+fn spelled_out(id: &str) -> Option<String> {
+    let id: String = id
+        .chars()
+        .filter(|c| *c != '-')
+        .map(|c| match c {
+            '0' => 'O',
+            '1' => 'I',
+            '8' => 'B',
+            c => c,
+        })
+        .collect();
+    let digits: Vec<usize> =
+        id.bytes().map(|b| ID_ALPHABET.iter().position(|d| *d == b)).collect::<Option<_>>()?;
+    if digits.len() != 56 || !digits.chunks(14).all(|c| check_digit(&c[..13]) == c[13]) {
+        return None;
+    }
+    let groups: Vec<&str> = (0..8).map(|i| &id[i * 7..(i + 1) * 7]).collect();
+    Some(groups.join("-"))
+}
+
+/// The check digit Syncthing puts after every thirteen characters of an id (Luhn mod 32).
+fn check_digit(digits: &[usize]) -> usize {
+    let sum: usize = digits
+        .iter()
+        .enumerate()
+        .map(|(i, d)| d * (1 + i % 2))
+        .map(|n| n / 32 + n % 32)
+        .sum();
+    (32 - sum % 32) % 32
 }
 
 /// Domain separator, so this hash can never be confused with another use of the same ids.
@@ -132,7 +169,7 @@ mod tests {
 
     #[test]
     fn encode_decode_roundtrip() {
-        let code = PairingCode::new("MFZWI3D-BONSGYC-YLTMRWG-C43ENRQ-XGEZLTO-RUW4Z3V-KMXGG33-NMVGG2A");
+        let code = PairingCode::new("MFZWI3D-BONSGYC-YLTMRWG-C43ENR5-QXGZDMM-FZWI3DP-BONSGYY-LTMRWAD");
         let s = code.encode();
         assert!(s.starts_with("YMEMO1:"));
         assert_eq!(PairingCode::decode(&s).unwrap(), code);
@@ -140,8 +177,8 @@ mod tests {
 
     #[test]
     fn decode_accepts_raw_device_id() {
-        let decoded = PairingCode::decode("  mfzwi3d-bonsgyc  ").unwrap();
-        assert_eq!(decoded.syncthing_device_id, "MFZWI3D-BONSGYC");
+        let decoded = PairingCode::decode(&format!("  {}  ", ID_B.to_lowercase())).unwrap();
+        assert_eq!(decoded.syncthing_device_id, ID_B);
     }
 
     #[test]
@@ -149,14 +186,30 @@ mod tests {
         assert!(PairingCode::decode("").is_err());
         assert!(PairingCode::decode("YMEMO1:").is_err());
         assert!(PairingCode::decode("hello world!").is_err());
+        assert!(PairingCode::decode("helloworld").is_err());
+        assert!(PairingCode::decode("7QK2-M4XB").is_err(), "the check code, not the pairing code");
+    }
+
+    /// Cut short while copying, or with one character mistyped.
+    #[test]
+    fn decode_rejects_a_code_with_a_mistake_in_it() {
+        assert!(PairingCode::decode(&ID_B[..ID_B.len() - 1]).is_err());
+        assert!(PairingCode::decode(&format!("{ID_B}A")).is_err());
+        assert!(PairingCode::decode(&ID_B.replacen('W', "X", 1)).is_err());
     }
 
     // Typed by hand, or pasted from a message that wrapped it.
     #[test]
-    fn a_code_is_read_whatever_its_case_and_spacing() {
-        let want = PairingCode::new("ABCDEFG-HIJKLMN");
-        for typed in ["ymemo1:abcdefg-hijklmn", "YMEMO1: ABCDEFG-\n HIJKLMN", "Ymemo1:abcdefg-hijklmn "] {
-            assert_eq!(PairingCode::decode(typed).unwrap(), want, "{typed:?}");
+    fn a_code_is_read_whatever_its_case_spacing_and_dashes() {
+        let want = PairingCode::new(ID_B);
+        let (head, tail) = ID_B.split_at(20);
+        for typed in [
+            format!("ymemo1:{}", ID_B.to_lowercase()),
+            format!("YMEMO1: {head}\n {tail}"),
+            ID_B.replace('-', ""),
+            ID_B.replace('-', " "),
+        ] {
+            assert_eq!(PairingCode::decode(&typed).unwrap(), want, "{typed:?}");
         }
     }
 }
