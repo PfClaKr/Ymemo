@@ -623,7 +623,8 @@ fn holds(text: &str, needle: &str) -> bool {
 /// [`holds`], spaces as they are. Lower-casing a copy of every memo for each key typed is only
 /// for needles like "é", whose case is not one bit.
 fn holds_as_is(text: &str, needle: &str) -> bool {
-    if needle.chars().any(|c| !c.is_ascii() && (c.is_lowercase() || c.is_uppercase())) {
+    // The dot is what "İ" leaves behind when it is lower-cased.
+    if needle.chars().any(|c| !c.is_ascii() && (c.is_lowercase() || c.is_uppercase() || c == '\u{307}')) {
         return text.to_lowercase().contains(needle);
     }
     if !needle.contains(|c: char| c.is_ascii_alphabetic()) {
@@ -912,6 +913,7 @@ mod tests {
             ("금요일 API 배포", "api 배"),
             ("Un CAFÉ", "café"),
             ("3 * 4", "3 *"),
+            ("İstanbul", "i\u{307}stanbul"),
         ] {
             assert!(holds(text, needle), "{text} / {needle}");
         }
