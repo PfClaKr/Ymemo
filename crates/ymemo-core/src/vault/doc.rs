@@ -2,8 +2,33 @@
 //! fallbacks for fields older changes never wrote.
 
 use anyhow::{bail, Result};
-use automerge::{transaction::Transactable, AutoCommit, ObjId, ObjType, ReadDoc, ScalarValue, Value, ROOT};
+use automerge::{
+    transaction::Transactable, AutoCommit, AutomergeError, Change, ObjId, ObjType, ReadDoc, ScalarValue,
+    Value, ROOT,
+};
 use ymemo_i18n::t;
+
+/// How many operations, about one per character, go in at a time; see [`merge_changes`].
+const MERGE_AT_ONCE: usize = 16_384;
+
+/// Merges `changes` in. Automerge notes every character for a diff nobody asks for and keeps the
+/// notes, 150 MB on 3,000 memos (measured), so they are dropped after each part.
+pub(super) fn merge_changes(doc: &mut AutoCommit, changes: Vec<Change>) -> Result<(), AutomergeError> {
+    let mut rest = changes.into_iter().peekable();
+    while rest.peek().is_some() {
+        let mut room = MERGE_AT_ONCE;
+        let part: Vec<Change> = std::iter::from_fn(|| {
+            let next = rest.next_if(|_| room > 0)?;
+            room = room.saturating_sub(next.len().max(1));
+            Some(next)
+        })
+        .collect();
+        let merged = doc.apply_changes(part);
+        doc.reset_diff_cursor();
+        merged?;
+    }
+    Ok(())
+}
 
 /// Every map standing at `ROOT.key`, the winning one first. Two devices that each create the
 /// map before their first sync leave two, and reading only the winner hides everything the

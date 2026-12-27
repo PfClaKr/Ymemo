@@ -30,6 +30,15 @@ pub use groups::{group_children, is_descendant};
 pub use model::*;
 pub use store::Store;
 
+/// Hands freed memory back to the system after work that needed far more than it keeps. glibc
+/// holds on to it: 160 MB where 30 were in use, after opening a vault of 12,000 memos.
+pub fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// Current time in Unix epoch millis; public so FFI callers share the same clock.
 pub fn now_millis() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};

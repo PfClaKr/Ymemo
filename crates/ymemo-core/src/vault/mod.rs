@@ -62,7 +62,7 @@ pub use photos::RemovedPhoto;
 use header::{
     heal_divergent_log, read_header, to_hex, unlock_header, verify_key, write_header, VaultHeader,
 };
-use doc::{get_str_or, non_empty};
+use doc::{get_str_or, merge_changes, non_empty};
 pub(crate) use body::read as read_body;
 pub(crate) use doc::root_maps;
 
@@ -244,6 +244,7 @@ impl Vault {
         vault.load_snapshot();
         vault.rebuild()?;
         vault.save_snapshot_if_due();
+        crate::give_back_memory();
         Ok(vault)
     }
 
@@ -298,7 +299,7 @@ impl Vault {
             // A log that could not be read just now (a virus scanner holding it, say) must not
             // take its memos off the screen. Add to what is here, and leave `built_from` as it
             // was so the next tick reads again.
-            if let Err(e) = self.doc.apply_changes(forks::without_forks(changes)) {
+            if let Err(e) = merge_changes(&mut self.doc, forks::without_forks(changes)) {
                 crate::diag!("could not merge what was readable, waiting for the rest: {e}");
                 return Ok(false);
             }
@@ -313,7 +314,7 @@ impl Vault {
         let changes = forks::without_forks(changes);
         let position = position.filter(|_| changes.len() == read);
         let mut doc = AutoCommit::new();
-        doc.apply_changes(changes)?;
+        merge_changes(&mut doc, changes)?;
         // actor = device_id, so later local changes continue our own actor sequence.
         doc.set_actor(actor);
         let applied = doc.get_last_local_change().map_or(0, |c| c.seq());
