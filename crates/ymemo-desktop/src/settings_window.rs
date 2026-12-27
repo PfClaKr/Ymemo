@@ -385,7 +385,7 @@ fn export_memos(ctx: &Ctx, weak: slint::Weak<SettingsWindow>) {
         else {
             return; // cancelled
         };
-        let status = match std::fs::write(&path, &zip) {
+        let status = match ymemo_core::fsutil::write_atomic(&path, &zip) {
             Ok(()) => t!("msg.exported", path = path.display()),
             Err(e) => {
                 diag!("could not write the export: {e}");

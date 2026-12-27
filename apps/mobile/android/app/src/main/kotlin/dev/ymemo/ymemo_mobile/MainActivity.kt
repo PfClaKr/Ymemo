@@ -11,6 +11,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.view.WindowManager
 import dev.ymemo.ymemo_mobile.widget.Launch
 import dev.ymemo.ymemo_mobile.widget.WidgetStore
@@ -171,9 +172,16 @@ class MainActivity : FlutterFragmentActivity() {
         }
         // Off the UI thread: the place picked may be a cloud drive, and a photo is megabytes.
         thread {
+            var begun = false
             val written = runCatching {
-                contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+                // "wt": plain "w" need not cut a longer file that is being replaced.
+                contentResolver.openOutputStream(uri, "wt")?.use {
+                    begun = true
+                    it.write(bytes)
+                } != null
             }.getOrDefault(false)
+            // Half a file would pass for a backup.
+            if (begun && !written) runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }
             runOnUiThread { finishSave(if (written) "saved" else "failed") }
         }
     }

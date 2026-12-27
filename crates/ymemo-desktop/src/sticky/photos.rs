@@ -434,7 +434,7 @@ pub(super) fn save_photo(ctx: &Ctx, photo_id: &str, title: String, saving: Arc<A
             .set_title(&title)
             .set_file_name(if name.is_empty() { "photo.png" } else { &name })
             .save_file();
-        let failed = chosen.and_then(|path| std::fs::write(&path, &bytes).err());
+        let failed = chosen.and_then(|path| ymemo_core::fsutil::write_atomic(&path, &bytes).err());
         let _ = slint::invoke_from_event_loop(move || {
             saving.store(false, Ordering::SeqCst);
             let Some(e) = failed else { return };
