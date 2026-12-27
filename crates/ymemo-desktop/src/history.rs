@@ -29,12 +29,16 @@ pub(crate) fn wire(ctx: &Ctx, win: &HistoryWindow, subject: &Subject) {
         });
     }
     {
-        let weak = win.as_weak();
-        win.on_close_requested(move || {
+        // Closed for good, by the window manager too: the versions are the memo once for each
+        // save, and stayed in memory until the vault was locked.
+        let (weak, open) = (win.as_weak(), subject.clone());
+        let shut = move || {
             if let Some(w) = weak.upgrade() {
-                let _ = w.hide();
+                close(&w, &open);
             }
-        });
+        };
+        win.on_close_requested(shut.clone());
+        crate::window::on_wm_close(win.window(), shut);
     }
     {
         let ctx = ctx.clone();
@@ -116,14 +120,15 @@ pub(crate) fn show(
     present_dialog(win, (560.0, 480.0), from);
 }
 
-/// Closes the window and drops every version in it, for a vault that has been locked: they
-/// are the memo's text, and hidden is not gone.
+/// Closes the window and drops every version in it: they are the memo's text, and hidden is
+/// not gone.
 pub(crate) fn close(win: &HistoryWindow, subject: &Subject) {
     subject.borrow_mut().take();
     win.set_revisions(ModelRc::default());
     win.set_preview_blocks(ModelRc::default());
     win.set_subject(SharedString::new());
     let _ = win.hide();
+    ymemo_core::give_back_memory();
 }
 
 /// Writes the open window's rows again, for a language that has just changed.
