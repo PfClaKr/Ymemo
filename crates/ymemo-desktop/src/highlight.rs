@@ -45,6 +45,8 @@ struct Syntax {
     block_comment: Option<(&'static str, &'static str)>,
     /// Characters that open and close a string.
     quotes: &'static [char],
+    /// What opens, and closes, a string that can span lines. Looked for before `quotes`.
+    long_quotes: &'static [&'static str],
     keywords: &'static [&'static str],
     /// Markup: the word after a `<` or `</` is the name of a tag, and reads as one. A tag
     /// name is not a word from a fixed list, so this is a rule rather than a keyword set.
@@ -65,6 +67,36 @@ const CISH: &[&str] = &[
     "for", "if", "import", "int", "long", "namespace", "new", "null", "package", "private",
     "protected", "public", "return", "static", "struct", "switch", "template", "this", "throw",
     "true", "try", "typedef", "union", "unsigned", "void", "while",
+];
+const JAVAISH: &[&str] = &[
+    "abstract", "boolean", "break", "byte", "case", "catch", "char", "class", "const",
+    "continue", "default", "do", "double", "else", "enum", "extends", "false", "final",
+    "finally", "float", "for", "foreach", "if", "implements", "import", "in", "instanceof",
+    "int", "interface", "internal", "is", "long", "namespace", "new", "null", "out", "override",
+    "package", "private", "protected", "public", "readonly", "record", "return", "sealed",
+    "short", "static", "string", "super", "switch", "synchronized", "this", "throw", "throws",
+    "true", "try", "using", "var", "virtual", "void", "volatile", "while", "yield",
+];
+const GOISH: &[&str] = &[
+    "any", "bool", "break", "byte", "case", "chan", "const", "continue", "default", "defer",
+    "else", "error", "fallthrough", "false", "float64", "for", "func", "go", "goto", "if",
+    "import", "int", "int64", "interface", "iota", "map", "nil", "package", "range", "return",
+    "rune", "select", "string", "struct", "switch", "true", "type", "var",
+];
+const KOTLINISH: &[&str] = &[
+    "as", "break", "by", "catch", "class", "companion", "constructor", "continue", "data", "do",
+    "else", "enum", "false", "finally", "for", "fun", "if", "import", "in", "init", "interface",
+    "internal", "is", "lateinit", "null", "object", "open", "override", "package", "private",
+    "protected", "public", "return", "sealed", "super", "suspend", "this", "throw", "true",
+    "try", "typealias", "val", "var", "when", "while",
+];
+const SWIFTISH: &[&str] = &[
+    "as", "associatedtype", "async", "await", "break", "case", "catch", "class", "continue",
+    "default", "defer", "do", "else", "enum", "extension", "false", "fileprivate", "final",
+    "for", "func", "guard", "if", "import", "in", "init", "inout", "internal", "is", "lazy",
+    "let", "mutating", "nil", "override", "private", "protocol", "public", "repeat", "return",
+    "self", "Self", "some", "static", "struct", "subscript", "super", "switch", "throw",
+    "throws", "true", "try", "typealias", "var", "weak", "where", "while",
 ];
 const JSISH: &[&str] = &[
     "async", "await", "break", "case", "catch", "class", "const", "continue", "default",
@@ -117,11 +149,13 @@ fn syntax(lang: &str) -> Option<Syntax> {
     let (line_comment, block_comment, quotes, keywords, tags): Rules =
         match lang.trim().to_ascii_lowercase().as_str() {
         "rust" | "rs" => (&["//"], Some(("/*", "*/")), &['"'], RUSTISH, false),
-        "c" | "cpp" | "c++" | "java" | "kotlin" | "kt" | "cs" | "go" | "swift" => {
-            (&["//"], Some(("/*", "*/")), &['"', '\''], CISH, false)
-        }
+        "c" | "cpp" | "c++" => (&["//"], Some(("/*", "*/")), &['"', '\''], CISH, false),
+        "java" | "cs" => (&["//"], Some(("/*", "*/")), &['"', '\''], JAVAISH, false),
+        "go" => (&["//"], Some(("/*", "*/")), &['"', '\''], GOISH, false),
+        "kotlin" | "kt" => (&["//"], Some(("/*", "*/")), &['"', '\''], KOTLINISH, false),
+        "swift" => (&["//"], Some(("/*", "*/")), &['"'], SWIFTISH, false),
         "js" | "javascript" | "ts" | "typescript" | "jsx" | "tsx" => {
-            (&["//"], Some(("/*", "*/")), &['"', '\'', '`'], JSISH, false)
+            (&["//"], Some(("/*", "*/")), &['"', '\''], JSISH, false)
         }
         "dart" => (&["//"], Some(("/*", "*/")), &['"', '\''], DARTISH, false),
         "py" | "python" => (&["#"], None, &['"', '\''], PYISH, false),
@@ -139,7 +173,13 @@ fn syntax(lang: &str) -> Option<Syntax> {
         _ => return None,
     };
     let hash_anywhere = matches!(lang.trim().to_ascii_lowercase().as_str(), "py" | "python");
-    Some(Syntax { line_comment, block_comment, quotes, keywords, tags, hash_anywhere })
+    let long_quotes: &[&str] = match lang.trim().to_ascii_lowercase().as_str() {
+        "js" | "javascript" | "ts" | "typescript" | "jsx" | "tsx" | "go" => &["`"],
+        "py" | "python" | "dart" | "toml" => &["\"\"\"", "'''"],
+        "java" | "cs" | "kotlin" | "kt" | "swift" => &["\"\"\""],
+        _ => &[],
+    };
+    Some(Syntax { line_comment, block_comment, quotes, long_quotes, keywords, tags, hash_anywhere })
 }
 
 /// Splits code into coloured lines. `lang` is whatever followed the opening fence.
@@ -150,10 +190,10 @@ pub(crate) fn lines(code: &str, lang: &str) -> Vec<CodeLine> {
     let Some(syntax) = syntax(lang) else {
         return Vec::new();
     };
-    let mut in_block = false;
+    let mut open = None;
     code.lines()
         .map(|line| {
-            let mut runs = scan(line, &syntax, &mut in_block);
+            let mut runs = scan(line, &syntax, &mut open);
             // A line with no text in it is drawn no height at all, and blank lines went missing.
             if runs.is_empty() {
                 runs.push((" ", Kind::Plain));
@@ -172,9 +212,12 @@ pub(crate) fn lines(code: &str, lang: &str) -> Vec<CodeLine> {
         .collect()
 }
 
-/// One line, as runs of text and what each run is. `in_block` carries a block comment across
-/// lines and is updated.
-fn scan<'a>(line: &'a str, syntax: &Syntax, in_block: &mut bool) -> Vec<(&'a str, Kind)> {
+/// What a line ended inside of, a block comment or a long string: what closes it, and which.
+type Open = Option<(&'static str, Kind)>;
+
+/// One line, as runs of text and what each run is. `open` carries a block comment or a long
+/// string across lines and is updated.
+fn scan<'a>(line: &'a str, syntax: &Syntax, open: &mut Open) -> Vec<(&'a str, Kind)> {
     let mut out: Vec<(&str, Kind)> = Vec::new();
     let mut i = 0;
     let mut plain_from = 0;
@@ -193,30 +236,24 @@ fn scan<'a>(line: &'a str, syntax: &Syntax, in_block: &mut bool) -> Vec<(&'a str
         }
         let rest = &line[i..];
 
-        if *in_block {
-            let (_, close) = syntax.block_comment.expect("only set inside a block comment");
-            let end = rest.find(close).map(|p| i + p + close.len()).unwrap_or(line.len());
-            out.push((&line[i..end], Kind::Comment));
-            *in_block = end == line.len() && !rest.contains(close);
+        let long = syntax.long_quotes.iter().map(|q| (*q, *q, Kind::String));
+        let starting = syntax.block_comment.map(|(a, b)| (a, b, Kind::Comment)).into_iter().chain(long);
+        let started = match *open {
+            Some((close, kind)) => Some((0, close, kind)),
+            None => {
+                let mut starting = starting.filter(|(opens, ..)| rest.starts_with(opens));
+                starting.next().map(|(opens, close, kind)| (opens.len(), close, kind))
+            }
+        };
+        if let Some((from, close, kind)) = started {
+            flush(&mut out, line, plain_from, i);
+            let closed = closes_at(&rest[from..], close, kind == Kind::String);
+            let end = closed.map_or(line.len(), |at| i + from + at + close.len());
+            out.push((&line[i..end], kind));
+            *open = closed.is_none().then_some((close, kind));
             i = end;
             plain_from = i;
             continue;
-        }
-
-        if let Some((open, close)) = syntax.block_comment {
-            if rest.starts_with(open) {
-                flush(&mut out, line, plain_from, i);
-                let after_open = rest.strip_prefix(open).unwrap_or_default();
-                let end = after_open
-                    .find(close)
-                    .map(|p| i + open.len() + p + close.len())
-                    .unwrap_or(line.len());
-                out.push((&line[i..end], Kind::Comment));
-                *in_block = end == line.len() && !after_open.contains(close);
-                i = end;
-                plain_from = i;
-                continue;
-            }
         }
 
         // Only Python reads a `#` inside a word as the start of a comment.
@@ -277,6 +314,20 @@ fn scan<'a>(line: &'a str, syntax: &Syntax, in_block: &mut bool) -> Vec<(&'a str
     out
 }
 
+/// Where `close` is in `text`; in a string, not counting one behind a backslash.
+fn closes_at(text: &str, close: &str, escapes: bool) -> Option<usize> {
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        if text[at..].starts_with(close) {
+            return Some(at);
+        }
+        if escapes && c == '\\' {
+            chars.next();
+        }
+    }
+    None
+}
+
 /// Where the string opened at `start` ends, past its closing quote; the end of the line when
 /// it never closes, which is what an unfinished string looks like while it is being typed.
 fn string_end(line: &str, start: usize, quote: char) -> usize {
@@ -322,8 +373,7 @@ mod tests {
     /// The runs of one line, as (text, kind).
     fn runs<'a>(line: &'a str, lang: &str) -> Vec<(&'a str, Kind)> {
         let syntax = syntax(lang).expect("a language this build knows");
-        let mut in_block = false;
-        scan(line, &syntax, &mut in_block)
+        scan(line, &syntax, &mut None)
     }
 
     #[test]
@@ -390,13 +440,43 @@ mod tests {
     #[test]
     fn a_block_comment_runs_past_the_end_of_a_line() {
         let syntax = syntax("rust").unwrap();
-        let mut in_block = false;
-        let first = scan("code /* start", &syntax, &mut in_block);
-        assert!(in_block, "the comment is still open");
+        let mut open = None;
+        let first = scan("code /* start", &syntax, &mut open);
+        assert!(open.is_some(), "the comment is still open");
         assert!(first.contains(&("/* start", Kind::Comment)));
-        let second = scan("still comment */ code", &syntax, &mut in_block);
-        assert!(!in_block, "and closes on the next line");
+        let second = scan("still comment */ code", &syntax, &mut open);
+        assert!(open.is_none(), "and closes on the next line");
         assert!(second.contains(&("still comment */", Kind::Comment)));
+    }
+
+    /// From its second line on, a long string was read as code. Same cases as the phone's test.
+    #[test]
+    fn a_long_string_runs_past_the_end_of_a_line() {
+        let strings = |code: &str, lang: &str| -> Vec<String> {
+            let (syntax, mut open) = (syntax(lang).unwrap(), None);
+            let runs = code.lines().flat_map(|l| scan(l, &syntax, &mut open)).collect::<Vec<_>>();
+            assert_eq!(runs.iter().map(|r| r.0).collect::<String>(), code.replace('\n', ""));
+            runs.into_iter().filter(|r| r.1 == Kind::String).map(|r| r.0.to_string()).collect()
+        };
+        assert_eq!(strings("x = \"\"\"for\nif it's\"\"\" + 'a'", "python"), ["\"\"\"for", "if it's\"\"\"", "'a'"]);
+        assert_eq!(strings("f(`a \\` b\nreturn`)", "js"), ["`a \\` b", "return`"]);
+        assert_eq!(strings("a = ''\nif b", "python"), ["''"]);
+        assert_eq!(strings("`한글\n끝`; `x`", "go"), ["`한글", "끝`", "`x`"]);
+    }
+
+    /// Go, Kotlin and Swift were read with C's words, which do not have the ones they start
+    /// a line with.
+    #[test]
+    fn each_language_has_its_own_words() {
+        for (line, lang, words) in [
+            ("func main() { var x int }", "go", vec!["func", "var", "int"]),
+            ("fun main() { val x = when (y) {} }", "kt", vec!["fun", "val", "when"]),
+            ("guard let x = y else { return nil }", "swift", vec!["guard", "let", "else", "return", "nil"]),
+            ("public interface A { boolean b(); }", "java", vec!["public", "interface", "boolean"]),
+        ] {
+            let got: Vec<_> = runs(line, lang).into_iter().filter(|r| r.1 == Kind::Keyword).map(|r| r.0).collect();
+            assert_eq!(got, words, "{lang}");
+        }
     }
 
     /// Markup has no keyword list: what reads as a tag is whatever follows a `<`.

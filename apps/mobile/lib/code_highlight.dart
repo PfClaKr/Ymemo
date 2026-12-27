@@ -40,6 +40,7 @@ class _Syntax {
     required this.lineComment,
     required this.blockComment,
     required this.quotes,
+    this.longQuotes = const [],
     required this.keywords,
     this.tags = false,
     this.hashAnywhere = false,
@@ -47,6 +48,9 @@ class _Syntax {
   final List<String> lineComment;
   final List<String>? blockComment; // [open, close]
   final List<String> quotes;
+
+  /// What opens, and closes, a string that can span lines. Looked for before [quotes].
+  final List<String> longQuotes;
   final Set<String> keywords;
 
   /// Markup: the word after a `<` or `</` is the name of a tag, and reads as one. A tag name
@@ -69,6 +73,36 @@ const _cish = {
   'for', 'if', 'import', 'int', 'long', 'namespace', 'new', 'null', 'package', 'private',
   'protected', 'public', 'return', 'static', 'struct', 'switch', 'template', 'this', 'throw',
   'true', 'try', 'typedef', 'union', 'unsigned', 'void', 'while',
+};
+const _javaish = {
+  'abstract', 'boolean', 'break', 'byte', 'case', 'catch', 'char', 'class', 'const', 'continue',
+  'default', 'do', 'double', 'else', 'enum', 'extends', 'false', 'final', 'finally', 'float',
+  'for', 'foreach', 'if', 'implements', 'import', 'in', 'instanceof', 'int', 'interface',
+  'internal', 'is', 'long', 'namespace', 'new', 'null', 'out', 'override', 'package', 'private',
+  'protected', 'public', 'readonly', 'record', 'return', 'sealed', 'short', 'static', 'string',
+  'super', 'switch', 'synchronized', 'this', 'throw', 'throws', 'true', 'try', 'using', 'var',
+  'virtual', 'void', 'volatile', 'while', 'yield',
+};
+const _goish = {
+  'any', 'bool', 'break', 'byte', 'case', 'chan', 'const', 'continue', 'default', 'defer',
+  'else', 'error', 'fallthrough', 'false', 'float64', 'for', 'func', 'go', 'goto', 'if',
+  'import', 'int', 'int64', 'interface', 'iota', 'map', 'nil', 'package', 'range', 'return',
+  'rune', 'select', 'string', 'struct', 'switch', 'true', 'type', 'var',
+};
+const _kotlinish = {
+  'as', 'break', 'by', 'catch', 'class', 'companion', 'constructor', 'continue', 'data', 'do',
+  'else', 'enum', 'false', 'finally', 'for', 'fun', 'if', 'import', 'in', 'init', 'interface',
+  'internal', 'is', 'lateinit', 'null', 'object', 'open', 'override', 'package', 'private',
+  'protected', 'public', 'return', 'sealed', 'super', 'suspend', 'this', 'throw', 'true', 'try',
+  'typealias', 'val', 'var', 'when', 'while',
+};
+const _swiftish = {
+  'as', 'associatedtype', 'async', 'await', 'break', 'case', 'catch', 'class', 'continue',
+  'default', 'defer', 'do', 'else', 'enum', 'extension', 'false', 'fileprivate', 'final', 'for',
+  'func', 'guard', 'if', 'import', 'in', 'init', 'inout', 'internal', 'is', 'lazy', 'let',
+  'mutating', 'nil', 'override', 'private', 'protocol', 'public', 'repeat', 'return', 'self',
+  'Self', 'some', 'static', 'struct', 'subscript', 'super', 'switch', 'throw', 'throws', 'true',
+  'try', 'typealias', 'var', 'weak', 'where', 'while',
 };
 const _jsish = {
   'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'default',
@@ -114,17 +148,41 @@ _Syntax? _syntaxFor(String lang) {
     case 'c':
     case 'cpp':
     case 'c++':
-    case 'java':
-    case 'kotlin':
-    case 'kt':
-    case 'cs':
-    case 'go':
-    case 'swift':
       return const _Syntax(
           lineComment: ['//'],
           blockComment: ['/*', '*/'],
           quotes: ['"', "'"],
           keywords: _cish);
+    case 'java':
+    case 'cs':
+      return const _Syntax(
+          lineComment: ['//'],
+          blockComment: ['/*', '*/'],
+          quotes: ['"', "'"],
+          longQuotes: ['"""'],
+          keywords: _javaish);
+    case 'go':
+      return const _Syntax(
+          lineComment: ['//'],
+          blockComment: ['/*', '*/'],
+          quotes: ['"', "'"],
+          longQuotes: ['`'],
+          keywords: _goish);
+    case 'kotlin':
+    case 'kt':
+      return const _Syntax(
+          lineComment: ['//'],
+          blockComment: ['/*', '*/'],
+          quotes: ['"', "'"],
+          longQuotes: ['"""'],
+          keywords: _kotlinish);
+    case 'swift':
+      return const _Syntax(
+          lineComment: ['//'],
+          blockComment: ['/*', '*/'],
+          quotes: ['"'],
+          longQuotes: ['"""'],
+          keywords: _swiftish);
     case 'js':
     case 'javascript':
     case 'ts':
@@ -134,13 +192,15 @@ _Syntax? _syntaxFor(String lang) {
       return const _Syntax(
           lineComment: ['//'],
           blockComment: ['/*', '*/'],
-          quotes: ['"', "'", '`'],
+          quotes: ['"', "'"],
+          longQuotes: ['`'],
           keywords: _jsish);
     case 'dart':
       return const _Syntax(
           lineComment: ['//'],
           blockComment: ['/*', '*/'],
           quotes: ['"', "'"],
+          longQuotes: ['"""', "'''"],
           keywords: _dartish);
     case 'py':
     case 'python':
@@ -148,6 +208,7 @@ _Syntax? _syntaxFor(String lang) {
           lineComment: ['#'],
           blockComment: null,
           quotes: ['"', "'"],
+          longQuotes: ['"""', "'''"],
           keywords: _pyish,
           hashAnywhere: true);
     case 'sh':
@@ -167,12 +228,18 @@ _Syntax? _syntaxFor(String lang) {
           keywords: {'false', 'null', 'true'});
     case 'yaml':
     case 'yml':
-    case 'toml':
     case 'ini':
       return const _Syntax(
           lineComment: ['#'],
           blockComment: null,
           quotes: ['"', "'"],
+          keywords: {'false', 'true'});
+    case 'toml':
+      return const _Syntax(
+          lineComment: ['#'],
+          blockComment: null,
+          quotes: ['"', "'"],
+          longQuotes: ['"""', "'''"],
           keywords: {'false', 'true'});
     // Markup: the tag names carry the meaning, and there is no list of them to check
     // against — anything after a `<` is one.
@@ -203,11 +270,13 @@ _Syntax? _syntaxFor(String lang) {
 /// Whether a fence tag names a language this can colour.
 bool knownLanguage(String lang) => _syntaxFor(lang) != null;
 
-/// Carries a block comment from one line to the next.
+/// Carries a block comment or a long string from one line to the next.
 class CodeScanner {
   CodeScanner(String lang) : _syntax = _syntaxFor(lang);
   final _Syntax? _syntax;
-  bool _inBlock = false;
+
+  /// What the last line ended inside of: what closes it, and which it is.
+  (String, CodeKind)? _open;
 
   /// Whether this scanner colours anything at all.
   bool get colours => _syntax != null;
@@ -228,24 +297,29 @@ class CodeScanner {
 
     // Matched in place: a copy of the rest at every letter made one long line take seconds.
     while (i < line.length) {
-      if (_inBlock) {
-        final close = syntax.blockComment![1];
-        final at = line.indexOf(close, i);
-        final end = at < 0 ? line.length : at + close.length;
-        runs.add(CodeRun(end - i, CodeKind.comment));
-        _inBlock = at < 0;
-        i = end;
-        plainFrom = i;
-        continue;
+      var from = i;
+      var inside = _open;
+      if (inside == null) {
+        final block = syntax.blockComment;
+        if (block != null && line.startsWith(block[0], i)) {
+          inside = (block[1], CodeKind.comment);
+          from += block[0].length;
+        } else {
+          for (final quote in syntax.longQuotes) {
+            if (!line.startsWith(quote, i)) continue;
+            inside = (quote, CodeKind.string);
+            from += quote.length;
+            break;
+          }
+        }
       }
-
-      final block = syntax.blockComment;
-      if (block != null && line.startsWith(block[0], i)) {
+      if (inside != null) {
         flush(i);
-        final at = line.indexOf(block[1], i + block[0].length);
-        final end = at < 0 ? line.length : at + block[1].length;
-        runs.add(CodeRun(end - i, CodeKind.comment));
-        _inBlock = at < 0;
+        final (close, kind) = inside;
+        final at = _closesAt(line, from, close, escapes: kind == CodeKind.string);
+        final end = at < 0 ? line.length : at + close.length;
+        runs.add(CodeRun(end - i, kind));
+        _open = at < 0 ? inside : null;
         i = end;
         plainFrom = i;
         continue;
@@ -308,6 +382,17 @@ class CodeScanner {
     flush(line.length);
     return runs;
   }
+}
+
+/// Where [close] is in [line] from [start] on, or -1; in a string, not counting one behind a
+/// backslash.
+int _closesAt(String line, int start, String close, {required bool escapes}) {
+  if (!escapes) return line.indexOf(close, start);
+  for (var i = start; i < line.length; i++) {
+    if (line.startsWith(close, i)) return i;
+    if (line[i] == r'\') i++;
+  }
+  return -1;
 }
 
 /// Where the string opened at `start` ends, past its closing quote; the end of the line when

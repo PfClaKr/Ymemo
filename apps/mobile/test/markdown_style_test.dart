@@ -209,6 +209,42 @@ void main() {
       expect(second.first.kind, CodeKind.comment);
     });
 
+    test('a long string runs past the end of a line', () {
+      List<String> strings(String code, String lang) {
+        final scanner = CodeScanner(lang);
+        final out = <String>[];
+        for (final line in code.split('\n')) {
+          var at = 0;
+          for (final run in scanner.scan(line)) {
+            final text = line.substring(at, at += run.length);
+            if (run.kind == CodeKind.string) out.add(text);
+          }
+          expect(at, line.length);
+        }
+        return out;
+      }
+
+      expect(strings('x = """for\nif it\'s""" + \'a\'', 'python'), ['"""for', 'if it\'s"""', "'a'"]);
+      expect(strings('f(`a \\` b\nreturn`)', 'js'), [r'`a \` b', 'return`']);
+      expect(strings("a = ''\nif b", 'python'), ["''"]);
+      expect(strings('`한글\n끝`; `x`', 'go'), ['`한글', '끝`', '`x`']);
+    });
+
+    test('each language has its own words', () {
+      for (final (line, lang, words) in <(String, String, List<String>)>[
+        ('func main() { var x int }', 'go', ['func', 'var', 'int']),
+        ('fun main() { val x = when (y) {} }', 'kt', ['fun', 'val', 'when']),
+        ('guard let x = y else { return nil }', 'swift', ['guard', 'let', 'else', 'return', 'nil']),
+        ('public interface A { boolean b(); }', 'java', ['public', 'interface', 'boolean']),
+      ]) {
+        final got = [
+          for (final (text, kind) in runs(line, lang))
+            if (kind == CodeKind.keyword) text
+        ];
+        expect(got, words, reason: lang);
+      }
+    });
+
     test('one very long line is coloured at once', () {
       final line = '{"key": 12, "b": [true, null]}, ' * 6400; // 200 KB, as pasted JSON is
       final took = Stopwatch()..start();
