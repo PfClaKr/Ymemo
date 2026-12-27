@@ -34,7 +34,6 @@ mod title;
 pub(crate) use desk::{hide_open_notes_from_taskbar, raise_open, stack_desk};
 pub(crate) use geometry::{remember_geometry, rescue_offscreen, AppWindow};
 pub(crate) use photos::{forget_all_photos, photo_arrived, set_photo_models, split_photo_rows};
-pub(crate) use snap::snap_tick;
 pub(crate) use title::{derive_title, display_title};
 
 /// Body font size (logical px) that photo sizes in em are measured against.
@@ -50,8 +49,8 @@ pub(crate) const SNAP_DIST: f32 = 12.0;
 /// How long after a note opens its moves are the app's own: the window manager's first
 /// placement, then `restore_geometry` putting it where it was left.
 const SETTLE: Duration = Duration::from_millis(1500);
-/// How often sticky positions are polled for snapping.
-pub(crate) const SNAP_INTERVAL: Duration = Duration::from_millis(90);
+/// How often a note on the move is looked at, to snap it once it stops.
+const SNAP_INTERVAL: Duration = Duration::from_millis(90);
 /// How often where the windows are is written to `settings.json`.
 ///
 /// Deliberately far slower than the snap poll: this is a file write, and a drag would

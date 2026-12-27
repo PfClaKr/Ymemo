@@ -216,6 +216,7 @@ pub(super) fn wire_window_events(
             }
             WindowEvent::Moved(_) => {
                 motion.moved_at.set(Some(Instant::now()));
+                super::snap::note_moved(&ctx.stickies);
                 motion.geometry_dirty.set(true);
             }
             WindowEvent::Resized(size) => {

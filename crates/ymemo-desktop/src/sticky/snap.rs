@@ -5,14 +5,14 @@
 
 use i_slint_backend_winit::WinitWindowAccessor;
 use i_slint_backend_winit::winit::dpi::PhysicalPosition;
-use slint::ComponentHandle;
+use slint::{ComponentHandle, TimerMode};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::StickyWindow;
 use crate::state::{touch, Ctx, StickyEntry, Stickies};
 
-use super::SNAP_DIST;
+use super::{SNAP_DIST, SNAP_INTERVAL};
 
 /// A rectangle in physical px: (x, y, w, h).
 pub(crate) type Rect = (i32, i32, i32, i32);
@@ -20,13 +20,34 @@ pub(crate) type Rect = (i32, i32, i32, i32);
 /// How long a note has to have been still before it counts as put down.
 const STILL: Duration = Duration::from_millis(150);
 
-/// One snap tick: snap the notes that moved and have since stopped.
+thread_local! {
+    static SNAPPING: slint::Timer = slint::Timer::default();
+}
+
+/// A note moved: ticks until every note that did has stopped. Ticking for good woke the
+/// machine eleven times a second for a desk nobody was touching.
+pub(super) fn note_moved(stickies: &Stickies) {
+    SNAPPING.with(|timer| {
+        if timer.running() {
+            return;
+        }
+        let stickies = stickies.clone();
+        timer.start(TimerMode::Repeated, SNAP_INTERVAL, move || {
+            if !snap_tick(&stickies) {
+                SNAPPING.with(slint::Timer::stop);
+            }
+        });
+    });
+}
+
+/// One snap tick: snap the notes that moved and have since stopped. False once no note is
+/// still moving.
 ///
 /// Which ones moved is what winit said (`Motion::moved_at`), so a desk nobody is touching
 /// costs nothing here — no note is asked where it is. Only a note that has just been put down
 /// is, and the others once, as snap targets. The monitor too, of that one note only: asking
 /// every note for it every tick was once most of what an idle desk cost.
-pub(crate) fn snap_tick(stickies: &Stickies) {
+fn snap_tick(stickies: &Stickies) -> bool {
     let map = stickies.borrow();
     let now = Instant::now();
     let stopped: Vec<&String> = map
@@ -67,6 +88,7 @@ pub(crate) fn snap_tick(stickies: &Stickies) {
             });
         }
     }
+    map.values().any(|e| e.motion.moved_at.get().is_some())
 }
 
 /// Physical-px rects of the other visible stickies, i.e. the snap targets.
