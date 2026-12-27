@@ -95,10 +95,11 @@ pub(crate) fn lines_before(body: &str, n: usize) -> &str {
 pub(super) fn rows_of(v: &Vault, list: Vec<ymemo_core::Attachment>, prefix: &str) -> Vec<PhotoRow> {
     list.into_iter()
         .map(|mut a| {
-            let image = photo_image(v, &a.hash);
+            let image = photo_image(v, &a.hash, side_for(a.display_size(BODY_FONT_PX)));
             // Measured before its orientation was honoured: the two sides are swapped.
             if let Some(size) = image.as_ref().map(slint::Image::size) {
-                if (a.height_px, a.width_px) == (size.width as i64, size.height as i64) {
+                let lying = a.width_px.cmp(&a.height_px);
+                if lying.is_ne() && lying == size.height.cmp(&size.width) {
                     std::mem::swap(&mut a.width_px, &mut a.height_px);
                 }
             }
@@ -126,8 +127,8 @@ thread_local! {
 /// Decoded photos, kept while an open note shows them. See [`photo_image`].
 #[derive(Default)]
 struct PhotoCache {
-    /// Decoded image by content hash.
-    images: HashMap<String, slint::Image>,
+    /// Decoded image by content hash, and the longest side it was allowed.
+    images: HashMap<String, (slint::Image, u32)>,
     /// The hashes each open note is showing, by memo id — what keeps an image alive.
     shown: HashMap<String, Vec<String>>,
     /// Each image as last resampled, by where its pixels are. See [`fitted_photo`].
@@ -142,7 +143,7 @@ impl PhotoCache {
         self.images.retain(|hash, _| live.contains(hash));
         self.unreadable.retain(|hash| live.contains(hash));
         let pixels: HashSet<usize> =
-            self.images.values().filter_map(pixels_of).map(|p| p.as_bytes().as_ptr() as usize).collect();
+            self.images.values().filter_map(|(image, _)| pixels_of(image)).map(|p| p.as_bytes().as_ptr() as usize).collect();
         self.fitted.retain(|at, _| pixels.contains(at));
     }
 }
@@ -154,19 +155,22 @@ impl PhotoCache {
 /// picture again — 370-490 ms of the UI thread per merge with four notes holding a phone-sized
 /// photo, measured, whatever the merge was about. A blob never changes under its hash, so the
 /// decoded image can be kept, and `slint::Image` shares its pixels: one the window is drawing
-/// costs nothing more for being cached.
-fn photo_image(v: &Vault, hash: &str) -> Option<slint::Image> {
-    if let Some(image) = PHOTOS.with(|c| c.borrow().images.get(hash).cloned()) {
-        return Some(image);
+/// costs nothing more for being cached. One kept smaller than `side` is decoded again.
+fn photo_image(v: &Vault, hash: &str, side: u32) -> Option<slint::Image> {
+    if let Some((image, kept)) = PHOTOS.with(|c| c.borrow().images.get(hash).cloned()) {
+        if kept >= side {
+            return Some(image);
+        }
     }
     if !v.has_blob(hash) {
         return None;
     }
-    let Some(image) = v.attachment_bytes(hash).ok().and_then(|bytes| decode_image(&bytes)) else {
+    let Some(image) = v.attachment_bytes(hash).ok().and_then(|bytes| decode_image(&bytes, side)) else {
         PHOTOS.with(|c| c.borrow_mut().unreadable.insert(hash.to_string()));
         return None;
     };
-    PHOTOS.with(|c| c.borrow_mut().images.insert(hash.to_string(), image.clone()));
+    PHOTOS.with(|c| c.borrow_mut().images.insert(hash.to_string(), (image.clone(), side)));
+    ymemo_core::give_back_memory();
     Some(image)
 }
 
@@ -208,6 +212,13 @@ pub(crate) fn forget_all_photos() {
 /// The longest side, in pixels, a photo is kept at for drawing. One from a phone at full size
 /// is 48 MB of pixels on a note a few hundred wide. Saving a photo writes the original.
 const LONGEST_SIDE: u32 = 2048;
+/// The same for a photo drawn small, as nearly every one is: 3 MB instead of 12.
+const SMALL_SIDE: u32 = 1024;
+
+/// How large to keep a photo drawn at this size (logical px), sharp on a screen at 200%.
+fn side_for((w, h): (f64, f64)) -> u32 {
+    if w.max(h) * 2.0 <= f64::from(SMALL_SIDE) { SMALL_SIDE } else { LONGEST_SIDE }
+}
 
 /// Decodes a picture the way up it was taken. Phones store the sensor's own rows and say in
 /// the EXIF how to turn them, so without this a portrait photo lies on its side.
@@ -221,11 +232,11 @@ fn load_upright(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
     Ok(picture)
 }
 
-/// Photo bytes to an RGBA8 Slint image; `None` for an unsupported format.
-pub(super) fn decode_image(bytes: &[u8]) -> Option<slint::Image> {
+/// Photo bytes to an RGBA8 Slint image no longer than `side`; `None` for an unsupported format.
+pub(super) fn decode_image(bytes: &[u8], side: u32) -> Option<slint::Image> {
     let mut picture = load_upright(bytes).ok()?;
-    if picture.width().max(picture.height()) > LONGEST_SIDE {
-        picture = picture.thumbnail(LONGEST_SIDE, LONGEST_SIDE);
+    if picture.width().max(picture.height()) > side {
+        picture = picture.thumbnail(side, side);
     }
     let mut decoded = picture.into_rgba8();
     // Premultiplied, or resampling would mix in the colour behind see-through pixels.
@@ -273,7 +284,7 @@ pub(super) fn fitted_photo(image: slint::Image, w: i32, h: i32) -> slint::Image 
     PHOTOS.with(|c| {
         let mut c = c.borrow_mut();
         // Only beside its original: nothing would let go of it otherwise.
-        if c.images.values().filter_map(pixels_of).any(|p| p.as_bytes().as_ptr() as usize == at) {
+        if c.images.values().filter_map(|(image, _)| pixels_of(image)).any(|p| p.as_bytes().as_ptr() as usize == at) {
             c.fitted.insert(at, fitted.clone());
         }
     });
@@ -807,7 +818,7 @@ mod tests {
         for format in [image::ImageFormat::WebP, image::ImageFormat::Gif, image::ImageFormat::Png] {
             let mut bytes = std::io::Cursor::new(Vec::new());
             picture.write_to(&mut bytes, format).unwrap();
-            let size = decode_image(bytes.get_ref()).expect("decoded").size();
+            let size = decode_image(bytes.get_ref(), LONGEST_SIDE).expect("decoded").size();
             assert_eq!((size.width, size.height), (6, 4), "{format:?}");
         }
     }
@@ -820,7 +831,7 @@ mod tests {
         });
         let mut png = std::io::Cursor::new(Vec::new());
         stripes.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let whole = decode_image(png.get_ref()).expect("decoded");
+        let whole = decode_image(png.get_ref(), LONGEST_SIDE).expect("decoded");
 
         let small = fitted_photo(whole.clone(), 100, 50);
         assert_eq!((small.size().width, small.size().height), (100, 50));
@@ -866,8 +877,27 @@ mod tests {
         image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
             .encode(&vec![128; 4000 * 1000 * 3], 4000, 1000, image::ExtendedColorType::Rgb8)
             .unwrap();
-        let size = decode_image(&jpeg).expect("decoded").size();
-        assert_eq!((size.width, size.height), (2048, 512));
+        for (side, kept) in [(LONGEST_SIDE, (2048, 512)), (SMALL_SIDE, (1024, 256))] {
+            let size = decode_image(&jpeg, side).expect("decoded").size();
+            assert_eq!((size.width, size.height), kept);
+        }
+
+        let dir = std::env::temp_dir().join(format!("ymemo-large-photo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut v = Vault::create(&dir, b"pw", ymemo_core::Store::open_in_memory().unwrap()).unwrap();
+        let memo = ymemo_core::Memo::new("", "words");
+        v.upsert(&memo).unwrap();
+        // As a version that did not turn photos upright measured it.
+        let photo = v.attach(&memo.id, &jpeg, "p.jpg", "image/jpeg", 1000, 4000).unwrap();
+        let drawn = |v: &Vault| split_photo_rows(v, &memo.id).float.remove(0);
+        for (em, side) in [(8_000, SMALL_SIDE), (60_000, LONGEST_SIDE), (8_000, LONGEST_SIDE)] {
+            v.set_attachment_layout(&photo.id, 0, 0, em).unwrap();
+            let row = drawn(&v);
+            assert_eq!(row.image.size().width, side, "{em}");
+            assert_eq!(row.width_px, row.height_px * 4.0);
+        }
+        forget_photos_of(&memo.id);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Where a picture lands for a given caret: under what the caret sits after.
