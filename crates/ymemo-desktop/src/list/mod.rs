@@ -253,14 +253,19 @@ pub(crate) fn move_row(ctx: &Ctx, id: &str, dst: i32) {
         let Some(v) = ctx.vault_ref() else { return };
         match usize::try_from(dst).ok().and_then(|i| rows.row_data(i)) {
             Some(t) if t.is_group => t.id.to_string(),
-            Some(t) => match v.store().get(t.id.as_str()) {
-                Ok(Some(m)) => m.group_id,
-                _ => String::new(),
-            },
+            Some(t) => shown_in(&v, t.id.as_str()).unwrap_or_default(),
             None => String::new(), // dropped past the list
         }
     };
     move_to_folder(ctx, source.id.as_str(), source.is_group, &target_parent);
+}
+
+/// The folder a memo is drawn in, or `None` for a row that is not a memo. One whose folder is
+/// gone, deleted on another device, is drawn at the top level.
+fn shown_in(v: &Vault, id: &str) -> Option<String> {
+    let folder = v.store().get(id).ok().flatten()?.group_id;
+    let there = v.store().get_group(&folder).ok().flatten().is_some();
+    Some(if there { folder } else { String::new() })
 }
 
 /// Puts a memo or a folder into `target_parent` ("" = the top level): the drop in
@@ -336,11 +341,6 @@ pub(crate) fn reorder_row(ctx: &Ctx, id: &str, gap: i32) {
     let count = rows.row_count() as i32;
     let gap = gap.clamp(0, count);
 
-    // The folder of a row, or None for a row that is not a memo.
-    let memo_group = |v: &Vault, id: &str| -> Option<String> {
-        v.store().get(id).ok().flatten().map(|m| m.group_id)
-    };
-
     // Walk up from the gap for the first row that is not the one being dragged.
     let mut dest = String::new();
     for i in (0..gap).rev() {
@@ -357,7 +357,7 @@ pub(crate) fn reorder_row(ctx: &Ctx, id: &str, gap: i32) {
                 v.store().get_group(row.id.as_str()).ok().flatten().map(|g| g.parent_id).unwrap_or_default()
             }
         } else {
-            memo_group(v, row.id.as_str()).unwrap_or_default()
+            shown_in(v, row.id.as_str()).unwrap_or_default()
         };
         break;
     }
@@ -367,7 +367,7 @@ pub(crate) fn reorder_row(ctx: &Ctx, id: &str, gap: i32) {
         if row.is_group || row.id == source.id {
             return None;
         }
-        (memo_group(v, row.id.as_str())? == dest).then(|| row.id.to_string())
+        (shown_in(v, row.id.as_str())? == dest).then(|| row.id.to_string())
     };
     let after = (0..gap).rev().find_map(|i| neighbour(v, i));
     let before = (gap..count).find_map(|i| neighbour(v, i));
@@ -1104,6 +1104,26 @@ mod tests {
         let guard = ctx.vault.borrow();
         let v = guard.as_ref().unwrap();
         assert_eq!(v.store().get(&ids[0]).unwrap().unwrap().updated_at, 1_000);
+    }
+
+    /// A memo whose folder was deleted on another device is drawn at the top level, so that is
+    /// where a drop beside it lands.
+    #[test]
+    fn dropping_beside_a_memo_of_a_missing_folder_lands_at_the_top_level() {
+        let (ctx, ids) = ctx_with(&["a", "b", "c", "d"]);
+        {
+            let mut guard = ctx.vault.borrow_mut();
+            let v = guard.as_mut().unwrap();
+            let mut orphan = v.store().get(&ids[1]).unwrap().unwrap();
+            orphan.group_id = "gone".into();
+            v.upsert(&orphan).unwrap();
+            refresh_list(v, &ctx.model, &HashSet::new(), "");
+        }
+        assert_eq!(titles(&ctx), ["d", "c", "b", "a"]);
+        reorder_row(&ctx, &ids[3], 3); // "d" between "b" and "a"
+        assert_eq!(titles(&ctx), ["c", "b", "d", "a"]);
+        let moved = ctx.vault_ref().unwrap().store().get(&ids[3]).unwrap().unwrap();
+        assert_eq!(moved.group_id, "");
     }
 
     /// A search flattens the tree and matches the body, not only the title.
