@@ -41,6 +41,7 @@ class _Syntax {
     required this.blockComment,
     required this.quotes,
     this.longQuotes = const [],
+    this.rawQuotes = const [],
     required this.keywords,
     this.tags = false,
     this.hashAnywhere = false,
@@ -51,6 +52,9 @@ class _Syntax {
 
   /// What opens, and closes, a string that can span lines. Looked for before [quotes].
   final List<String> longQuotes;
+
+  /// The ones of those in which a backslash is a character like any other.
+  final List<String> rawQuotes;
   final Set<String> keywords;
 
   /// Markup: the word after a `<` or `</` is the name of a tag, and reads as one. A tag name
@@ -154,12 +158,19 @@ _Syntax? _syntaxFor(String lang) {
           quotes: ['"', "'"],
           keywords: _cish);
     case 'java':
+      return const _Syntax(
+          lineComment: ['//'],
+          blockComment: ['/*', '*/'],
+          quotes: ['"', "'"],
+          longQuotes: ['"""'],
+          keywords: _javaish);
     case 'cs':
       return const _Syntax(
           lineComment: ['//'],
           blockComment: ['/*', '*/'],
           quotes: ['"', "'"],
           longQuotes: ['"""'],
+          rawQuotes: ['"""'],
           keywords: _javaish);
     case 'go':
       return const _Syntax(
@@ -167,6 +178,7 @@ _Syntax? _syntaxFor(String lang) {
           blockComment: ['/*', '*/'],
           quotes: ['"', "'"],
           longQuotes: ['`'],
+          rawQuotes: ['`'],
           keywords: _goish);
     case 'kotlin':
     case 'kt':
@@ -175,6 +187,7 @@ _Syntax? _syntaxFor(String lang) {
           blockComment: ['/*', '*/'],
           quotes: ['"', "'"],
           longQuotes: ['"""'],
+          rawQuotes: ['"""'],
           keywords: _kotlinish);
     case 'swift':
       return const _Syntax(
@@ -240,6 +253,7 @@ _Syntax? _syntaxFor(String lang) {
           blockComment: null,
           quotes: ['"', "'"],
           longQuotes: ['"""', "'''"],
+          rawQuotes: ["'''"],
           keywords: {'false', 'true'});
     // Markup: the tag names carry the meaning, and there is no list of them to check
     // against — anything after a `<` is one.
@@ -316,7 +330,8 @@ class CodeScanner {
       if (inside != null) {
         flush(i);
         final (close, kind) = inside;
-        final at = _closesAt(line, from, close, escapes: kind == CodeKind.string);
+        final at = _closesAt(line, from, close,
+            escapes: kind == CodeKind.string && !syntax.rawQuotes.contains(close));
         final end = at < 0 ? line.length : at + close.length;
         runs.add(CodeRun(end - i, kind));
         _open = at < 0 ? inside : null;

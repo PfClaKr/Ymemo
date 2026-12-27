@@ -228,6 +228,9 @@ void main() {
       expect(strings('f(`a \\` b\nreturn`)', 'js'), [r'`a \` b', 'return`']);
       expect(strings("a = ''\nif b", 'python'), ["''"]);
       expect(strings('`한글\n끝`; `x`', 'go'), ['`한글', '끝`', '`x`']);
+      // A backslash escapes nothing in these, so it does not keep the string open.
+      expect(strings('a := `C:\\`\nreturn a', 'go'), [r'`C:\`']);
+      expect(strings('val a = """\\"""\nval b', 'kt'), [r'"""\"""']);
     });
 
     test('each language has its own words', () {

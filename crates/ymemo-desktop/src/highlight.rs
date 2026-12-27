@@ -47,6 +47,8 @@ struct Syntax {
     quotes: &'static [char],
     /// What opens, and closes, a string that can span lines. Looked for before `quotes`.
     long_quotes: &'static [&'static str],
+    /// The ones of those in which a backslash is a character like any other.
+    raw_quotes: &'static [&'static str],
     keywords: &'static [&'static str],
     /// Markup: the word after a `<` or `</` is the name of a tag, and reads as one. A tag
     /// name is not a word from a fixed list, so this is a rule rather than a keyword set.
@@ -179,7 +181,13 @@ fn syntax(lang: &str) -> Option<Syntax> {
         "java" | "cs" | "kotlin" | "kt" | "swift" => &["\"\"\""],
         _ => &[],
     };
-    Some(Syntax { line_comment, block_comment, quotes, long_quotes, keywords, tags, hash_anywhere })
+    let raw_quotes: &[&str] = match lang.trim().to_ascii_lowercase().as_str() {
+        "go" => &["`"],
+        "cs" | "kotlin" | "kt" => &["\"\"\""],
+        "toml" => &["'''"],
+        _ => &[],
+    };
+    Some(Syntax { line_comment, block_comment, quotes, long_quotes, raw_quotes, keywords, tags, hash_anywhere })
 }
 
 /// Splits code into coloured lines. `lang` is whatever followed the opening fence.
@@ -247,7 +255,7 @@ fn scan<'a>(line: &'a str, syntax: &Syntax, open: &mut Open) -> Vec<(&'a str, Ki
         };
         if let Some((from, close, kind)) = started {
             flush(&mut out, line, plain_from, i);
-            let closed = closes_at(&rest[from..], close, kind == Kind::String);
+            let closed = closes_at(&rest[from..], close, kind == Kind::String && !syntax.raw_quotes.contains(&close));
             let end = closed.map_or(line.len(), |at| i + from + at + close.len());
             out.push((&line[i..end], kind));
             *open = closed.is_none().then_some((close, kind));
@@ -462,6 +470,9 @@ mod tests {
         assert_eq!(strings("f(`a \\` b\nreturn`)", "js"), ["`a \\` b", "return`"]);
         assert_eq!(strings("a = ''\nif b", "python"), ["''"]);
         assert_eq!(strings("`한글\n끝`; `x`", "go"), ["`한글", "끝`", "`x`"]);
+        // A backslash escapes nothing in these, so it does not keep the string open.
+        assert_eq!(strings("a := `C:\\`\nreturn a", "go"), ["`C:\\`"]);
+        assert_eq!(strings("val a = \"\"\"\\\"\"\"\nval b", "kt"), ["\"\"\"\\\"\"\""]);
     }
 
     /// Go, Kotlin and Swift were read with C's words, which do not have the ones they start
