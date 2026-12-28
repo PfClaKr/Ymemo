@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use ymemo_core::diag;
 use ymemo_core::now_millis;
+use ymemo_core::title::derive_title;
 use ymemo_i18n::t;
 
 use crate::StickyWindow;
@@ -17,6 +18,7 @@ use super::{BAR_HEIGHT, DEFAULT_SIZE, PALETTE_HEIGHT};
 pub(super) fn wire(ctx: &Ctx, window: &StickyWindow, id: &str, expanded_height: &Rc<Cell<f32>>) {
     wire_pin(ctx, window, id);
     wire_color(ctx, window, id);
+    wire_markdown(ctx, window, id);
     wire_opacity(ctx, window, id);
     wire_palette(window);
     wire_fold(ctx, window, id, expanded_height);
@@ -79,6 +81,40 @@ fn wire_color(ctx: &Ctx, window: &StickyWindow, id: &str) {
         if let Some(w) = weak.upgrade() {
             w.set_sticky_color(key);
         }
+        super::clear_notice(&ctx, &id);
+    });
+}
+
+/// The whole memo read as markdown, or only what stands between bare fences.
+fn wire_markdown(ctx: &Ctx, window: &StickyWindow, id: &str) {
+    let ctx = ctx.clone();
+    let id = id.to_string();
+    let weak = window.as_weak();
+    window.on_toggle_markdown(move || {
+        touch(&ctx);
+        super::save_pending(&ctx, &id);
+        let Some(w) = weak.upgrade() else { return };
+        let title = {
+            let Some(mut guard) = ctx.vault_mut() else { return };
+            let v = &mut *guard;
+            let Ok(Some(mut m)) = v.store().get(&id) else { return };
+            let named = !m.title.trim().is_empty() && m.title != derive_title(&m.body, m.markdown);
+            m.markdown = !m.markdown;
+            // A heading's hashes are part of a derived title only while they are drawn.
+            if !named {
+                m.title = derive_title(&m.body, m.markdown);
+            }
+            m.updated_at = now_millis();
+            if let Err(e) = v.upsert(&m) {
+                diag!("could not switch markdown: {e}");
+                w.set_notice(crate::hangul::said(t!("msg.write_failed", error = e)));
+                return;
+            }
+            refresh_list(v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
+            super::set_markdown(&w, m.markdown);
+            super::display_title(&m)
+        };
+        super::set_title(&w, &title);
         super::clear_notice(&ctx, &id);
     });
 }

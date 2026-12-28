@@ -273,11 +273,28 @@ fn wire_search(ctx: &Ctx, ui: &Ui) {
     let ctx = ctx.clone();
     list.on_search(move |query| {
         touch(&ctx);
-        *ctx.query.borrow_mut() = query.to_string();
+        // A tag pressed comes back the way it is drawn.
+        *ctx.query.borrow_mut() = crate::hangul::from_slint(&query);
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
         refresh_list(v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
     });
+}
+
+/// Lists the memos that carry a tag, for one clicked on a note.
+pub(crate) fn show_tag(ctx: &Ctx, list: &ListWindow, name: &str) {
+    let query = format!("#{name}");
+    *ctx.query.borrow_mut() = query.clone();
+    list.set_query(crate::hangul::for_slint(&query).into());
+    if let Some(v) = ctx.vault_ref() {
+        refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
+    }
+    list.invoke_close_sync();
+    if list.window().is_visible() {
+        crate::window::raise(list);
+    } else {
+        crate::window::present(list);
+    }
 }
 
 /// Groups: create, expand/collapse, rename, drag to move.

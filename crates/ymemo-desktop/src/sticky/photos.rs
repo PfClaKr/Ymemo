@@ -5,7 +5,7 @@ use slint::ComponentHandle;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use ymemo_core::diag;
@@ -54,7 +54,8 @@ pub(crate) fn split_photo_rows(v: &Vault, memo_id: &str) -> PhotoModels {
             .into_iter()
             .map(|a| {
                 let prefix = lines_before(&body, a.anchor_line.max(0) as usize).to_string();
-                rows_of(v, vec![a], &prefix).remove(0)
+                let line = a.anchor_line.max(0) as i32;
+                PhotoRow { line, ..rows_of(v, vec![a], &prefix).remove(0) }
             })
             .collect(),
     }
@@ -115,6 +116,7 @@ pub(super) fn rows_of(v: &Vault, list: Vec<ymemo_core::Attachment>, prefix: &str
                 x_frac: ymemo_core::clamp_permille(a.x_permille) as f32 / 1000.0,
                 y_frac: ymemo_core::clamp_permille(a.y_permille) as f32 / 1000.0,
                 prefix: prefix.into(),
+                line: 0,
             }
         })
         .collect()
@@ -319,7 +321,7 @@ pub(super) struct PhotoPick {
     height: i64,
 }
 
-/// Opens the file dialog on a worker thread and sends only the chosen photo back.
+/// Opens the file dialog on a worker thread and sends only the chosen file back.
 ///
 /// `rfd`'s synchronous API blocks waiting for the portal's answer on Linux (xdg-portal), so
 /// calling it from the UI thread would freeze the event loop for as long as the dialog is
@@ -329,41 +331,28 @@ pub(super) struct PhotoPick {
 ///
 /// `picking` keeps a second dialog from opening: the UI used to be frozen, so the attach
 /// button could not be pressed twice; now it can.
-pub(super) fn spawn_photo_picker(memo_id: String, title: String, picking: Arc<AtomicBool>) {
+pub(super) fn spawn_picker(memo_id: String, title: String, picking: Arc<AtomicBool>) {
     if picking.swap(true, Ordering::SeqCst) {
         return; // a dialog is already open
     }
     std::thread::spawn(move || {
-        let pick = pick_photo(&title);
+        let path = rfd::FileDialog::new().set_title(&title).pick_file();
+        let pick = path.map(|path| super::files::read(&path));
         let _ = slint::invoke_from_event_loop(move || {
             picking.store(false, Ordering::SeqCst);
             if let Some(pick) = pick {
-                attach_photo(&memo_id, pick);
+                super::files::attach(&memo_id, pick);
             }
         });
     });
 }
 
-/// (Worker thread) Picks a photo and reads it; `None` on cancel.
-pub(super) fn pick_photo(title: &str) -> Option<Result<PhotoPick, String>> {
-    let path = rfd::FileDialog::new()
-        .add_filter("image", &PHOTO_EXTENSIONS)
-        .set_title(title)
-        .pick_file()?; // cancelled
-    Some(read_photo(&path))
-}
-
 /// The picture types a note takes, whether it arrives through the dialog or off a drag.
 ///
-/// The dialog filters by these and a drop is checked against them, so what a note can hold
-/// is decided in one place rather than two that can drift.
-pub(super) const PHOTO_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
+/// Anything else goes under the writing as a file.
+const PHOTO_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 
-/// Whether a dropped file looks like a picture this app can read.
-///
-/// By name, not by content: the check happens the moment the file is dragged over the note,
-/// to say whether it will be taken, and opening every file the pointer passes over to find
-/// out would be both slow and a surprise.
+/// Whether a file is a picture this app can read, by its name.
 pub(super) fn looks_like_a_photo(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -372,8 +361,8 @@ pub(super) fn looks_like_a_photo(path: &Path) -> bool {
 }
 
 /// (Worker thread) Reads a picture off disk and measures it, or says why it cannot be taken.
-/// One that does not decode is refused: attached, it would stay a frame saying the photo has
-/// not arrived yet.
+/// One that does not decode is refused: drawn, it would stay a frame saying the photo has
+/// not arrived yet. It is kept as a file instead.
 pub(super) fn read_photo(path: &Path) -> Result<PhotoPick, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
     let refused = |e: &dyn std::fmt::Display| {
@@ -397,25 +386,10 @@ pub(super) fn read_photo(path: &Path) -> Result<PhotoPick, String> {
     Ok(PhotoPick { bytes, name, mime, width, height })
 }
 
-/// Takes a file dragged onto a note, off the event loop.
-///
-/// Reading and decoding happen on a worker for the same reason the dialog does: a photo off a
-/// phone is tens of megabytes, and `image::load_from_memory` on the UI thread is a freeze of
-/// every window at once. Only the decoded result comes back.
-pub(super) fn accept_dropped_photo(memo_id: String, path: PathBuf) {
-    if !looks_like_a_photo(&path) {
-        return; // a note holds pictures; anything else is quietly not for us
-    }
-    std::thread::spawn(move || {
-        let pick = read_photo(&path);
-        let _ = slint::invoke_from_event_loop(move || attach_photo(&memo_id, pick));
-    });
-}
-
 /// Writes a photo out to a file the user picks, on a worker thread.
 ///
 /// The bytes are read here, on the event loop, and only they cross to the worker: the vault
-/// is an `Rc` and cannot. The dialog itself blocks, for the same reason `spawn_photo_picker`
+/// is an `Rc` and cannot. The dialog itself blocks, for the same reason `spawn_picker`
 /// exists — see its comment.
 ///
 /// What is written is the file as it was attached, not the size it happens to be drawn at.
@@ -440,22 +414,24 @@ pub(super) fn save_photo(ctx: &Ctx, photo_id: &str, title: String, saving: Arc<A
         saving.store(false, Ordering::SeqCst);
         return;
     };
+    let name = if name.is_empty() { "photo.png".to_string() } else { name };
+    save_bytes(memo_id, name, bytes, title, saving);
+}
+
+/// Asks where to put `bytes` and writes them there, on a worker thread; says so on the note
+/// when that failed.
+pub(super) fn save_bytes(memo_id: String, name: String, bytes: Vec<u8>, title: String, saving: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let chosen = rfd::FileDialog::new()
             .set_title(&title)
-            .set_file_name(if name.is_empty() { "photo.png" } else { &name })
+            .set_file_name(ymemo_core::export::file_name(&name))
             .save_file();
         let failed = chosen.and_then(|path| ymemo_core::fsutil::write_atomic(&path, &bytes).err());
         let _ = slint::invoke_from_event_loop(move || {
             saving.store(false, Ordering::SeqCst);
             let Some(e) = failed else { return };
-            diag!("could not save the photo: {e}");
-            let ctx = APP.with(|a| a.borrow().as_ref().map(|app| app.ctx.clone()));
-            let Some(ctx) = ctx else { return };
-            let stickies = ctx.stickies.borrow();
-            if let Some(entry) = stickies.get(&memo_id) {
-                entry.window.set_notice(crate::hangul::said(t!("msg.write_failed", error = e)));
-            }
+            diag!("could not save the file: {e}");
+            super::files::say_on(&memo_id, t!("msg.write_failed", error = e));
         });
     });
 }
@@ -569,14 +545,14 @@ pub(super) fn wire(ctx: &Ctx, window: &StickyWindow, id: &str) {
     wire_flow(ctx, window, id);
 }
 
-/// Attach: pick a photo from the file dialog, which runs on a worker thread.
+/// Attach: pick a photo or a file from the file dialog, which runs on a worker thread.
 fn wire_attach(ctx: &Ctx, window: &StickyWindow, id: &str) {
     let ctx = ctx.clone();
     let id = id.to_string();
     let picking = Arc::new(AtomicBool::new(false));
     window.on_add_photo(move || {
         touch(&ctx);
-        spawn_photo_picker(id.clone(), t!("ui.sticky_pick_photo"), picking.clone());
+        spawn_picker(id.clone(), t!("ui.sticky_attach"), picking.clone());
     });
 }
 
@@ -622,7 +598,7 @@ fn wire_place(ctx: &Ctx, window: &StickyWindow, id: &str) {
 fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
     // The one removal this note can still take back, and the timer that withdraws the offer.
     // Per note, like the bar that shows it; a second removal replaces the first.
-    let last: Rc<RefCell<Option<RemovedPhoto>>> = Rc::new(RefCell::new(None));
+    let last: Rc<RefCell<Option<Removed>>> = Rc::new(RefCell::new(None));
     let expiry = Rc::new(slint::Timer::default());
     {
         let ctx = ctx.clone();
@@ -652,16 +628,31 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
             reload_body(&ctx, &w, &id);
             refresh_photos(&ctx, &id);
             let Some(removed) = removed else { return };
-            *last.borrow_mut() = Some(removed);
-            w.set_photo_undo(true);
-            let weak = weak.clone();
-            let last = last.clone();
-            expiry.start(slint::TimerMode::SingleShot, PHOTO_UNDO_FOR, move || {
-                last.borrow_mut().take();
-                if let Some(w) = weak.upgrade() {
-                    w.set_photo_undo(false);
+            offer_undo(&w, &last, &expiry, Removed::Photo(removed));
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        let id = id.to_string();
+        let weak = window.as_weak();
+        let last = last.clone();
+        let expiry = expiry.clone();
+        window.on_remove_file(move |file_id| {
+            touch(&ctx);
+            let removed = {
+                let Some(mut guard) = ctx.vault_mut() else { return };
+                guard.remove_file(file_id.as_str())
+            };
+            super::files::refresh(&ctx, &id);
+            let Some(w) = weak.upgrade() else { return };
+            match removed {
+                Ok(Some(file)) => offer_undo(&w, &last, &expiry, Removed::File(file)),
+                Ok(None) => {}
+                Err(e) => {
+                    diag!("could not remove the file: {e}");
+                    crate::list::report_write_failure(&e);
                 }
-            });
+            }
         });
     }
     let ctx = ctx.clone();
@@ -677,8 +668,12 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
         {
             let Some(mut guard) = ctx.vault_mut() else { return };
             // The offer stands: this is the only copy left, and can be tried again.
-            if let Err(e) = guard.restore_attachment(&removed) {
-                diag!("could not put the photo back: {e}");
+            let restored = match &removed {
+                Removed::Photo(photo) => guard.restore_attachment(photo),
+                Removed::File(file) => guard.restore_file(file),
+            };
+            if let Err(e) = restored {
+                diag!("could not put it back: {e}");
                 crate::list::report_write_failure(&e);
                 return;
             }
@@ -688,6 +683,31 @@ fn wire_remove(ctx: &Ctx, window: &StickyWindow, id: &str) {
         w.set_photo_undo(false);
         reload_body(&ctx, &w, &id);
         refresh_photos(&ctx, &id);
+        super::files::refresh(&ctx, &id);
+    });
+}
+
+/// What was last taken off a note, for its undo bar.
+#[derive(Clone)]
+enum Removed {
+    Photo(RemovedPhoto),
+    File(ymemo_core::AttachedFile),
+}
+
+/// Offers `removed` back for a while.
+fn offer_undo(w: &StickyWindow, last: &Rc<RefCell<Option<Removed>>>, expiry: &slint::Timer, removed: Removed) {
+    w.set_undo_said(crate::hangul::said(match &removed {
+        Removed::Photo(_) => t!("ui.sticky_photo_removed"),
+        Removed::File(_) => t!("ui.sticky_file_removed"),
+    }));
+    *last.borrow_mut() = Some(removed);
+    w.set_photo_undo(true);
+    let (weak, last) = (w.as_weak(), last.clone());
+    expiry.start(slint::TimerMode::SingleShot, PHOTO_UNDO_FOR, move || {
+        last.borrow_mut().take();
+        if let Some(w) = weak.upgrade() {
+            w.set_photo_undo(false);
+        }
     });
 }
 

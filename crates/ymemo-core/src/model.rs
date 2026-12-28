@@ -59,6 +59,8 @@ pub struct Memo {
     /// and on one that arrived from a device that has not been updated; those sort to the top
     /// (an empty string is the smallest key there is) until something gives them one.
     pub order_key: String,
+    /// Whether all of it is read as markdown, not only what stands between bare fences.
+    pub markdown: bool,
     /// Unix epoch millis.
     pub created_at: i64,
     /// Unix epoch millis.
@@ -79,6 +81,7 @@ impl Memo {
             // Empty until the folder it lands in decides where it goes; `Vault::upsert` is
             // what gives a memo with no key one, at the top of wherever it is being put.
             order_key: String::new(),
+            markdown: false,
             created_at: now,
             updated_at: now,
         }
@@ -137,6 +140,25 @@ pub struct Attachment {
     /// for something *in* it. Ignored in the other two modes, where it stays whatever it was
     /// so that a photo taken out of the writing and put back lands where it was before.
     pub anchor_line: i64,
+    pub created_at: i64,
+}
+
+/// The largest file a memo takes. A blob is never deleted and goes to every device, so one
+/// dropped by mistake stays for good.
+pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// A file kept on a memo. Not an [`Attachment`]: a build from before files draws each of
+/// those as a photo, and leaves these alone.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AttachedFile {
+    pub id: String,
+    pub memo_id: String,
+    /// Content hash (hex) of the blob, which is also its file name.
+    pub hash: String,
+    /// What it was called where it came from.
+    pub name: String,
+    /// In bytes.
+    pub size: i64,
     pub created_at: i64,
 }
 

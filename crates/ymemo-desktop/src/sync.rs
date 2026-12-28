@@ -86,6 +86,7 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
                     match v.store().get(id) {
                         Ok(Some(m)) => {
                             let text = sticky_text(&m);
+                            crate::sticky::set_markdown(&entry.window, m.markdown);
                             if entry.window.get_memo_text() != text.as_str() {
                                 crate::sticky::set_body_text(&entry.window, &text);
                             }
@@ -109,6 +110,7 @@ pub(crate) fn start_merge_timer(timer: &slint::Timer, ctx: &Ctx, list_weak: slin
                                     crate::sticky::split_photo_rows(v, id),
                                 );
                             }
+                            crate::sticky::files::show(&entry.window, crate::sticky::files::rows(v, id));
                             entry.window.window().request_redraw();
                         }
                         Ok(None) => gone.push(id.clone()),

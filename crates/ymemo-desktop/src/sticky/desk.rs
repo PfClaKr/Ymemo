@@ -13,7 +13,7 @@ use crate::state::{Ctx, Motion};
 use crate::window::{present, raise, skip_taskbar};
 
 use super::SETTLE;
-use super::photos::{accept_dropped_photo, looks_like_a_photo};
+use super::files::accept_dropped;
 
 /// `present`, plus the taskbar hint a sticky wants — when there is a tray to reach it from.
 ///
@@ -155,7 +155,7 @@ pub(crate) fn stack_desk(ctx: &Ctx, below: Option<slint::Weak<crate::ListWindow>
     }
 }
 
-/// Lets a picture dragged from a file manager onto this note become an attachment.
+/// Lets a file dragged from a file manager onto this note become an attachment.
 ///
 /// Slint has no drag-and-drop of its own and its winit backend throws these events away, so
 /// the note asks winit directly through `on_winit_window_event`. Three events matter:
@@ -180,13 +180,14 @@ pub(super) fn wire_window_events(
     last_active: Rc<Cell<u64>>,
     motion: Rc<Motion>,
 ) {
-    use i_slint_backend_winit::winit::event::WindowEvent;
+    use i_slint_backend_winit::winit::event::{ElementState, MouseButton, WindowEvent};
     use i_slint_backend_winit::EventResult;
 
     let id = memo_id.to_string();
     let weak = window.as_weak();
     let ctx = ctx.clone();
     let born = Instant::now();
+    let pointer_y = Cell::new(0.0f64);
     window.window().on_winit_window_event(move |_win, event| {
         match event {
             // Not while the note is still arriving: a window manager that focuses new windows
@@ -196,6 +197,9 @@ pub(super) fn wire_window_events(
             WindowEvent::Focused(focused) => {
                 if let Some(w) = weak.upgrade() {
                     w.set_window_active(*focused);
+                    if !*focused {
+                        w.set_ctrl_held(false); // let go of in another window
+                    }
                 }
                 if !*focused || born.elapsed() < SETTLE {
                     return EventResult::Propagate;
@@ -212,6 +216,20 @@ pub(super) fn wire_window_events(
             WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. } => {
                 if let Some(w) = weak.upgrade() {
                     w.set_pointer_inside(matches!(event, WindowEvent::CursorEntered { .. }));
+                }
+            }
+            WindowEvent::ModifiersChanged(now) => {
+                if let Some(w) = weak.upgrade() {
+                    w.set_ctrl_held(now.state().control_key());
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => pointer_y.set(position.y),
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                if let Some(w) = weak.upgrade().filter(|w| w.get_ctrl_held() && w.get_body_has_focus()) {
+                    let y = (pointer_y.get() / f64::from(w.window().scale_factor())) as f32;
+                    if (w.get_writing_top()..w.get_writing_bottom()).contains(&y) {
+                        super::links::follow_at_caret(&w);
+                    }
                 }
             }
             WindowEvent::Moved(_) => {
@@ -237,10 +255,9 @@ pub(super) fn wire_window_events(
                 }
             }
             WindowEvent::HoveredFile(path) => {
-                if looks_like_a_photo(path) {
-                    if let Some(w) = weak.upgrade() {
-                        w.set_photo_drop_target(true);
-                    }
+                // A folder is not one thing a memo can hold.
+                if let Some(w) = weak.upgrade().filter(|_| !path.is_dir()) {
+                    w.set_photo_drop_target(true);
                 }
             }
             WindowEvent::HoveredFileCancelled => {
@@ -252,7 +269,7 @@ pub(super) fn wire_window_events(
                 if let Some(w) = weak.upgrade() {
                     w.set_photo_drop_target(false);
                 }
-                accept_dropped_photo(id.clone(), path.clone());
+                accept_dropped(id.clone(), path.clone());
             }
             _ => {}
         }

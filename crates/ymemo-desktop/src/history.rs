@@ -7,6 +7,7 @@
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
+use ymemo_core::title::derive_title;
 use ymemo_core::history::{changed_line, Entity, Revision, RevisionKind};
 use ymemo_i18n::t;
 
@@ -20,6 +21,17 @@ pub(crate) type Subject = Rc<RefCell<Option<(Entity, String, Vec<Revision>)>>>;
 
 /// Connects the window's callbacks. `subject` is shared with the callers that open it.
 pub(crate) fn wire(ctx: &Ctx, win: &HistoryWindow, subject: &Subject) {
+    {
+        let weak = win.as_weak();
+        win.global::<crate::Links>().on_follow(move |to| {
+            let weak = weak.clone();
+            crate::sticky::links::follow(crate::sticky::links::target_of(&to), move |why| {
+                if let Some(w) = weak.upgrade() {
+                    w.set_status(crate::hangul::said(why));
+                }
+            });
+        });
+    }
     {
         let weak = win.as_weak();
         win.on_selection_changed(move || {
@@ -163,6 +175,8 @@ fn refresh(ctx: &Ctx, win: &HistoryWindow, subject: &Subject, entity: Entity, id
         _ => untitled(entity),
     })));
 
+    let markdown = entity == Entity::Memo && v.store().get(id).ok().flatten().is_some_and(|m| m.markdown);
+    win.set_markdown(markdown);
     let revisions = match v.history(entity, id) {
         Ok(r) => r,
         Err(e) => {
@@ -177,7 +191,7 @@ fn refresh(ctx: &Ctx, win: &HistoryWindow, subject: &Subject, entity: Entity, id
         .iter()
         .enumerate()
         .rev()
-        .map(|(i, r)| row(i, r, i.checked_sub(1).map(|b| &revisions[b]), entity, &device_id, i == newest))
+        .map(|(i, r)| row(i, r, i.checked_sub(1).map(|b| &revisions[b]), entity, &device_id, i == newest, markdown))
         .collect();
     win.set_revisions(ModelRc::new(VecModel::from(rows)));
     *subject.borrow_mut() = Some((entity, id.to_string(), revisions));
@@ -193,7 +207,7 @@ fn show_preview(win: &HistoryWindow) {
         .and_then(|at| win.get_revisions().row_data(at))
         .map(|row| row.body.to_string())
         .unwrap_or_default();
-    win.set_preview_blocks(ModelRc::new(VecModel::from(crate::markdown::blocks(&body))));
+    win.set_preview_blocks(ModelRc::new(VecModel::from(crate::markdown::blocks(&body, win.get_markdown()))));
 }
 
 /// One core revision as a display row. `current` is the newest one, which is what the memo
@@ -206,6 +220,7 @@ fn row(
     entity: Entity,
     this_device: &str,
     current: bool,
+    markdown: bool,
 ) -> RevisionRow {
     let mut kind = match rev.kind {
         RevisionKind::Created => t!("ui.history_created"),
@@ -233,7 +248,7 @@ fn row(
     let (heading, body) = match entity {
         Entity::Memo => {
             let (title, body) = (rev.field("title"), rev.field("body"));
-            let title = if title.trim().is_empty() { crate::sticky::derive_title(body) } else { title.to_string() };
+            let title = if title.trim().is_empty() { derive_title(body, markdown) } else { title.to_string() };
             (title, body.to_string())
         }
         Entity::Group => (rev.field("name").to_string(), String::new()),
@@ -311,7 +326,7 @@ mod tests {
             fields: [("body".to_string(), "감사 각".to_string())].into(),
             changed: Vec::new(),
         };
-        assert_eq!(row(0, &rev, None, Entity::Memo, "", false).body, "감사 각");
+        assert_eq!(row(0, &rev, None, Entity::Memo, "", false, false).body, "감사 각");
     }
 
     /// Making a memo sets every field it has; only an edit says which ones moved.
@@ -325,7 +340,7 @@ mod tests {
                 fields: [("body".to_string(), "a".to_string())].into(),
                 changed: vec!["title".to_string(), "body".to_string()],
             };
-            row(0, &rev, None, Entity::Memo, "", false).changed
+            row(0, &rev, None, Entity::Memo, "", false, false).changed
         };
         assert_eq!(changed(RevisionKind::Created), "");
         assert_ne!(changed(RevisionKind::Edited), "");

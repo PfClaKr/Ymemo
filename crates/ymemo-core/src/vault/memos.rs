@@ -5,7 +5,10 @@ use ymemo_i18n::t;
 
 use crate::{Group, Memo};
 
-use super::doc::{delete_entry, entry_or_create, find_entry, put_i64_if_changed, put_str_if_changed, put_text_if_changed};
+use super::doc::{
+    delete_entry, entry_or_create, find_entry, get_i64_or, put_i64_if_changed, put_str_if_changed,
+    put_text_if_changed,
+};
 use super::{Deleted, Vault};
 
 impl Vault {
@@ -36,6 +39,10 @@ impl Vault {
         put_i64_if_changed(&mut self.doc, &obj, "opacity", crate::clamp_opacity(memo.opacity))?;
         put_str_if_changed(&mut self.doc, &obj, "group_id", &memo.group_id)?;
         put_str_if_changed(&mut self.doc, &obj, "order_key", &order_key)?;
+        // Not written until it is first turned on, so other memos gain nothing.
+        if memo.markdown || get_i64_or(&self.doc, &obj, "markdown", 0) != 0 {
+            put_i64_if_changed(&mut self.doc, &obj, "markdown", memo.markdown as i64)?;
+        }
         put_i64_if_changed(&mut self.doc, &obj, "created_at", memo.created_at)?;
         put_i64_if_changed(&mut self.doc, &obj, "updated_at", memo.updated_at)?;
 

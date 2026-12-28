@@ -19,6 +19,8 @@ export struct ListRow {
     // Whether the memo has a photo on it, so one with nothing written is not an untitled row
     // beside another untitled row.
     has-photo: bool,
+    // And whether a file is on it.
+    has-file: bool,
     // The folder this row lives in, filled **only while searching**. A search sets the tree
     // aside and lists the matches flat, which answers "where is the memo that said X" with
     // the memo but not the where — two rows called "회의" in two folders came back looking
@@ -148,6 +150,9 @@ export component ListWindow inherits Window {
     private property <bool> show-sync: false;
     // The device panel, opened from elsewhere (the settings window's sync page).
     public function open-sync() { root.show-sync = true; }
+    public function close-sync() { root.show-sync = false; }
+    // The tags in use, each with its `#`; one pressed is searched for.
+    in property <[string]> tags: [];
     // Ctrl+F asking the find box for the focus; the box clears it once it has taken it.
     private property <bool> want-find: false;
     changed show-sync => { root.sync-toggled(self.show-sync); }
@@ -683,6 +688,51 @@ export component ListWindow inherits Window {
             }
         }
 
+        // Tags, one line that scrolls sideways. Pressing the one searched for lets go of it.
+        if !root.show-sync && root.tags.length > 0: tag-line := Flickable {
+            height: 20px;
+            content-width: max(self.width, tag-row.preferred-width);
+            tag-row := HorizontalLayout {
+                x: 0px;
+                spacing: 4px;
+                alignment: start;
+                for tag in root.tags: tag-ta := TouchArea {
+                    property <bool> on: root.query == tag;
+                    width: min(tag-text.preferred-width + 14px, 160px);
+                    height: 20px;
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: tag;
+                    accessible-action-default => { self.clicked(); }
+                    clicked => {
+                        root.commit-edit();
+                        root.query = self.on ? "" : tag;
+                        root.search(root.query);
+                    }
+                    // The wheel goes along the line; most mice have no other.
+                    scroll-event(ev) => {
+                        tag-line.content-x = min(0px, max(tag-line.width - tag-line.content-width,
+                            tag-line.content-x + ev.delta-x + ev.delta-y));
+                        accept
+                    }
+                    Rectangle {
+                        border-radius: 10px;
+                        background: tag-ta.on ? #e2c22a40 : tag-ta.has-hover ? #ffffff26 : #ffffff10;
+                        border-width: tag-ta.on ? 1px : 0px;
+                        border-color: #e2c22a99;
+                        tag-text := Text {
+                            width: parent.width - 14px;
+                            text: tag;
+                            font-size: 11px;
+                            color: tag-ta.on ? #f0dc80 : #cfc8b8;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
         // A change that could not be written — a full disk, a vault directory gone read-only,
         // a removable drive pulled out. Nothing else in this window says so, and a memo app
         // that silently drops what was typed is the one failure it cannot have. No timeout:
@@ -1121,6 +1171,19 @@ export component ListWindow inherits Window {
                             stroke: #8d8778;
                             // Thinner than a button's: this sits at 13px beside 14px text and
                             // is a mark, not a control.
+                            stroke-width: 1.1px;
+                        }
+                    }
+
+                    if row.has-file: Rectangle {
+                        width: 13px;
+                        Glyph {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 13px;
+                            height: 13px;
+                            name: "clip";
+                            stroke: #8d8778;
                             stroke-width: 1.1px;
                         }
                     }

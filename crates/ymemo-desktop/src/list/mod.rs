@@ -8,13 +8,16 @@ use std::collections::{HashMap, HashSet};
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
-use ymemo_core::{now_millis, title::fence_tag, vault::Vault, Memo};
+use ymemo_core::title::{derive_title, fence_tag};
+use ymemo_core::{links, now_millis, vault::Vault, Memo};
 use ymemo_i18n::t;
 
 use crate::state::Ctx;
 use crate::{FolderChoice, ListRow};
 
 thread_local! {
+    /// The tags in use, the most used first; see [`tags`].
+    static TAGS: Rc<VecModel<SharedString>> = Rc::new(VecModel::default());
     /// What the right-click menu's "Move to" offers; see [`folder_choices`].
     static FOLDER_CHOICES: Rc<VecModel<FolderChoice>> = Rc::new(VecModel::default());
 }
@@ -23,6 +26,32 @@ thread_local! {
 /// it current, so it follows renames and folders arriving from other devices.
 pub(crate) fn folder_choices() -> ModelRc<FolderChoice> {
     FOLDER_CHOICES.with(|m| ModelRc::from(m.clone()))
+}
+
+/// The most tags the list shows: the rest are found by typing.
+const TAGS_SHOWN: usize = 20;
+
+/// The tags under the find box, for the window to hold. [`refresh_list`] keeps them current.
+pub(crate) fn tags() -> ModelRc<SharedString> {
+    TAGS.with(|m| ModelRc::from(m.clone()))
+}
+
+/// Empties them: they are the memos' own words, and the vault has been locked.
+pub(crate) fn forget_tags() {
+    TAGS.with(|m| m.set_vec(Vec::new()));
+}
+
+fn update_tags(memos: &[Memo]) {
+    let next: Vec<SharedString> = links::all_tags(memos)
+        .into_iter()
+        .take(TAGS_SHOWN)
+        .map(|(name, _)| crate::hangul::for_slint(&format!("#{name}")).into())
+        .collect();
+    TAGS.with(|m| {
+        if m.iter().ne(next.iter().cloned()) {
+            m.set_vec(next);
+        }
+    });
 }
 
 /// Every folder in tree order, after the top level. Rewritten only when it
@@ -90,17 +119,30 @@ pub(crate) fn refresh_list(
         }
     };
 
-    // One query for the whole list: which memos have a picture on them.
-    let with_photo = vault.store().memos_with_attachments().unwrap_or_else(|e| {
-        diag!("could not read which memos have photos: {e}");
-        HashSet::new()
-    });
+    // One query each for the whole list: which memos have a picture or a file on them.
+    let read = |ids: anyhow::Result<HashSet<String>>| {
+        ids.unwrap_or_else(|e| {
+            diag!("could not read which memos have attachments: {e}");
+            HashSet::new()
+        })
+    };
+    let holding = Holding {
+        photos: read(vault.store().memos_with_attachments()),
+        files: read(vault.store().memos_with_files()),
+    };
+    update_tags(&memos);
 
     // The core lifts cyclic and orphaned groups to the top level.
     let children = ymemo_core::group_children(&groups);
     update_folder_choices(&children);
 
     let needle = one_line(query).to_lowercase();
+    let tagged = links::tag_query(query).map(|name| links::with_tag(&memos, name)).unwrap_or_default();
+    if !tagged.is_empty() {
+        let row = |m: &&Memo| in_folder(with_snippet(holding.row(m, 0), m, &needle), &m.group_id, &groups);
+        replace_rows(model, tagged.iter().map(row).collect());
+        return;
+    }
     if !needle.is_empty() {
         let mut rows: Vec<ListRow> = groups
             .iter()
@@ -112,8 +154,7 @@ pub(crate) fn refresh_list(
                 .iter()
                 .filter(|m| holds(&m.title, &needle) || holds(&m.body, &needle))
                 .map(|m| {
-                    let row = memo_row(m, 0, with_photo.contains(&m.id));
-                    in_folder(with_snippet(row, m, &needle), &m.group_id, &groups)
+                    in_folder(with_snippet(holding.row(m, 0), m, &needle), &m.group_id, &groups)
                 }),
         );
         replace_rows(model, rows);
@@ -123,10 +164,10 @@ pub(crate) fn refresh_list(
     let valid: HashSet<&str> = groups.iter().map(|g| g.id.as_str()).collect();
 
     let mut rows = Vec::new();
-    push_group_rows("", 0, &children, &by_folder(&memos), collapsed, &with_photo, &mut rows);
+    push_group_rows("", 0, &children, &by_folder(&memos), collapsed, &holding, &mut rows);
     // Memos with no group, or whose group is gone, sit at the top level.
     for m in memos.iter().filter(|m| !valid.contains(m.group_id.as_str())) {
-        rows.push(memo_row(m, 0, with_photo.contains(&m.id)));
+        rows.push(holding.row(m, 0));
     }
     replace_rows(model, rows);
 }
@@ -389,6 +430,20 @@ fn by_folder(memos: &[Memo]) -> HashMap<&str, Vec<&Memo>> {
     out
 }
 
+/// Which memos have something on them besides writing.
+#[derive(Default)]
+pub(crate) struct Holding {
+    photos: HashSet<String>,
+    files: HashSet<String>,
+}
+
+impl Holding {
+    fn row(&self, memo: &Memo, depth: i32) -> ListRow {
+        let has_file = self.files.contains(&memo.id);
+        ListRow { has_file, ..memo_row(memo, depth, self.photos.contains(&memo.id)) }
+    }
+}
+
 /// Recursively emits the groups under `parent`: subgroups first, then that group's memos.
 pub(crate) fn push_group_rows(
     parent: &str,
@@ -396,7 +451,7 @@ pub(crate) fn push_group_rows(
     children: &HashMap<String, Vec<ymemo_core::Group>>,
     memos: &HashMap<&str, Vec<&Memo>>,
     collapsed: &HashSet<String>,
-    with_photo: &HashSet<String>,
+    holding: &Holding,
     out: &mut Vec<ListRow>,
 ) {
     let Some(groups) = children.get(parent) else { return };
@@ -408,9 +463,9 @@ pub(crate) fn push_group_rows(
         if is_collapsed {
             continue;
         }
-        push_group_rows(&g.id, depth + 1, children, memos, collapsed, with_photo, out);
+        push_group_rows(&g.id, depth + 1, children, memos, collapsed, holding, out);
         for m in own {
-            out.push(memo_row(m, depth + 1, with_photo.contains(&m.id)));
+            out.push(holding.row(m, depth + 1));
         }
     }
 }
@@ -468,6 +523,7 @@ pub(crate) fn refresh_after_restore(ctx: &Ctx, entity: ymemo_core::history::Enti
 
     if entity == ymemo_core::history::Entity::Memo {
         if let (Ok(Some(memo)), Some(entry)) = (v.store().get(id), ctx.stickies.borrow().get(id)) {
+            crate::sticky::set_markdown(&entry.window, memo.markdown);
             crate::sticky::set_body_text(&entry.window, &crate::sticky::sticky_text(&memo));
             // A restored version is a different note; show it from its first line rather
             // than at whatever offset the previous one had been left at.
@@ -497,6 +553,7 @@ pub(crate) fn group_row(
         color: SharedString::from(group.color.clone()),
         depth,
         has_photo: false,
+        has_file: false,
         is_group: true,
         expanded,
         child_count,
@@ -527,6 +584,7 @@ pub(crate) fn memo_row(memo: &Memo, depth: i32, has_photo: bool) -> ListRow {
         expanded: false,
         child_count: 0,
         has_photo,
+        has_file: false,
         folder: SharedString::new(),
         preview: SharedString::from(crate::hangul::for_slint(&preview_of(memo))),
         when: SharedString::from(crate::hangul::for_slint(&relative_time(
@@ -657,14 +715,14 @@ fn after_title(memo: &Memo) -> (&str, Fence) {
         let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
         rest = after;
         let line = line.trim();
-        if line.is_empty() || past_fence(line, &mut fence) {
+        if line.is_empty() || past_fence(line, &mut fence, memo.markdown) {
             continue;
         }
         let named = line.trim_start_matches('#').trim();
         let title = memo.title.trim();
         let taken = title.is_empty()
             || named == title
-            || crate::sticky::derive_title(&memo.body).trim() == title;
+            || derive_title(&memo.body, memo.markdown).trim() == title;
         return if taken { (after, fence) } else { (&memo.body, None) };
     }
     (rest, fence)
@@ -675,9 +733,9 @@ fn after_title(memo: &Memo) -> (&str, Fence) {
 type Fence = Option<bool>;
 
 /// Whether `line` is a fence, having gone in or out of its block if so.
-fn past_fence(line: &str, fence: &mut Fence) -> bool {
+fn past_fence(line: &str, fence: &mut Fence, markdown: bool) -> bool {
     let Some(tag) = fence_tag(line) else { return false };
-    *fence = if fence.is_some() { None } else { Some(!tag.is_empty()) };
+    *fence = if fence.is_some() { None } else { Some(markdown || !tag.is_empty()) };
     true
 }
 
@@ -688,7 +746,11 @@ fn preview_of(memo: &Memo) -> String {
     let (rest, mut fence) = after_title(memo);
     for line in rest.lines() {
         let line = line.trim();
-        if line.is_empty() || past_fence(line, &mut fence) {
+        if line.is_empty() || past_fence(line, &mut fence, memo.markdown) {
+            continue;
+        }
+        // A rule, or what divides a table's header from it.
+        if fence != Some(true) && line.len() > 2 && line.chars().all(|c| "|:- ".contains(c)) {
             continue;
         }
         if !out.is_empty() {
@@ -979,7 +1041,7 @@ mod tests {
         assert_eq!(preview_of(&titled), "회의실 예약하기 2층");
         // One the title was cut from is.
         let long = "가".repeat(60);
-        let cut = Memo::new(crate::sticky::derive_title(&long), format!("{long}\n다음"));
+        let cut = Memo::new(derive_title(&long, false), format!("{long}\n다음"));
         assert_eq!(preview_of(&cut), "다음");
     }
 
@@ -1011,7 +1073,7 @@ mod tests {
     #[test]
     fn a_title_taken_from_the_writing_is_the_whole_line() {
         let long = "가".repeat(60);
-        for title in [String::new(), crate::sticky::derive_title(&long)] {
+        for title in [String::new(), derive_title(&long, false)] {
             let row = memo_row(&Memo::new(title, format!("{long}\n다음")), 0, false);
             assert_eq!(row.title.chars().count(), 60);
             assert_eq!(row.preview, "다음");
@@ -1252,7 +1314,7 @@ mod tests {
         let children = ymemo_core::group_children(&groups);
 
         let mut rows = Vec::new();
-        push_group_rows("", 0, &children, &by_folder(&memos), &HashSet::new(), &HashSet::new(), &mut rows);
+        push_group_rows("", 0, &children, &by_folder(&memos), &HashSet::new(), &Holding::default(), &mut rows);
 
         let got: Vec<(&str, i32, bool)> = rows
             .iter()
@@ -1281,7 +1343,7 @@ mod tests {
         let collapsed = HashSet::from(["outer".to_string()]);
 
         let mut rows = Vec::new();
-        push_group_rows("", 0, &children, &by_folder(&memos), &collapsed, &HashSet::new(), &mut rows);
+        push_group_rows("", 0, &children, &by_folder(&memos), &collapsed, &Holding::default(), &mut rows);
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id.as_str(), "outer");

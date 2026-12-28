@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use crate::{clamp_permille, clamp_width_em_milli, Attachment, Group, Memo};
+use crate::{clamp_permille, clamp_width_em_milli, AttachedFile, Attachment, Group, Memo};
 
 use super::Vault;
 use super::doc::{entries, get_i64, get_i64_or, get_str_or, get_text, get_text_or};
@@ -52,6 +52,7 @@ impl Vault {
                 // from a device that has not been updated. Empty sorts to the top, where
                 // `updated_at` then orders it — exactly the old behaviour.
                 order_key: get_str_or(&self.doc, &obj, "order_key", ""),
+                markdown: get_i64_or(&self.doc, &obj, "markdown", 0) != 0,
                 created_at: get_i64(&self.doc, &obj, "created_at")?,
                 updated_at: get_i64(&self.doc, &obj, "updated_at")?,
             };
@@ -59,6 +60,7 @@ impl Vault {
         }
         self.materialize_groups()?;
         self.materialize_revoked()?;
+        self.materialize_files()?;
         self.materialize_attachments()
     }
 
@@ -74,6 +76,25 @@ impl Vault {
                 at: get_i64_or(&self.doc, &obj, "at", 0),
                 by: get_str_or(&self.doc, &obj, "by", ""),
             })?;
+        }
+        Ok(())
+    }
+
+    /// Materializes `ROOT.files` into the cache.
+    pub(super) fn materialize_files(&mut self) -> Result<()> {
+        for (id, obj) in entries(&self.doc, "files")? {
+            let f = AttachedFile {
+                id,
+                memo_id: get_str_or(&self.doc, &obj, "memo_id", ""),
+                hash: get_str_or(&self.doc, &obj, "hash", ""),
+                name: get_str_or(&self.doc, &obj, "name", ""),
+                size: get_i64_or(&self.doc, &obj, "size", 0).max(0),
+                created_at: get_i64_or(&self.doc, &obj, "created_at", 0),
+            };
+            // The hash becomes part of a path, and this may come from another device.
+            if f.hash.len() == 64 && f.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                self.store.upsert_file(&f)?;
+            }
         }
         Ok(())
     }

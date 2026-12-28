@@ -19,6 +19,18 @@ export struct CodeLine {
     tokens: [CodeToken],
 }
 
+// One line of a table, and one cell of it.
+export struct TableCell {
+    styled: styled-text,
+    // Its column's part of the table's width.
+    share: float,
+    // -1 left, 0 middle, 1 right.
+    stands: int,
+}
+export struct TableRow {
+    cells: [TableCell],
+}
+
 export struct NoteBlock {
     // The prose, already parsed: `@markdown()` reads its *literal* at compile time, so text
     // that only exists at runtime has to arrive styled. `markdown.rs` does the parsing.
@@ -28,51 +40,183 @@ export struct NoteBlock {
     code: bool,
     lines: [CodeLine],
     font-size: length,
+    // A line across the note.
+    rule: bool,
+    // A table, its header first; empty for anything else.
+    rows: [TableRow],
+    // How many quotes deep it stands.
+    quote: int,
+    // An empty line kept as tall as a written one, and which line of the memo it is.
+    blank: bool,
+    line: int,
+    // The room over it, part of the block so a quote's bar runs on through it.
+    above: length,
 }
 
-export component ReadBlock inherits VerticalLayout {
+// Opens what a link leads to, set by Rust on every window that draws one (`follow.rs`).
+export global Links {
+    callback follow(string);
+}
+
+component Prose inherits StyledText {
+    in property <string> color-key;
+    default-color: #2b2b22;
+    // In the note's ink, not Slint's default pure blue, the one OS blue left on a note.
+    link-color: Palette.ink(root.color-key);
+    link-clicked(to) => { Links.follow(to); }
+}
+
+export component ReadBlock inherits HorizontalLayout {
     in property <NoteBlock> block;
     // The note's palette key: the code block's wash and the links are in its ink.
     in property <string> color-key;
     in property <float> text-scale: 1.0;
+    private property <color> ink: Palette.ink(root.color-key);
 
-    if root.block.code: Rectangle {
-        background: Palette.ink(root.color-key).with-alpha(0.07);
-        border-radius: 4px;
-        // A long line ends with the wash, not past it on the bare paper.
-        clip: true;
-        VerticalLayout {
-            padding: 5px;
-            // Coloured when the fence named a language, and one plain block when it did not.
-            // Code is not wrapped either way: a line broken in the middle is harder to read
-            // than one that runs off.
-            if root.block.lines.length > 0: VerticalLayout {
-                for codeline in root.block.lines: HorizontalLayout {
-                    alignment: start;
-                    for run in codeline.tokens: Text {
-                        text: run.text;
-                        font-family: Palette.mono;
-                        font-size: root.block.font-size * root.text-scale;
-                        color: run.color;
+    for depth in root.block.quote: Rectangle {
+        width: 9px;
+        Rectangle {
+            x: 1px;
+            width: 2px;
+            height: 100%;
+            background: root.ink.with-alpha(0.4);
+        }
+    }
+
+    VerticalLayout {
+        padding-top: root.block.above;
+        horizontal-stretch: 1;
+
+        if root.block.blank: Text {
+            text: " ";
+            font-size: root.block.font-size * root.text-scale;
+        }
+        if root.block.rule: Rectangle {
+            height: 9px;
+            Rectangle {
+                height: 1px;
+                background: root.ink.with-alpha(0.4);
+            }
+        }
+        if root.block.rows.length > 0: Rectangle {
+            border-width: 1px;
+            border-color: root.ink.with-alpha(0.3);
+            border-radius: 3px;
+            clip: true;
+            VerticalLayout {
+                for row[n] in root.block.rows: Rectangle {
+                    background: n == 0 ? root.ink.with-alpha(0.10) : transparent;
+                    if n > 0: Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: root.ink.with-alpha(0.2);
+                    }
+                    HorizontalLayout {
+                        for cell[i] in row.cells: Rectangle {
+                            // Nothing of its own but a share, so every row divides alike.
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: cell.share;
+                            if i > 0: Rectangle {
+                                x: 0px;
+                                width: 1px;
+                                height: 100%;
+                                background: root.ink.with-alpha(0.2);
+                            }
+                            VerticalLayout {
+                                padding-left: 5px;
+                                padding-right: 5px;
+                                padding-top: 2px;
+                                padding-bottom: 3px;
+                                Prose {
+                                    text: cell.styled;
+                                    color-key: root.color-key;
+                                    default-font-size: root.block.font-size * root.text-scale;
+                                    horizontal-alignment: cell.stands < 0 ? TextHorizontalAlignment.left
+                                        : cell.stands > 0 ? TextHorizontalAlignment.right
+                                        : TextHorizontalAlignment.center;
+                                }
+                            }
+                        }
                     }
                 }
             }
-            if root.block.lines.length == 0: Text {
-                text: root.block.text;
-                font-family: Palette.mono;
-                font-size: root.block.font-size * root.text-scale;
-                color: #2b2b22;
-                wrap: word-wrap;
+        }
+        if root.block.code: Rectangle {
+            background: root.ink.with-alpha(0.07);
+            border-radius: 4px;
+            // A long line ends with the wash, not past it on the bare paper.
+            clip: true;
+            VerticalLayout {
+                padding: 5px;
+                // Coloured when the fence named a language, and one plain block when it did not.
+                // Code is not wrapped either way: a line broken in the middle is harder to read
+                // than one that runs off.
+                if root.block.lines.length > 0: VerticalLayout {
+                    for codeline in root.block.lines: HorizontalLayout {
+                        alignment: start;
+                        for run in codeline.tokens: Text {
+                            text: run.text;
+                            font-family: Palette.mono;
+                            font-size: root.block.font-size * root.text-scale;
+                            color: run.color;
+                        }
+                    }
+                }
+                if root.block.lines.length == 0: Text {
+                    text: root.block.text;
+                    font-family: Palette.mono;
+                    font-size: root.block.font-size * root.text-scale;
+                    color: #2b2b22;
+                    wrap: word-wrap;
+                }
             }
         }
+        if !root.block.code && !root.block.rule && !root.block.blank && root.block.rows.length == 0: Prose {
+            text: root.block.styled;
+            color-key: root.color-key;
+            default-font-size: root.block.font-size * root.text-scale;
+        }
     }
-    if !root.block.code: StyledText {
-        text: root.block.styled;
-        default-font-size: root.block.font-size * root.text-scale;
-        default-color: #2b2b22;
-        // In the note's ink, not Slint's default pure blue: nothing here can be clicked (the
-        // field is on top, see `StickyWindow`), and #00f on paper both promised a link that
-        // does nothing and was the one OS blue left on a note.
-        link-color: Palette.ink(root.color-key);
+}
+
+// Every block of a note, one under the other, scrolled as far as the field over it is.
+export component ReadView inherits Rectangle {
+    in property <[NoteBlock]> blocks;
+    in property <string> color-key;
+    in property <float> text-scale: 1.0;
+    in property <length> pad-bottom;
+    // The field's offset, and the furthest it goes.
+    in property <length> scroll-y;
+    in property <length> scroll-range;
+    // Where each line kept blank ended up, by its number: what a photo stands on.
+    in-out property <[length]> blank-at;
+    out property <length> scrolled: column.y;
+    clip: true;
+
+    column := VerticalLayout {
+        // Scrolled with the field, which is on top and takes the wheel. In proportion rather
+        // than one to one: headings make this taller than the field's plain text.
+        y: root.scroll-range > 0
+            ? root.scroll-y / root.scroll-range * max(0px, self.preferred-height - parent.height)
+            : 0px;
+        height: max(self.preferred-height, parent.height);
+        // Exactly where the field puts its text — `scroll`'s 7px and 5px in `NotePad` — or
+        // every note's writing jumps when it is clicked into.
+        padding-left: 7px;
+        padding-right: 7px;
+        padding-top: 5px;
+        padding-bottom: root.pad-bottom;
+        alignment: start;
+        for block in root.blocks: item := ReadBlock {
+            block: block;
+            color-key: root.color-key;
+            text-scale: root.text-scale;
+            function report() {
+                if (block.blank && block.line < root.blank-at.length) { root.blank-at[block.line] = self.y; }
+            }
+            init => { self.report(); }
+            changed y => { self.report(); }
+        }
     }
 }

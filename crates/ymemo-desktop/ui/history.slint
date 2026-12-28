@@ -45,6 +45,8 @@ export component HistoryWindow inherits Window {
 
     // What the history belongs to, for the heading.
     in property <string> subject;
+    // Whether the memo is markdown as a whole; the versions are drawn as it is now.
+    in property <bool> markdown;
     in property <bool> of-folder;
     in property <[RevisionRow]> revisions;
     in property <string> status;
@@ -263,7 +265,6 @@ export component HistoryWindow inherits Window {
                                 // apart.
                                 height: self.preferred-height;
                                 visible: !body-text.has-focus;
-                                spacing: 4px;
                                 alignment: start;
                                 for block in root.preview-blocks: ReadBlock {
                                     block: block;

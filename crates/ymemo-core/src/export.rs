@@ -4,7 +4,7 @@
 //! way to get one's own writing out short of copying memos one at a time — not for a backup
 //! that does not depend on this app, and not for moving to another one. The result is a zip
 //! of one Markdown file per memo, laid out in the vault's folders, with each memo's photos
-//! beside it and linked from the end of its text.
+//! and files beside it and linked from the end of its text.
 //!
 //! **What comes out is plaintext.** It is written only where the user asks for it and never
 //! synced; SECURITY.md says so.
@@ -23,7 +23,7 @@ use crate::blob::BlobStore;
 use crate::vault::Vault;
 use crate::{group_children, Memo};
 
-/// What an export is made of: the writing, and which photos go beside it. Those are read one at
+/// What an export is made of: the writing, and which photos and files go beside it. Those are read one at
 /// a time as it is written, on any thread; all at once they took as much memory as the vault.
 pub struct Export {
     memos: Vec<MemoFile>,
@@ -35,13 +35,13 @@ struct MemoFile {
     path: String,
     text: String,
     modified: i64,
-    photos: Vec<PhotoFile>,
+    beside: Vec<Beside>,
 }
 
-struct PhotoFile {
+struct Beside {
     hash: String,
     path: String,
-    /// The line in the memo's text that shows it.
+    /// The line in the memo's text that leads to it.
     link: String,
 }
 
@@ -52,16 +52,16 @@ impl Export {
         Ok(Self { memos: memo_files(vault)?, blobs: vault.blobs() })
     }
 
-    /// Writes the zip. A photo whose blob has not arrived yet, or does not open, is left out
+    /// Writes the zip. A photo or file whose blob has not arrived yet, or does not open, is left out
     /// rather than failing the whole export.
     pub fn write_to(&self, out: impl Write) -> Result<()> {
         let mut zip = ZipWriter::new(out);
         for memo in &self.memos {
             let mut links = Vec::new();
-            for photo in &memo.photos {
-                let Ok(bytes) = self.blobs.get(&photo.hash) else { continue };
-                zip.add(&photo.path, &bytes, memo.modified)?;
-                links.push(photo.link.as_str());
+            for file in &memo.beside {
+                let Ok(bytes) = self.blobs.get(&file.hash) else { continue };
+                zip.add(&file.path, &bytes, memo.modified)?;
+                links.push(file.link.as_str());
             }
             let mut text = memo.text.clone();
             if !links.is_empty() {
@@ -113,21 +113,34 @@ fn memo_files(vault: &Vault) -> Result<Vec<MemoFile>> {
     for memo in &memos {
         let dir = folder_path.get(&memo.group_id).unwrap_or(&root).clone();
         let base = unique(&mut taken, &dir, &memo_name(memo), ".md");
-        let mut photos = Vec::new();
+        let mut beside = Vec::new();
         for (i, a) in store.attachments_of(&memo.id)?.into_iter().enumerate() {
             if !vault.has_blob(&a.hash) {
                 continue;
             }
             let ext = extension(&a.name, &a.mime);
             let file = unique(&mut taken, &dir, &format!("{base} {}", i + 1), &format!(".{ext}"));
-            photos.push(PhotoFile {
+            beside.push(Beside {
                 path: format!("{dir}/{file}.{ext}"),
                 link: format!("![{}](<{file}.{ext}>)", a.name.replace(['[', ']'], "")),
                 hash: a.hash,
             });
         }
+        // A file keeps the name it came with; only a photo's says nothing.
+        for f in store.files_of(&memo.id)? {
+            if !vault.has_blob(&f.hash) {
+                continue;
+            }
+            let (stem, ext) = split_name(&f.name);
+            let file = unique(&mut taken, &dir, &stem, &ext);
+            beside.push(Beside {
+                path: format!("{dir}/{file}{ext}"),
+                link: format!("[{}](<{file}{ext}>)", f.name.replace(['[', ']'], "")),
+                hash: f.hash,
+            });
+        }
         let (path, text) = (format!("{dir}/{base}"), full_text(memo));
-        files.push(MemoFile { path, text, modified: memo.updated_at, photos });
+        files.push(MemoFile { path, text, modified: memo.updated_at, beside });
     }
     Ok(files)
 }
@@ -147,7 +160,7 @@ fn full_text(memo: &Memo) -> String {
 /// A file name for a memo: its title, or its first line, or the word for "untitled".
 fn memo_name(memo: &Memo) -> String {
     let title = if memo.title.trim().is_empty() {
-        crate::title::title_line(&memo.body)
+        crate::title::title_line(&memo.body, memo.markdown)
     } else {
         &memo.title
     };
@@ -155,6 +168,30 @@ fn memo_name(memo: &Memo) -> String {
         name if name.is_empty() => t!("core.export_untitled"),
         name => name,
     }
+}
+
+/// A file's name as what stands before its extension and the extension, dot and all, both safe.
+fn split_name(name: &str) -> (String, String) {
+    let safe = file_name(name);
+    match safe.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 16 => (stem.into(), format!(".{ext}")),
+        _ => (safe, String::new()),
+    }
+}
+
+/// What a file brought from another system may be called on this one, its extension kept when
+/// the name has to be cut.
+pub fn file_name(name: &str) -> String {
+    let name = name.trim();
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() && ext.len() <= 16 => (stem, safe_name(ext)),
+        _ => (name, String::new()),
+    };
+    let stem = match safe_name(stem) {
+        stem if stem.is_empty() => t!("core.export_untitled"),
+        stem => stem,
+    };
+    if ext.is_empty() { stem } else { format!("{stem}.{ext}") }
 }
 
 /// `name` made safe as one path component on Windows, macOS and Linux alike: the characters
@@ -377,6 +414,16 @@ mod tests {
         assert_eq!(safe_name(&"가".repeat(200)).len(), 198);
     }
 
+    #[test]
+    fn a_long_file_name_keeps_its_extension() {
+        assert_eq!(file_name("../../a.pdf"), "_.._a.pdf");
+        assert!(file_name(&format!("{}.pdf", "가".repeat(200))).ends_with("가.pdf"));
+        assert_eq!(file_name("README"), "README");
+        assert_eq!(file_name(".env"), "env");
+        assert_eq!(file_name("con.txt"), "_con.txt");
+        assert_eq!(file_name("a. "), "a");
+    }
+
     /// Read back by another program where there is one: ours would share its mistakes. Not on
     /// Windows, which writes the hole out.
     #[cfg(unix)]
@@ -468,8 +515,12 @@ mod tests {
         let photo = b"\x89PNG not really";
         v.attach(&a.id, photo, "사진.png", "image/png", 10, 10).unwrap();
 
+        v.attach_file(&a.id, b"pdf", "표/견적.pdf").unwrap();
+
         let files = entries(&markdown_zip(&v).unwrap());
         let text = |k: &str| String::from_utf8(files[k].clone()).unwrap();
+        assert!(text("집/업무/장보기.md").contains("\n[표/견적.pdf](<표_견적.pdf>)"));
+        assert_eq!(files["집/업무/표_견적.pdf"], b"pdf");
         assert!(text("집/업무/장보기.md").starts_with("장보기\n- 우유"));
         assert!(text("집/업무/장보기.md").contains("![사진.png](<장보기 1.png>)"));
         assert_eq!(files["집/업무/장보기 1.png"], photo);
@@ -477,7 +528,7 @@ mod tests {
         assert!(files.contains_key("집/할 일.md"));
         assert!(files.contains_key("집/할 일 (2).md"));
         assert!(files.contains_key(&format!("집/{}/점.md", t!("core.export_untitled"))));
-        assert_eq!(files.len(), 6);
+        assert_eq!(files.len(), 7);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

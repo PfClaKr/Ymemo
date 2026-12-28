@@ -148,6 +148,7 @@ pub(crate) fn request_quit() {
             let borrow = a.borrow();
             if let Some(app) = borrow.as_ref() {
                 crate::sticky::flush_dirty(&app.ctx);
+                crate::sticky::files::clear_opened(&app.ctx.dir);
             }
         });
         let _ = slint::quit_event_loop();

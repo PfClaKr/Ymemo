@@ -2511,3 +2511,49 @@ fn a_log_folder_that_cannot_be_read_takes_nothing_away() {
     assert_eq!(again.store().list().unwrap().len(), 2);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Files are kept apart from photos, which an older build would try to draw them as.
+#[test]
+fn a_file_is_kept_on_a_memo_and_comes_back() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let memo = Memo::new("memo", "");
+    v.upsert(&memo).unwrap();
+    let file = v.attach_file(&memo.id, b"%PDF", "견적.pdf").unwrap();
+    assert!(v.store().attachments_of(&memo.id).unwrap().is_empty());
+    assert!(v.store().memos_with_files().unwrap().contains(&memo.id));
+
+    let reopened = |f: &dyn Fn(&Vault)| f(&Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap());
+    reopened(&|v| {
+        assert_eq!(v.store().files_of(&memo.id).unwrap(), std::slice::from_ref(&file));
+        assert_eq!(v.attachment_bytes(&file.hash).unwrap(), b"%PDF");
+    });
+    let removed = v.remove_file(&file.id).unwrap().unwrap();
+    reopened(&|v| assert!(v.store().files_of(&memo.id).unwrap().is_empty()));
+    v.restore_file(&removed).unwrap();
+    reopened(&|v| assert_eq!(v.store().files_of(&memo.id).unwrap().len(), 1));
+
+    assert!(v.attach_file("gone", b"x", "x").is_err());
+    assert!(crate::check_size(crate::MAX_FILE_BYTES).is_ok() && crate::check_size(crate::MAX_FILE_BYTES + 1).is_err());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_memo_stays_markdown_after_a_restart_and_a_restore() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut memo = Memo::new("a", "# a");
+    memo.markdown = true;
+    v.upsert(&memo).unwrap();
+    let mut v = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    assert!(v.store().get(&memo.id).unwrap().unwrap().markdown);
+    let first = v.history(Entity::Memo, &memo.id).unwrap().remove(0);
+    v.restore(Entity::Memo, &memo.id, &first).unwrap();
+    memo = v.store().get(&memo.id).unwrap().unwrap();
+    assert!(memo.markdown);
+    memo.markdown = false;
+    v.upsert(&memo).unwrap();
+    let v = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    assert!(!v.store().get(&memo.id).unwrap().unwrap().markdown);
+    fs::remove_dir_all(&dir).ok();
+}

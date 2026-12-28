@@ -10,6 +10,7 @@
 //! A log record is an encrypted **automerge change**. Document shape:
 //! `ROOT.memos: Map<memo_id, {title, body, created_at, updated_at}>`,
 //! `ROOT.groups: Map<group_id, {...}>`, `ROOT.attachments: Map<attachment_id, {...}>`,
+//! `ROOT.files: Map<file_id, {...}>`,
 //! `ROOT.name: Str` — what the vault is called, shared by every device that has it.
 //! Photo bytes stay out of the document, in `blobs/<hash>.ymblob`; an attachment only
 //! points at the hash.
@@ -47,6 +48,7 @@ use crate::{Group, Memo, Store};
 mod body;
 mod devices;
 mod doc;
+pub(crate) mod files;
 mod forks;
 mod header;
 mod materialize;

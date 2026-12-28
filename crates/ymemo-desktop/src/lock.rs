@@ -61,6 +61,7 @@ pub(crate) fn lock_now(ctx: &Ctx, lock: &LockWindow, list: &ListWindow, unlocked
             crate::sticky::forget_all_photos();
         });
     }
+    crate::sticky::files::clear_opened(&ctx.dir);
 
     *ctx.vault.borrow_mut() = None;
     ctx.model.set_vec(Vec::new());
@@ -96,6 +97,7 @@ pub(crate) fn lock_now(ctx: &Ctx, lock: &LockWindow, list: &ListWindow, unlocked
 fn close_other_windows(ctx: &Ctx) {
     crate::list::clear_search(ctx);
     crate::list::forget_folder_choices();
+    crate::list::forget_tags();
     crate::state::APP.with(|a| {
         if let Some(app) = a.borrow().as_ref() {
             crate::history::close(&app.history, &app.history_subject);
