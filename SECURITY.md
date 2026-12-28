@@ -53,13 +53,14 @@ Relative to the app data directory (`~/.local/share/ymemo` on Linux):
 |---|---|---|
 | `vault/vault.json` | yes | salts, wrapped data key(s) and key_check (plain JSON; every key in it is encrypted). The one synced file that is **rewritten** — by a password change or a new recovery code |
 | `vault/logs/*.ymlog` | yes | per-device append-only log; every record is **encrypted** |
-| `vault/blobs/*.ymblob` | yes | attached photos, **encrypted** (file name = sha256 of the plaintext) |
+| `vault/blobs/*.ymblob` | yes | attached photos and files, **encrypted** (file name = sha256 of the plaintext) |
 | `ymemo.db` | no | **plaintext SQLite cache** — memo bodies are in it as-is |
 | `session.json` | no | only with "stay unlocked" on: the **raw 32-byte key** (hex) plus an expiry; 0600 on unix |
 | `settings.json` | no | device-local settings (language, lock timeouts, ...) |
 | `ymemo.log` (+ `.1`) | no | the last 512 KB of what went wrong: timestamps, paths, error strings, and any panic (with the text it quotes scrubbed out). **No memo text** — it is written to be attachable to a bug report without reading it first |
 | `shared_prefs/dev.ymemo.widget.xml` | no | Android only, and only if a home-screen widget is used: **plaintext** titles and body previews of up to 100 memos |
-| an export (`Ymemo-<date>.zip`) | no | only when the user asks for one (Settings, on either platform): **every memo and photo in plaintext**, written to the one file the user names and nowhere else. It is how the writing leaves the app, so it is meant to be readable |
+| an export (`Ymemo-<date>.zip`) | no | only when the user asks for one (Settings, on either platform): **every memo, photo and file in plaintext**, written to the one file the user names and nowhere else. It is how the writing leaves the app, so it is meant to be readable |
+| `opened/*` (Android: `cache/opened/*`) | no | attached files that were opened, copied out in **plaintext** for the program that shows them. Deleted when the vault is locked and at the next start; on a PC also on quitting. On Android, opening a file leaves the app and so may lock it: that one copy stays until the way back |
 | `cache/shared/*` | no | Android only, for a moment: a picture another app shared to Ymemo, copied out of the sharing app while its read grant lasts. Deleted as soon as it is attached — or as soon as it is known it will not be |
 | the platform keystore | no | Android only: the stay-unlocked session key, and — if biometric unlock is on — a second copy of the **data key** with no expiry. Both encrypted by a key the Android Keystore holds, never in a file of ours |
 
@@ -155,7 +156,7 @@ derives the same key from the synced salt plus the master password, which the us
   list. Locking a device out would mean a new data key and re-wrapping every log and blob,
   which is exactly what a password change is designed not to do. Treat it as "stop sharing
   with this device", and if a device is lost to someone hostile, the answer is a new vault.
-- **Photo metadata.** Blobs are stored **at original size**, so the number of photos and each
+- **Photo and file metadata.** Blobs are stored **at original size**, so the number of photos and each
   file's size are visible. Encryption is also convergent (same plaintext, same ciphertext), so
   someone holding a photo can check whether that photo is in the vault by file name alone.
   This was the price of collapsing the same photo from two devices into one file: no sync
