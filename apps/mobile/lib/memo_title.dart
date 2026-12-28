@@ -17,10 +17,10 @@ import 'src/rust/api.dart';
 /// but only inside a bare fence — there `# 회의록` is *drawn* as a heading saying 회의록, so
 /// that is the name; anywhere else a hash is a character and stays.
 ///
-/// **Must match `derive_title` in the desktop's `sticky.rs`**, so the same memo reads the
-/// same on both devices.
-String firstLine(String text) {
-  final line = titleLine(text);
+/// **Must match `derive_title` in the core's `title.rs`**, so the same memo reads the same on
+/// both devices.
+String firstLine(String text, {bool markdown = false}) {
+  final line = titleLine(text, markdown: markdown);
   // Code points, not grapheme clusters: `chars().take(40)` on the other side counts the
   // same units, and a title that reads one way on the phone and another on the desktop is
   // exactly what this file exists to prevent.
@@ -30,17 +30,14 @@ String firstLine(String text) {
 /// The line a title is taken from, as it should read rather than as it was typed.
 ///
 /// The same walk `markdown_style.dart` does over the fences, and it has to stay the same one.
-String titleLine(String text) {
-  bool? fence; // true inside a bare fence, false inside one that named a language
+String titleLine(String text, {bool markdown = false}) {
+  final fences = Fences(markdown);
   for (final raw in text.split('\n')) {
-    final tag = fenceTag(raw);
-    if (tag != null) {
-      fence = fence != null ? null : tag.isEmpty;
-      continue;
-    }
+    final reading = fences.past(raw);
+    if (reading == null) continue;
     // Stripped before it is trimmed: a heading starts its line, and `# ` has to still have its
     // space when the hashes are counted.
-    final named = (fence == true ? _stripHeading(raw) : raw).trim();
+    final named = (reading == Reading.markdown ? _stripHeading(raw) : raw).trim();
     // A heading with no words names nothing; the line below is asked instead.
     if (named.isNotEmpty) return named;
   }
@@ -60,15 +57,15 @@ String _stripHeading(String line) {
 
 /// What a memo's row is headed by. `fallback` is used when there is no writing at all.
 String rowTitle(FfiMemo memo, String fallback) =>
-    headingFor(memo.title, memo.body, fallback);
+    headingFor(memo.title, memo.body, fallback, markdown: memo.markdown);
 
 /// [`rowTitle`] for a memo held as two loose fields, as the editor has it. A title taken from
 /// the writing is the whole line, for the row to cut where it runs out of room: stopped at
 /// forty letters it ended mid-word with nothing to say so.
-String headingFor(String title, String body, String fallback) {
+String headingFor(String title, String body, String fallback, {bool markdown = false}) {
   // Spaces alone made a row with no name.
-  if (title.trim().isNotEmpty && title != firstLine(body)) return title;
-  final line = titleLine(body);
+  if (title.trim().isNotEmpty && title != firstLine(body, markdown: markdown)) return title;
+  final line = titleLine(body, markdown: markdown);
   return line.isEmpty ? fallback : String.fromCharCodes(line.runes.take(200));
 }
 
@@ -85,9 +82,11 @@ String rowPreview(FfiMemo memo) {
     final line = raw.trim();
     if (line.isEmpty) continue;
     if (fenceTag(line) case final tag?) {
-      code = _pastFence(code, tag);
+      code = _pastFence(code, tag, memo.markdown);
       continue;
     }
+    // A rule, or what divides a table's header from it.
+    if (code != true && line.length > 2 && _onlyMarks.hasMatch(line)) continue;
     if (out.isNotEmpty) out.write(' ');
     out.write(code == true ? line : _plainLine(line)); // nothing in code is markup
     if (out.length >= 80) break;
@@ -103,18 +102,23 @@ String rowPreview(FfiMemo memo) {
   if (at < 0) return ('', null);
   final named = lines[at].trim().replaceFirst(RegExp(r'^#+'), '').trim();
   final title = memo.title.trim();
-  final taken = title.isEmpty || named == title || firstLine(memo.body).trim() == title;
+  final taken = title.isEmpty ||
+      named == title ||
+      firstLine(memo.body, markdown: memo.markdown).trim() == title;
   if (!taken) return (memo.body, null);
   bool? code;
   for (final line in lines.take(at)) {
-    if (fenceTag(line) case final tag?) code = _pastFence(code, tag);
+    if (fenceTag(line) case final tag?) code = _pastFence(code, tag, memo.markdown);
   }
   return (lines.sublist(at + 1).join('\n'), code);
 }
 
 /// The block after a fence line: true in code, false in a bare fence, whose writing is
 /// markdown, and null outside of any.
-bool? _pastFence(bool? code, String tag) => code != null ? null : tag.isNotEmpty;
+bool? _pastFence(bool? code, String tag, bool markdown) =>
+    code != null ? null : markdown || tag.isNotEmpty;
+
+final RegExp _onlyMarks = RegExp(r'^[|:\- ]+$');
 
 /// What a search result quotes under its title: the match in its words, from the writing
 /// after the title. The title's own line only where the match is too far along it to be in

@@ -4,7 +4,7 @@ import 'package:ymemo_mobile/src/rust/api.dart';
 
 FfiMemo _memo(String body) => FfiMemo(
     id: 'm', title: '', body: body, color: 'yellow', opacity: 100, groupId: '',
-    hasPhoto: false, createdAt: 0, updatedAt: 0);
+    hasPhoto: false, hasFile: false, markdown: false, createdAt: 0, updatedAt: 0);
 
 void main() {
   test('a result quotes what follows its title', () {

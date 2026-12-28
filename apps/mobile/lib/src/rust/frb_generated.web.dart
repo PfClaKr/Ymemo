@@ -39,6 +39,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiAttachment dco_decode_ffi_attachment(dynamic raw);
 
   @protected
+  FfiFile dco_decode_ffi_file(dynamic raw);
+
+  @protected
   FfiGroup dco_decode_ffi_group(dynamic raw);
 
   @protected
@@ -76,6 +79,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiAttachment> dco_decode_list_ffi_attachment(dynamic raw);
+
+  @protected
+  List<FfiFile> dco_decode_list_ffi_file(dynamic raw);
 
   @protected
   List<FfiGroup> dco_decode_list_ffi_group(dynamic raw);
@@ -135,6 +141,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiAttachment sse_decode_ffi_attachment(SseDeserializer deserializer);
 
   @protected
+  FfiFile sse_decode_ffi_file(SseDeserializer deserializer);
+
+  @protected
   FfiGroup sse_decode_ffi_group(SseDeserializer deserializer);
 
   @protected
@@ -173,6 +182,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   List<FfiAttachment> sse_decode_list_ffi_attachment(
       SseDeserializer deserializer);
+
+  @protected
+  List<FfiFile> sse_decode_list_ffi_file(SseDeserializer deserializer);
 
   @protected
   List<FfiGroup> sse_decode_list_ffi_group(SseDeserializer deserializer);
@@ -238,6 +250,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_ffi_attachment(FfiAttachment self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ffi_file(FfiFile self, SseSerializer serializer);
+
+  @protected
   void sse_encode_ffi_group(FfiGroup self, SseSerializer serializer);
 
   @protected
@@ -278,6 +293,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_attachment(
       List<FfiAttachment> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_ffi_file(List<FfiFile> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_ffi_group(List<FfiGroup> self, SseSerializer serializer);

@@ -31,7 +31,7 @@ class _Vault implements RustLibApi {
         color: color,
         opacity: 100,
         groupId: '',
-        hasPhoto: false,
+        hasPhoto: false, hasFile: false, markdown: false,
         createdAt: 0,
         updatedAt: 0,
       );
@@ -333,7 +333,7 @@ void main() {
       return shot.path;
     });
     await open(tester);
-    await tester.tap(find.byTooltip(_Strings().addPhoto));
+    await tester.tap(find.byTooltip(_Strings().addAttachment));
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
       await tester.tap(find.text(_Strings().photoCamera));

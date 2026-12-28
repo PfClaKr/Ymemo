@@ -19,6 +19,7 @@ import 'package:path_provider/path_provider.dart';
 import 'errand.dart';
 import 'home_widgets.dart' as widgets;
 import 'host.dart' as host;
+import 'opened_files.dart';
 import 'pending_edits.dart';
 import 'screens/lock_screen.dart';
 import 'screens/memo_list_screen.dart';
@@ -167,7 +168,10 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden;
     if (leaving) unawaited(_leaving());
-    if (state == AppLifecycleState.resumed) _reopenIfBack();
+    if (state == AppLifecycleState.resumed) {
+      OpenedFiles.back();
+      _reopenIfBack();
+    }
   }
 
   Future<void> _leaving() async {
@@ -213,6 +217,7 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
   /// the password and keeps the key: a full disk is no reason to forget it.
   Future<void> _restoreSession() async {
     _opening = true;
+    unawaited(OpenedFiles.clear()); // what a lock or a killed app left
     final session = await _session.read();
     if (session != null) {
       try {
@@ -301,6 +306,7 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('could not close the vault: $e');
     }
+    unawaited(OpenedFiles.clearOnLock());
     // A locked app that left its memos spread across the home screen would not be locked.
     await widgets.hideWidgets();
     if (mounted) {

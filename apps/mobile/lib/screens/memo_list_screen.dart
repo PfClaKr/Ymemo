@@ -12,6 +12,7 @@ import 'package:image_picker/image_picker.dart' show ImagePicker;
 
 import '../errors.dart';
 import '../home_widgets.dart' as widgets;
+import '../links.dart';
 import '../memo_title.dart';
 import '../palette.dart';
 import '../pending_edits.dart';
@@ -124,6 +125,10 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
   /// lists above with matches from the whole vault instead of this folder's contents.
   final TextEditingController _search = TextEditingController();
   String _query = '';
+
+  /// The tags in use, the most used first, for the chips under the find box.
+  List<String> _tags = const [];
+  static const _tagsShown = 20;
 
   /// Whether the memos show their drag handles; the menu's "Rearrange" turns it on.
   bool _reordering = false;
@@ -363,14 +368,20 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     // Searching looks through the whole vault, not this folder: a memo's folder is exactly
     // what someone searching has forgotten. Matches are on the body as well as the title,
     // since a title here is often just the first line of what was written.
+    final tag = tagQuery(_query);
+    final tagged = tag == null ? const <FfiMemo>[] : withTag(await everyMemo(), tag);
     final folders = needle.isEmpty
         ? await groupChildren(parentId: widget.groupId)
-        : (await groupList())
+        : tagged.isNotEmpty
+            ? const <FfiGroup>[]
+            : (await groupList())
             .where((g) => holds(g.name, needle))
             .toList();
     final memos = needle.isEmpty
         ? await memosInGroup(groupId: widget.groupId)
-        : (await everyMemo())
+        : tagged.isNotEmpty
+            ? tagged
+            : (await everyMemo())
             .where((m) => holds(m.title, needle) || holds(m.body, needle))
             .toList();
     final folderNames = needle.isEmpty
@@ -379,6 +390,9 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
     // Re-read on every reload rather than once: a merge can bring a rename from another
     // device, and the heading is where that shows up.
     final name = _atRoot ? await vaultName() : '';
+    final tags = _atRoot
+        ? allTags(await everyMemo()).take(_tagsShown).toList()
+        : const <String>[];
     final folder = _atRoot
         ? null
         : (await groupList()).where((g) => g.id == widget.groupId).firstOrNull;
@@ -411,6 +425,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
         listEquals(_memos, memos) &&
         mapEquals(_counts, counts) &&
         mapEquals(_folderNames, folderNames) &&
+        listEquals(_tags, tags) &&
         _vaultName == name;
     if (mounted && (!same || !_loaded)) {
       setState(() {
@@ -420,6 +435,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
         _counts = counts;
         _folderNames = folderNames;
         _vaultName = name;
+        _tags = tags;
         _folderName = folderName;
       });
     }
@@ -760,6 +776,11 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
                       Icon(Icons.image_outlined,
                           size: 15, color: paletteMark(memo.color, Theme.of(context).brightness)),
                     ],
+                    if (memo.hasFile) ...[
+                      const SizedBox(width: 6),
+                      Icon(Icons.attach_file,
+                          size: 15, color: paletteMark(memo.color, Theme.of(context).brightness)),
+                    ],
                   ],
                 ),
                 subtitle: _underTitle(memo),
@@ -863,6 +884,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
           // headed "New memo" in its own history.
           title: rowTitle(memo, widget.strings.newMemo),
           color: memo.color,
+          markdown: memo.markdown,
         ),
       ));
       if (restored == true && mounted) await _reload();
@@ -1202,7 +1224,8 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
         ),
       ),
     );
-    if (result != null) return _deleteIdWithUndo(result);
+    if (result != null && !result.startsWith('#')) return _deleteIdWithUndo(result);
+    if (result != null) return _showTag(result);
     // Backing out without writing anything leaves the memo this created behind, and one
     // "New memo" row for every time anyone tapped the button and changed their mind.
     await _discardIfBlank(id);
@@ -1228,14 +1251,46 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
           title: memo.title,
           body: memo.body,
           color: memo.color,
+          markdown: memo.markdown,
         ),
       ),
     );
     // Deleting from the editor comes back here, where the undo can be offered. The id is the
     // editor's: it may have moved the words to a new memo.
-    if (result != null) return _deleteIdWithUndo(result);
+    if (result != null && !result.startsWith('#')) return _deleteIdWithUndo(result);
+    if (result != null) return _showTag(result);
     await _reload();
   }
+
+  /// Shows the memos with [tag], its `#` included.
+  Future<void> _showTag(String tag) async {
+    if (!mounted) return;
+    setState(() => _reordering = false);
+    _search.text = tag;
+    await _runSearch(tag);
+  }
+
+  /// The tags under the find box: one tap gathers the memos that carry it.
+  Widget _tagChips() => SizedBox(
+        height: 44,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          children: [
+            for (final tag in _tags)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(
+                  label: Text('#$tag'),
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  selected: tagQuery(_query)?.toLowerCase() == tag.toLowerCase(),
+                  onSelected: (on) => on ? _showTag('#$tag') : _backOut(),
+                ),
+              ),
+          ],
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -1374,6 +1429,7 @@ class _MemoListScreenState extends State<MemoListScreen> with WidgetsBindingObse
             ),
           ),
         ),
+        if (_tags.isNotEmpty) _tagChips(),
         if (!_loaded)
           const Spacer()
         else if (_folders.isEmpty && _memos.isEmpty)

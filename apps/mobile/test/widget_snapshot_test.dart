@@ -25,7 +25,7 @@ class _Vault implements RustLibApi {
             color: 'yellow',
             opacity: 100,
             groupId: i == 140 ? 'f' : '',
-            hasPhoto: false,
+            hasPhoto: false, hasFile: false, markdown: false,
             createdAt: 0,
             updatedAt: 150 - i,
           ),

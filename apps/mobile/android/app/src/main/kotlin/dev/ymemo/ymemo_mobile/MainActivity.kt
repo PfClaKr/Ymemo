@@ -12,7 +12,10 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.view.WindowManager
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import dev.ymemo.ymemo_mobile.widget.Launch
 import dev.ymemo.ymemo_mobile.widget.WidgetStore
 import dev.ymemo.ymemo_mobile.widget.Widgets
@@ -23,6 +26,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.concurrent.thread
+
+/** A provider of our own: two of the same class under different authorities clash. */
+class OpenedFiles : FileProvider()
 
 /**
  * The things Dart cannot do for itself.
@@ -66,6 +72,9 @@ class MainActivity : FlutterFragmentActivity() {
     private companion object {
         /** Tells our own "save as" result apart from anything else the activity is handed. */
         const val SAVE_AS_REQUEST = 0x5A5E
+
+        /** The same for a file being picked. */
+        const val PICK_REQUEST = 0x5A5F
     }
 
     private val channelName = "dev.ymemo/native"
@@ -89,6 +98,9 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingSave: ((Uri) -> Any)? = null
     private var pendingSaveResult: MethodChannel.Result? = null
 
+    /** The Dart call waiting for a file to be picked. */
+    private var pendingPick: MethodChannel.Result? = null
+
     /** The file Dart was last given to write; see [openForDart]. */
     private var created: Uri? = null
 
@@ -100,6 +112,8 @@ class MainActivity : FlutterFragmentActivity() {
                     "syncBinaryPath" -> result.success(syncBinaryPath())
                     "deviceName" -> result.success(deviceName())
                     "openUrl" -> result.success(openUrl(call.arguments as? String))
+                    "viewFile" -> result.success(viewFile(call.arguments as? String))
+                    "pickFile" -> pickFile(result)
                     "setSecure" -> {
                         setSecure(call.arguments as? Boolean ?: false)
                         result.success(null)
@@ -182,6 +196,10 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PICK_REQUEST) {
+            picked(data?.data.takeIf { resultCode == RESULT_OK })
+            return
+        }
         if (requestCode != SAVE_AS_REQUEST) return
         val uri = data?.data
         val save = pendingSave
@@ -195,6 +213,61 @@ class MainActivity : FlutterFragmentActivity() {
             runOnUiThread { finishSave(outcome) }
         }
     }
+
+    /** Asks for any file to read; like "save as", it reaches only the one that is chosen. */
+    private fun pickFile(result: MethodChannel.Result) {
+        if (pendingPick != null) {
+            result.success(null)
+            return
+        }
+        pendingPick = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        runCatching { startActivityForResult(intent, PICK_REQUEST) }.onFailure {
+            pendingPick = null
+            result.error("pick", it.message, null)
+        }
+    }
+
+    /** Hands Dart the file's name and a descriptor for the Rust side to read and close. */
+    private fun picked(uri: Uri?) {
+        val result = pendingPick ?: return
+        pendingPick = null
+        if (uri == null) {
+            result.success(null)
+            return
+        }
+        // Off the UI thread: a file in a cloud drive is fetched as it is opened.
+        thread {
+            val answer = runCatching {
+                val fd = contentResolver.openFileDescriptor(uri, "r")!!.detachFd()
+                mapOf("name" to nameOf(uri), "fd" to fd)
+            }
+            runOnUiThread {
+                answer.fold(result::success) { result.error("pick", it.message, null) }
+            }
+        }
+    }
+
+    private fun nameOf(uri: Uri): String = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment ?: "file"
+
+    /** Lets another app read one of the copies under `opened`, and nothing else. */
+    private fun viewFile(path: String?): Boolean = runCatching {
+        val uri = FileProvider.getUriForFile(this, "$packageName.opened", File(path!!))
+        val type = MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(path.substringAfterLast('.', "").lowercase())
+        startActivity(
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, type ?: "application/octet-stream")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+        )
+    }.isSuccess
 
     private fun writeTo(uri: Uri, bytes: ByteArray): Boolean {
         var begun = false

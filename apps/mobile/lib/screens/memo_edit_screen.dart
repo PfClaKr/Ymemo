@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import '../errand.dart';
 import '../errors.dart';
 import '../host.dart' as host;
+import '../links.dart';
 import '../markdown_style.dart';
 import '../memo_title.dart';
 import '../palette.dart';
@@ -18,7 +19,10 @@ import '../src/rust/api.dart';
 import '../text_merge.dart';
 import '../theme.dart';
 import '../ui_util.dart';
+import '../widgets/link_taps.dart';
+import '../widgets/memo_files.dart';
 import '../widgets/note_photo.dart';
+import '../widgets/read_view.dart';
 import 'history_screen.dart';
 
 /// How many blank lines of [style] a photo needs to stand in, [widthEmMilli] wide or as wide
@@ -45,6 +49,7 @@ class MemoEditScreen extends StatefulWidget {
     required this.title,
     required this.body,
     required this.color,
+    this.markdown = false,
     this.pickPhotoOnOpen = false,
     this.isNew = false,
   });
@@ -53,6 +58,9 @@ class MemoEditScreen extends StatefulWidget {
   final String id;
   final String title;
   final String body;
+
+  /// Whether the whole memo is markdown.
+  final bool markdown;
 
   /// Opens the photo picker as soon as the editor is up, for the two ways of starting a
   /// memo that are about a photo rather than about text.
@@ -70,7 +78,7 @@ class MemoEditScreen extends StatefulWidget {
   State<MemoEditScreen> createState() => _MemoEditScreenState();
 }
 
-class _MemoEditScreenState extends State<MemoEditScreen> {
+class _MemoEditScreenState extends State<MemoEditScreen> with WidgetsBindingObserver {
   /// The memo being written. Another one than was opened, once that one has been deleted on
   /// another device with words still in the field: they go into a new memo.
   late String _id = widget.id;
@@ -84,9 +92,11 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     codeBackground: paletteInk(_color).withValues(alpha: 0.10),
     // The blocks are painted whole behind the field (`CodeBlockPainter` in the body's stack).
     blockBackground: false,
+    markdown: widget.markdown,
   );
   late String _color = widget.color;
   List<FfiAttachment> _photos = [];
+  List<FfiFile> _files = [];
 
   /// What is known to be in the vault. Not `widget.title`/`widget.body`: those are what the
   /// screen opened with, and opening room for a photo changes the stored note underneath it,
@@ -99,6 +109,10 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   /// is longer than the screen.
   final ScrollController _bodyScrollCtl = ScrollController();
   final FocusNode _bodyFocus = FocusNode();
+  final GlobalKey _bodyField = GlobalKey();
+
+  /// The scroll of a memo with a table while it is read; see [ReadView].
+  final ScrollController _readScroll = ScrollController();
 
   /// Writes the note back shortly after typing stops, but **only** while a photo is standing
   /// in it. A photo in the writing is anchored to a line number, and `Vault::upsert` is what
@@ -137,6 +151,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
         marker: _body.marker,
         codeBackground: _body.codeBackground,
         textScaler: MediaQuery.textScalerOf(context),
+        markdown: _body.markdown,
       );
 
   /// Which photo shows its move/resize/detach handles. There is no hovering on a phone, so
@@ -217,8 +232,10 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       builder: (_) => HistoryScreen(
         strings: widget.strings,
         memoId: _id,
-        title: headingFor(_title.text, _body.text, widget.strings.newMemo),
+        title: headingFor(_title.text, _body.text, widget.strings.newMemo,
+            markdown: _body.markdown),
         color: _color,
+        markdown: _body.markdown,
       ),
     ));
     if (restored != true || !mounted) return;
@@ -236,6 +253,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     _title.text = memo.title;
     _body.text = memo.body;
     _savedColor = memo.color;
+    _body.markdown = memo.markdown;
     _showColor(memo.color);
     await _reloadPhotos();
   }
@@ -261,8 +279,11 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     vaultMerged.addListener(_onMerged);
     _title.addListener(_scheduleAutosave);
     _body.addListener(_scheduleAutosave);
+    WidgetsBinding.instance.addObserver(this);
     _bodyFocus.addListener(() {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      setState(() {});
+      if (!_bodyFocus.hasFocus) _readFromHere();
     });
     _body.addListener(() {
       if (!_photos.any((p) => p.mode == FfiPhotoMode.inWriting)) return;
@@ -281,12 +302,215 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     }
   }
 
+  /// How far the keyboard last reached up, and the wait to see that it is really gone.
+  double _keyboard = 0;
+  Timer? _keyboardGone;
+
+  /// The keyboard put away is the writing done: links open again and tables are drawn. It is
+  /// given a moment, for it also goes while another keyboard is being switched to.
+  @override
+  void didChangeMetrics() {
+    final now = View.of(context).viewInsets.bottom;
+    if (now > 0) _keyboardGone?.cancel();
+    if (now == 0 && _keyboard > 0) {
+      _keyboardGone?.cancel();
+      _keyboardGone = Timer(const Duration(milliseconds: 400), () {
+        if (mounted && View.of(context).viewInsets.bottom == 0) _bodyFocus.unfocus();
+      });
+    }
+    _keyboard = now;
+  }
+
+  /// Shows a memo that is read apart from its field about where the field was.
+  void _readFromHere() => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_readScroll.hasClients) return;
+        _readScroll.jumpTo(_bodyScroll.clamp(0, _readScroll.position.maxScrollExtent));
+      });
+
+  /// Puts the caret at [offset] and the keyboard up.
+  void _writeAt(int offset) {
+    _selectedPhoto = null;
+    _body.selection = TextSelection.collapsed(offset: offset.clamp(0, _body.text.length));
+    _bodyFocus.requestFocus();
+  }
+
+  /// Goes where a link leads.
+  Future<void> _follow(Target target) async {
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String text) => messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+    switch (target) {
+      case WebTarget(:final to):
+        if (!await host.openUrl(to)) say(widget.strings.linkNotOpened);
+      case TagTarget(:final to):
+        await _close(result: '#$to');
+      case MemoTarget(:final to):
+        if (!await _save() || !mounted) return;
+        final List<FfiMemo> memos;
+        try {
+          memos = await memoList();
+        } catch (e) {
+          if (mounted) showError(context, e);
+          return;
+        }
+        final memo = findMemo(memos, to);
+        if (memo == null) return say(widget.strings.memoLinkMissing.replaceAll('{name}', to));
+        if (memo.id != _id && mounted) await _openLinked(memo);
+    }
+  }
+
+  /// Opens another memo over this one; back returns here.
+  Future<void> _openLinked(FfiMemo memo) async {
+    final messenger = ScaffoldMessenger.of(context);
+    _bodyFocus.unfocus();
+    final result = await Navigator.of(context).push<String>(MaterialPageRoute(
+      builder: (_) => MemoEditScreen(
+        strings: widget.strings,
+        id: memo.id,
+        title: memo.title,
+        body: memo.body,
+        color: memo.color,
+        markdown: memo.markdown,
+      ),
+    ));
+    if (!mounted) return;
+    PendingEdits.attach(_flushHook); // the other editor's took its place
+    if (result != null && result.startsWith('#')) return _close(result: result);
+    if (result != null) {
+      try {
+        await OtherWrites.run(() => memoDelete(id: result));
+        showUndo(messenger, widget.strings.deleted, widget.strings, () async {
+          try {
+            await OtherWrites.run(memoUndelete);
+          } catch (e) {
+            messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
+          }
+        });
+      } catch (e) {
+        if (mounted) showError(context, e);
+      }
+    }
+    await _onMerged(); // it may have led back to this very memo
+  }
+
+  /// Turns the whole memo into markdown, or back.
+  Future<void> _toggleMarkdown() async {
+    final on = !_body.markdown;
+    if (!await _save() || !mounted) return;
+    try {
+      await memoSetMarkdown(id: _id, markdown: on);
+      if (!mounted) return;
+      setState(() => _body.markdown = on);
+      _writesSeen = null; // a title taken from the writing was taken again
+      await OtherWrites.apart(() => _mergeStored());
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  /// Every memo, while a link to one is being typed.
+  List<FfiMemo>? _linkable;
+
+  /// Names for the `[[` being typed, over the keyboard.
+  Widget _suggestions(BuildContext context) {
+    final caret = _body.selection;
+    final typing = _bodyFocus.hasFocus && caret.isValid && caret.isCollapsed
+        ? beingLinked(_body.text, caret.baseOffset)
+        : null;
+    if (typing == null) {
+      _linkable = null;
+      return const SizedBox.shrink();
+    }
+    final memos = _linkable;
+    if (memos == null) {
+      _linkable = const [];
+      memoList().then((all) {
+        if (mounted && _linkable != null) setState(() => _linkable = all);
+      }).ignore();
+      return const SizedBox.shrink();
+    }
+    final names = suggest(memos, typing.typed, except: _id);
+    if (names.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      height: 44,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        children: [
+          for (final name in names)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: ActionChip(
+                label: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220),
+                  child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+                onPressed: () {
+                  final link = '[[$name]]';
+                  _body.value = TextEditingValue(
+                    text: _body.text.replaceRange(typing.start, caret.baseOffset, link),
+                    selection: TextSelection.collapsed(offset: typing.start + link.length),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Puts a file of any kind on the memo.
+  Future<void> _addFile() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final picked = await host.pickFile();
+      if (picked == null) return;
+      await OtherWrites.apart(() async {
+        // Deleted on another device while the file was being chosen.
+        if (await _mergeStored() == false) await _writeNew(_title.text, _body.text);
+        return fileAdd(memoId: _id, name: picked.name, fd: picked.fd);
+      });
+    } catch (e) {
+      debugPrint('could not attach a file: $e');
+      messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
+      return;
+    }
+    await _reloadPhotos();
+  }
+
+  Future<void> _removeFile(FfiFile file) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await OtherWrites.apart(() => fileRemove(id: file.id));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
+      return _reloadPhotos();
+    }
+    await _reloadPhotos();
+    showUndo(messenger, widget.strings.fileRemoved, widget.strings, _restoreFile);
+  }
+
+  Future<void> _restoreFile() async {
+    try {
+      await OtherWrites.run(fileRestore);
+    } catch (e) {
+      if (mounted) {
+        showUndo(ScaffoldMessenger.of(context), errorMessage(e), widget.strings, _restoreFile);
+      }
+      return;
+    }
+    if (mounted) await _reloadPhotos();
+  }
+
+  /// Reads what is on the memo again: its photos and its files.
   Future<void> _reloadPhotos() async {
     try {
       final list = await attachmentList(memoId: _id);
       if (mounted) setState(() => _photos = list);
+      final files = await fileList(memoId: _id);
+      if (mounted) setState(() => _files = files);
     } catch (e) {
-      debugPrint('could not list the photos: $e'); // the vault closed under the editor
+      debugPrint('could not list what is on the memo: $e'); // the vault closed under the editor
     }
   }
 
@@ -395,6 +619,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       _savedTitle = memo.title;
     }
     if (memo.body != _savedBody) _takeBody(memo.body);
+    if (mounted && memo.markdown != _body.markdown) {
+      setState(() => _body.markdown = memo.markdown);
+    }
     if (memo.color != _savedColor) {
       if (mounted && _color == _savedColor) _showColor(memo.color);
       _savedColor = memo.color;
@@ -558,7 +785,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       });
 
   Future<void> _pickSource() async {
-    final source = await showMenuSheet<ImageSource>(
+    // No source is a file; backing out says nothing.
+    final picked = await showMenuSheet<({ImageSource? source})>(
       context,
       (context) => Column(
         mainAxisSize: MainAxisSize.min,
@@ -566,17 +794,24 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
           ListTile(
             leading: const Icon(Icons.photo_library),
             title: Text(widget.strings.photoGallery),
-            onTap: () => Navigator.pop(context, ImageSource.gallery),
+            onTap: () => Navigator.pop(context, (source: ImageSource.gallery)),
           ),
           ListTile(
             leading: const Icon(Icons.photo_camera),
             title: Text(widget.strings.photoCamera),
-            onTap: () => Navigator.pop(context, ImageSource.camera),
+            onTap: () => Navigator.pop(context, (source: ImageSource.camera)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.attach_file),
+            title: Text(widget.strings.attachFile),
+            onTap: () => Navigator.pop(context, (source: null)),
           ),
         ],
       ),
     );
-    if (source != null) await _addPhoto(source);
+    if (picked == null) return;
+    final source = picked.source;
+    source == null ? await _addFile() : await _addPhoto(source);
   }
 
   @override
@@ -585,6 +820,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     vaultMerged.removeListener(_onMerged);
     _autosave?.cancel();
     _followTimer?.cancel();
+    _keyboardGone?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _readScroll.dispose();
     _title.dispose();
     _body.dispose();
     _bodyScrollCtl.dispose();
@@ -628,15 +866,16 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     _savedTitle = title;
     _savedBody = body;
     await memoSetColor(id: _id, color: _color);
+    if (_body.markdown) await memoSetMarkdown(id: _id, markdown: true);
     _savedColor = _color;
   }
 
   bool _closing = false;
 
   /// Saves and leaves, staying put when the save failed — except to [delete] the memo, for
-  /// which it pops with the memo's id. Only once: a second press of back while the first was
+  /// which it pops with the memo's id. [result] is a `#tag` for the list to show. Only once: a second press of back while the first was
   /// still saving took the list with it, and so did a lock that had closed the editor.
-  Future<void> _close({bool delete = false}) async {
+  Future<void> _close({bool delete = false, String? result}) async {
     if (_closing) return;
     _closing = true;
     final navigator = Navigator.of(context);
@@ -645,7 +884,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     _followTimer?.cancel();
     final saved = await _save();
     if ((saved || delete) && (route?.isCurrent ?? false)) {
-      navigator.pop(delete ? _id : null);
+      navigator.pop(delete ? _id : result);
     } else {
       _closing = false;
     }
@@ -675,6 +914,18 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
         selectionColor: ink.withValues(alpha: 0.3),
       ),
     );
+    final writing = _bodyFocus.hasFocus;
+    final tables =
+        writing ? const <MemoTable>[] : tablesIn(_body.text, markdown: _body.markdown);
+    // A picture whose room is gone from under a table has no place among the pieces.
+    final astray = tables.isNotEmpty &&
+        _photos.any((p) =>
+            p.mode == FfiPhotoMode.inWriting &&
+            tables.any((t) {
+              final at = _linesBefore(_body.text, p.anchorLine).length + 1;
+              return p.anchorLine > 0 ? at >= t.start && at <= t.end : t.start == 0;
+            }));
+    final reading = tables.isNotEmpty && !astray;
     return Theme(
       data: sticky,
       child: PopScope(
@@ -713,8 +964,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
               ),
             ),
             IconButton(
-              icon: const Icon(Icons.add_photo_alternate),
-              tooltip: widget.strings.addPhoto,
+              icon: const Icon(Icons.attach_file),
+              tooltip: widget.strings.addAttachment,
               onPressed: _pickSource,
             ),
             IconButton(
@@ -726,7 +977,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
             // long press — somewhere nobody looks from inside a memo.
             PopupMenuButton<String>(
               onSelected: (action) async {
-                if (action == 'history') {
+                if (action == 'markdown') {
+                  await _toggleMarkdown();
+                } else if (action == 'history') {
                   await _openHistory();
                 } else if (action == 'share') {
                   // What is on screen, not what was last saved: the words being looked at.
@@ -739,6 +992,15 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
               itemBuilder: (context) {
                 final danger = Theme.of(context).colorScheme.error;
                 return [
+                  PopupMenuItem(
+                    value: 'markdown',
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                          _body.markdown ? Icons.check_box : Icons.check_box_outline_blank),
+                      title: Text(widget.strings.wholeMarkdown),
+                    ),
+                  ),
                   PopupMenuItem(
                     value: 'share',
                     child: ListTile(
@@ -830,19 +1092,53 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                           child: LayoutBuilder(
                             builder: (context, area) {
                               final canvas = Size(area.maxWidth, area.maxHeight);
+                              NotePhoto standing(FfiAttachment photo, double top,
+                                      ScrollController scroll) =>
+                                  NotePhoto(
+                                    key: ValueKey(photo.id),
+                                    strings: widget.strings,
+                                    attachment: photo,
+                                    inWriting: true,
+                                    placeAt: top,
+                                    scroll: scroll,
+                                    canvas: canvas,
+                                    baseFont: baseFont,
+                                    ink: ink,
+                                    selected: _selectedPhoto == photo.id,
+                                    onSelect: () => setState(() => _selectedPhoto = photo.id),
+                                    onChanged: _reloadPhotos,
+                                    onRemove: () => _removePhoto(photo),
+                                    onMove: (into) => _movePhoto(photo, intoWriting: into),
+                                    onResize: (width) => _resizePhoto(photo, width),
+                                  );
                               return Stack(
                                 children: [
+                                  if (reading)
+                                    Positioned.fill(
+                                      child: ReadView(
+                                        text: _body.text,
+                                        tables: tables,
+                                        controller: _body,
+                                        style: _bodyStyle,
+                                        photos: inWriting,
+                                        photo: (p) => standing(p, 0, _readScroll),
+                                        scroll: _readScroll,
+                                        onLink: _follow,
+                                        onWrite: _writeAt,
+                                      ),
+                                    ),
                                   // Each code block's background, the width of the field,
                                   // under it and scrolled with it. On the text itself it
                                   // stopped at the end of every line's letters. Typing
                                   // rebuilds only this, or it stayed where a block had been.
+                                  if (!reading)
                                   Positioned.fill(
                                     child: ListenableBuilder(
                                       listenable: _body,
                                       builder: (context, _) => CustomPaint(
                                         painter: CodeBlockPainter(
                                           source: _body.text,
-                                          text: _body.text.contains('```')
+                                          text: _body.markdown || _body.text.contains('```')
                                               ? _body.buildTextSpan(
                                                   context: context,
                                                   style: _bodyStyle,
@@ -851,13 +1147,18 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                               : const TextSpan(),
                                           textScaler: MediaQuery.textScalerOf(context),
                                           color: _body.codeBackground,
+                                          line: _body.marker,
+                                          markdown: _body.markdown,
                                           scroll: _bodyScrollCtl,
                                         ),
                                       ),
                                     ),
                                   ),
                                   Positioned.fill(
-                                    child: TextField(
+                                    child: Offstage(
+                                      offstage: reading,
+                                      child: TextField(
+                                      key: _bodyField,
                                       controller: _body,
                                       scrollController: _bodyScrollCtl,
                                       focusNode: _bodyFocus,
@@ -870,7 +1171,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                         hintText: widget.strings.bodyHint,
                                         // The hint is also the only place the app says what
                                         // ``` does, so it has room to say it.
-                                        hintMaxLines: 3,
+                                        hintMaxLines: 5,
                                         filled: false,
                                         border: InputBorder.none,
                                       ),
@@ -882,7 +1183,18 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                       onTap: () =>
                                           setState(() => _selectedPhoto = null),
                                     ),
+                                    ),
                                   ),
+                                  // Not while writing, when a tap puts the caret.
+                                  if (!writing && !reading)
+                                    Positioned.fill(
+                                      child: LinkTaps(
+                                        field: _bodyField,
+                                        linksOf: () =>
+                                            links(_body.text, markdown: _body.markdown),
+                                        onLink: _follow,
+                                      ),
+                                    ),
                                   // Standing **in** the writing: drawn at the height of the
                                   // words above it, measured with the very style the field
                                   // sets them in. Counting lines would be wrong — a line that
@@ -890,6 +1202,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                   // and the scroll offset keeps the picture with its words
                                   // once the note is longer than the screen.
                                   for (final (photo, top) in [
+                                    if (!reading)
                                     for (final photo in inWriting)
                                       (
                                         photo,
@@ -904,24 +1217,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                                     ListenableBuilder(
                                       key: ValueKey(photo.id),
                                       listenable: _bodyScrollCtl,
-                                      builder: (context, _) => NotePhoto(
-                                        strings: widget.strings,
-                                        attachment: photo,
-                                        inWriting: true,
-                                        placeAt: top - _bodyScroll,
-                                        scroll: _bodyScrollCtl,
-                                        canvas: canvas,
-                                        baseFont: baseFont,
-                                        ink: ink,
-                                        selected: _selectedPhoto == photo.id,
-                                        onSelect: () =>
-                                            setState(() => _selectedPhoto = photo.id),
-                                        onChanged: _reloadPhotos,
-                                        onRemove: () => _removePhoto(photo),
-                                        onMove: (into) =>
-                                            _movePhoto(photo, intoWriting: into),
-                                        onResize: (width) => _resizePhoto(photo, width),
-                                      ),
+                                      builder: (context, _) =>
+                                          standing(photo, top - _bodyScroll, _bodyScrollCtl),
                                     ),
                                   for (final photo in floating)
                                     NotePhoto(
@@ -944,6 +1241,21 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
                             },
                           ),
                         ),
+                        ListenableBuilder(
+                          listenable: _body,
+                          builder: (context, _) => _suggestions(context),
+                        ),
+                        // As the title does, the files step aside where writing needs the room.
+                        if (_files.isNotEmpty && !hideTitle)
+                          ConstrainedBox(
+                            constraints: BoxConstraints(maxHeight: max(54, box.maxHeight * 0.3)),
+                            child: MemoFiles(
+                              strings: widget.strings,
+                              files: _files,
+                              ink: ink,
+                              onRemove: _removeFile,
+                            ),
+                          ),
                         // The band never takes more than half the note, and scrolls inside
                         // what it is given. Without the cap it took its full height first and
                         // the writing lived on the remainder — so with the keyboard up, which

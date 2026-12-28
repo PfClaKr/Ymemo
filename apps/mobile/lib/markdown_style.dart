@@ -7,7 +7,8 @@
 /// - ` ```rust ` and friends open a **code block**, coloured by `code_highlight.dart`.
 ///
 /// Marking the formatting off is the point: nobody has to escape anything, and a memo that
-/// was never meant to be markdown cannot be reformatted behind the user's back.
+/// was never meant to be markdown cannot be reformatted behind the user's back. A memo can
+/// also be switched to markdown as a whole, and then every fence in it is code.
 ///
 /// The memo keeps its markers: `**like this**` is stored exactly as written, and what
 /// changes is only how it is drawn. That is the whole reason this is a `TextEditingController`
@@ -25,9 +26,11 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import 'code_highlight.dart';
+import 'links.dart';
 
 /// One run of the text and how it is drawn.
 class _Run {
@@ -50,6 +53,47 @@ String? fenceTag(String line) {
   return tag.contains('`') ? null : tag;
 }
 
+/// How a line of a memo is read.
+enum Reading { plain, markdown, code }
+
+/// The fences of a memo, walked a line at a time. **As `Fences` in the core's `title.rs`.**
+class Fences {
+  Fences(this.markdown);
+
+  /// The whole memo is markdown, and then every fence is code.
+  final bool markdown;
+  Reading? _open;
+
+  /// Goes past [line] and says how it is read; null for a fence line itself.
+  Reading? past(String line) {
+    final tag = fenceTag(line);
+    if (tag == null) return _open ?? (markdown ? Reading.markdown : Reading.plain);
+    final inside = tag.isEmpty && !markdown ? Reading.markdown : Reading.code;
+    _open = _open == null ? inside : null;
+    return null;
+  }
+
+  /// Whether the line after the last one is code.
+  bool get inCode => _open == Reading.code;
+}
+
+final RegExp _quoteMark = RegExp(r'^\s*> ?');
+final RegExp _rule = RegExp(r'^\s*([-*_])(?: *\1){2,} *\s*$');
+
+/// `---`, `***` or `___`: a line across the note.
+bool isRule(String line) => _rule.hasMatch(line);
+
+/// How many letters of [line] are the marks of the quotes it is in; 0 outside of any.
+int _quoted(String line) {
+  var at = 0;
+  for (var depth = 0; depth < 6; depth++) {
+    final m = _quoteMark.firstMatch(line.substring(at));
+    if (m == null) break;
+    at += m.end;
+  }
+  return at;
+}
+
 /// Splits `text` into styled runs. Every character of `text` appears exactly once, in order,
 /// so the result can back an editable field.
 ///
@@ -63,6 +107,7 @@ List<TextSpan> markdownSpans(
   required Color marker,
   required Color codeBackground,
   bool blockBackground = true,
+  bool markdown = false,
 }) {
   final runs = <_Run>[];
   final inline = base.copyWith(fontFamily: 'monospace', backgroundColor: codeBackground);
@@ -70,18 +115,16 @@ List<TextSpan> markdownSpans(
   final markerStyle = base.copyWith(color: marker);
 
   var offset = 0;
-  var inFence = false;
+  final fences = Fences(markdown);
   // The scanner for the block being typed, made when a fence names a language and thrown
   // away when it closes. Null means the block is drawn plainly, which is what an unnamed
   // fence has always done.
   CodeScanner? scanner;
-  /// Whether the fence we are inside is a bare one, where the marks are read.
-  var markdownRegion = false;
   final lines = _lines(text);
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i];
     final end = offset + line.length;
-    final tag = fenceTag(line);
+    final reading = fences.past(line);
     // The newline between two lines is a character of the memo like any other, and the runs
     // have to account for it or every multi-line note falls back to plain text.
     void endLine(TextStyle style) {
@@ -91,23 +134,14 @@ List<TextSpan> markdownSpans(
 
     // A fence line toggles the block. The line itself is drawn as code, so an unclosed
     // fence looks unfinished rather than looking like ordinary writing.
-    if (tag != null) {
-      if (inFence) {
-        inFence = false;
-        scanner = null;
-        markdownRegion = false;
-      } else {
-        inFence = true;
-        // Only the opening fence names a language; the closing one is bare. A bare fence is
-        // not code at all — it is where the markdown marks start meaning something.
-        markdownRegion = tag.isEmpty;
-        scanner = markdownRegion ? null : CodeScanner(tag);
-      }
+    if (reading == null) {
+      final tag = fences.inCode ? fenceTag(line)! : '';
+      scanner = tag.isEmpty ? null : CodeScanner(tag);
       runs.add(_Run(offset, end, mono.copyWith(color: marker)));
       endLine(mono);
       continue;
     }
-    if (inFence && !markdownRegion) {
+    if (reading == Reading.code) {
       final colouring = scanner;
       if (colouring != null && colouring.colours) {
         var at = offset;
@@ -121,32 +155,12 @@ List<TextSpan> markdownSpans(
       endLine(mono);
       continue;
     }
-    if (!inFence) {
-      // Outside a region the writing is writing: no marks are read, nothing is restyled.
-      runs.add(_Run(offset, end, base));
-      endLine(base);
-      continue;
-    }
-
-    final heading = _headingLevel(line);
-    if (heading > 0) {
-      final hashes = line.indexOf(' ') + 1;
-      runs.add(_Run(offset, offset + hashes, markerStyle));
-      runs.addAll(_inline(
-        line.substring(hashes),
-        offset + hashes,
-        base.copyWith(
-          fontWeight: FontWeight.w700,
-          fontSize: (base.fontSize ?? 14) * _headingScale[heading - 1],
-        ),
-        markerStyle,
-        inline,
-      ));
-      endLine(base);
-      continue;
-    }
-
-    runs.addAll(_inline(line, offset, base, markerStyle, inline));
+    final inMarkdown = reading == Reading.markdown;
+    final drawn = inMarkdown
+        ? _markdownLine(line, offset, base, markerStyle, inline)
+        // Outside a region the writing is writing: no marks are read, nothing is restyled.
+        : [_Run(offset, end, base)];
+    runs.addAll(_withLinks(drawn, line, offset, marker.withValues(alpha: 1), inMarkdown));
     endLine(base);
   }
 
@@ -165,35 +179,207 @@ List<TextSpan> markdownSpans(
   return spans;
 }
 
-/// The fenced code blocks in [text] — from a fence that names a language to the fence that
-/// closes it, both included, or to the end of an unclosed one — as character ranges. A bare
-/// fence is a markdown region, not code, and has no block drawn behind it.
-List<TextRange> codeBlockRanges(String text) {
-  final ranges = <TextRange>[];
+/// One line of markdown: its quote marks, then a rule, a heading or writing.
+List<_Run> _markdownLine(
+    String line, int offset, TextStyle base, TextStyle marker, TextStyle inline) {
+  final quote = _quoted(line);
+  final runs = [if (quote > 0) _Run(offset, offset + quote, marker)];
+  var body = base;
+  if (quote > 0) {
+    final ink = base.color ?? const Color(0xFF2B2B22);
+    body = base.copyWith(color: ink.withValues(alpha: ink.a * 0.72));
+  }
+  final rest = line.substring(quote);
+  final from = offset + quote;
+  if (isRule(rest)) return runs..add(_Run(from, from + rest.length, marker));
+  final heading = _headingLevel(rest);
+  if (heading == 0) return runs..addAll(_inline(rest, from, body, marker, inline));
+  final title = body.copyWith(
+    fontWeight: FontWeight.w700,
+    fontSize: (base.fontSize ?? 14) * _headingScale[heading - 1],
+  );
+  return runs
+    ..add(_Run(from, from + heading + 1, marker))
+    ..addAll(_inline(rest.substring(heading + 1), from + heading + 1, title, marker, inline));
+}
+
+/// [runs] with the links of [line] drawn as such over whatever else they are.
+List<_Run> _withLinks(List<_Run> runs, String line, int offset, Color color, bool markdown) {
+  final found = [
+    for (final l in lineLinks(line, markdown: markdown))
+      // `[words](address)` is drawn by its words, which [_inline] underlines.
+      if (l.target is! WebTarget || line[l.start] != '[')
+        (start: l.start + offset, end: l.end + offset, tag: l.target is TagTarget),
+  ];
+  if (found.isEmpty) return runs;
+  final out = <_Run>[];
+  for (final run in runs) {
+    var at = run.start;
+    for (final l in found) {
+      final from = math.max(l.start, at), to = math.min(l.end, run.end);
+      if (from >= to) continue;
+      if (from > at) out.add(_Run(at, from, run.style));
+      out.add(_Run(
+          from,
+          to,
+          run.style.copyWith(
+            color: color,
+            fontStyle: FontStyle.normal,
+            decoration: l.tag ? null : TextDecoration.underline,
+            decorationColor: color.withValues(alpha: 0.5),
+          )));
+      at = to;
+    }
+    if (at < run.end) out.add(_Run(at, run.end, run.style));
+  }
+  return out;
+}
+
+/// What [CodeBlockPainter] paints around some of the writing.
+enum MarkKind { code, quote, rule }
+
+typedef Mark = ({MarkKind kind, TextRange range});
+
+/// What in [text] has something painted around it: a code block, both its fences included or
+/// to the end of an unclosed one; the lines of a quote; and a rule. A bare fence in a memo that
+/// is not markdown is a region rather than code, and has nothing.
+List<Mark> marksIn(String text, {bool markdown = false}) {
+  final marks = <Mark>[];
+  final fences = Fences(markdown);
   var offset = 0;
-  var inFence = false;
-  int? start;
+  int? code, quote;
+  var quoteEnd = 0;
+  void add(MarkKind kind, int from, int to) =>
+      marks.add((kind: kind, range: TextRange(start: from, end: to)));
+  void endQuote() {
+    if (quote case final from?) add(MarkKind.quote, from, quoteEnd);
+    quote = null;
+  }
+
   for (final line in _lines(text)) {
     final end = offset + line.length;
-    final tag = fenceTag(line);
-    if (tag != null) {
-      if (inFence) {
-        if (start != null) ranges.add(TextRange(start: start, end: end));
-        inFence = false;
-        start = null;
-      } else {
-        inFence = true;
-        if (tag.isNotEmpty) start = offset;
+    final reading = fences.past(line);
+    final quoted = reading == Reading.markdown ? _quoted(line) : 0;
+    if (quoted > 0) {
+      quote ??= offset;
+      quoteEnd = end;
+    } else {
+      endQuote();
+    }
+    if (reading == null) {
+      if (code != null) {
+        add(MarkKind.code, code, end);
+        code = null;
+      } else if (fences.inCode) {
+        code = offset;
       }
+    } else if (reading == Reading.markdown && isRule(line.substring(quoted))) {
+      add(MarkKind.rule, offset, end);
     }
     offset = end + 1;
   }
-  if (start != null) ranges.add(TextRange(start: start, end: text.length));
-  return ranges;
+  endQuote();
+  if (code != null) add(MarkKind.code, code, text.length);
+  return marks;
+}
+
+/// The fenced code blocks of [text], as character ranges.
+List<TextRange> codeBlockRanges(String text, {bool markdown = false}) => [
+      for (final m in marksIn(text, markdown: markdown))
+        if (m.kind == MarkKind.code) m.range,
+    ];
+
+/// A table: where it stands in the memo, its rows with the header first, and how each column
+/// stands. Shown as one while the memo is read; see `read_view.dart`.
+class MemoTable {
+  const MemoTable(this.start, this.end, this.rows, this.rowStarts, this.columns);
+  final int start;
+  final int end;
+  final List<List<String>> rows;
+
+  /// Where each row's line begins in the memo.
+  final List<int> rowStarts;
+  final List<TextAlign> columns;
+}
+
+/// The tables of [text]. **Read as `table` in the desktop's `markdown.rs` does.**
+List<MemoTable> tablesIn(String text, {bool markdown = false}) {
+  if (!text.contains('|')) return const [];
+  final out = <MemoTable>[];
+  final fences = Fences(markdown);
+  // The lines of markdown that stand together, and where each begins.
+  final held = <(int, String)>[];
+  void take() {
+    for (var i = 0; i + 1 < held.length; i++) {
+      final head = _cells(held[i].$2);
+      final columns = head == null ? null : _columns(held[i + 1].$2);
+      if (columns == null || columns.length != head!.length) continue;
+      final rows = [head];
+      final starts = [held[i].$1];
+      var next = i + 2;
+      for (; next < held.length; next++) {
+        final row = _cells(held[next].$2);
+        if (row == null) break;
+        rows.add(row);
+        starts.add(held[next].$1);
+      }
+      final (at, last) = held[next - 1];
+      out.add(MemoTable(starts.first, at + last.length, rows, starts, columns));
+      i = next - 1;
+    }
+    held.clear();
+  }
+
+  var offset = 0;
+  for (final line in _lines(text)) {
+    if (fences.past(line) == Reading.markdown && _quoted(line) == 0) {
+      held.add((offset, line));
+    } else {
+      take();
+    }
+    offset += line.length + 1;
+  }
+  take();
+  return out;
+}
+
+/// The cells of a table's line, when it could be one. `\|` is a bar that divides nothing.
+List<String>? _cells(String line) {
+  if (!line.contains('|')) return null;
+  var rest = line.trim();
+  if (rest.startsWith('|')) rest = rest.substring(1);
+  final out = [StringBuffer()];
+  for (var i = 0; i < rest.length; i++) {
+    if (rest[i] == r'\' && i + 1 < rest.length && rest[i + 1] == '|') {
+      out.last.write(rest[++i]);
+    } else if (rest[i] != '|') {
+      out.last.write(rest[i]);
+    } else if (i + 1 < rest.length) {
+      out.add(StringBuffer());
+    }
+  }
+  return [for (final cell in out) cell.toString().trim()];
+}
+
+final RegExp _columnMark = RegExp(r'^:?-+:?$');
+
+/// How each column stands, from the `|---|:-:|` under a header; null for any other line.
+List<TextAlign>? _columns(String line) {
+  final cells = _cells(line);
+  if (cells == null || !cells.every(_columnMark.hasMatch)) return null;
+  return [
+    for (final cell in cells)
+      !cell.endsWith(':')
+          ? TextAlign.left
+          : cell.startsWith(':')
+              ? TextAlign.center
+              : TextAlign.right,
+  ];
 }
 
 /// One rounded background behind each code block of [text], the whole width of the field —
-/// what [markdownSpans] leaves out with `blockBackground: false`.
+/// what [markdownSpans] leaves out with `blockBackground: false` — the bar beside a quote, and
+/// the line of a rule.
 ///
 /// It lays the text out again to find where each block's lines landed, which is the only way
 /// to know with lines that wrapped, so [text] must be the very span the field draws (its
@@ -207,7 +393,10 @@ class CodeBlockPainter extends CustomPainter {
     required this.color,
     this.scroll,
     this.inset = 0,
-  })  : ranges = codeBlockRanges(source),
+    this.line = Colors.transparent,
+    bool markdown = false,
+    List<Mark>? marks,
+  })  : marks = marks ?? marksIn(source, markdown: markdown),
         super(repaint: scroll);
 
   /// The plain memo, which decides where the blocks are; [text] is how it is drawn.
@@ -219,14 +408,20 @@ class CodeBlockPainter extends CustomPainter {
 
   /// How far the background reaches past the text on either side, where there is room.
   final double inset;
-  final List<TextRange> ranges;
 
-  /// Top and bottom of each block, kept: scrolling repaints this every frame, and laying the
+  /// The colour of a quote's bar and of a rule.
+  final Color line;
+  final List<Mark> marks;
+
+  List<TextRange> get ranges =>
+      [for (final m in marks) if (m.kind == MarkKind.code) m.range];
+
+  /// Top, bottom and right of each mark's writing, kept: scrolling repaints this every frame, and laying the
   /// whole memo out again each time is what made a long one stutter.
-  List<(double, double)>? _bands;
+  List<(MarkKind, double, double, double)>? _bands;
   double _bandsWidth = 0;
 
-  List<(double, double)> _measure(double width) {
+  List<(MarkKind, double, double, double)> _measure(double width) {
     final base = text.style;
     final painter = TextPainter(
       text: text,
@@ -238,15 +433,16 @@ class CodeBlockPainter extends CustomPainter {
       // painted half a line low.
       strutStyle: base == null ? null : StrutStyle.fromTextStyle(base, forceStrutHeight: true),
     )..layout(maxWidth: width);
-    final bands = <(double, double)>[];
-    for (final range in ranges) {
+    final bands = <(MarkKind, double, double, double)>[];
+    for (final (:kind, :range) in marks) {
       final boxes = painter.getBoxesForSelection(
         TextSelection(baseOffset: range.start, extentOffset: range.end),
       );
       if (boxes.isEmpty) continue;
       final top = boxes.map((b) => b.top).reduce(math.min);
       final bottom = boxes.map((b) => b.bottom).reduce(math.max);
-      bands.add((top, bottom));
+      final right = boxes.map((b) => b.right).reduce(math.max);
+      bands.add((kind, top, bottom, right));
     }
     painter.dispose();
     return bands;
@@ -254,7 +450,7 @@ class CodeBlockPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (ranges.isEmpty) return;
+    if (marks.isEmpty) return;
     var bands = _bands;
     if (bands == null || _bandsWidth != size.width) {
       bands = _bands = _measure(size.width);
@@ -263,12 +459,24 @@ class CodeBlockPainter extends CustomPainter {
     final controller = scroll;
     final dy = controller != null && controller.hasClients ? controller.offset : 0.0;
     final paint = Paint()..color = color;
-    for (final (top, bottom) in bands) {
-      canvas.drawRRect(
-        RRect.fromLTRBR(-inset, top - dy - 2, size.width + inset, bottom - dy + 2,
-            const Radius.circular(6)),
-        paint,
-      );
+    final ruled = Paint()..color = line;
+    for (final (kind, top, bottom, right) in bands) {
+      switch (kind) {
+        case MarkKind.code:
+          canvas.drawRRect(
+            RRect.fromLTRBR(-inset, top - dy - 2, size.width + inset, bottom - dy + 2,
+                const Radius.circular(6)),
+            paint,
+          );
+        case MarkKind.quote:
+          canvas.drawRRect(
+            RRect.fromLTRBR(-10, top - dy, -7, bottom - dy, const Radius.circular(2)),
+            ruled,
+          );
+        case MarkKind.rule:
+          final middle = (top + bottom) / 2 - dy;
+          canvas.drawRect(Rect.fromLTRB(right + 6, middle - 0.75, size.width, middle + 0.75), ruled);
+      }
     }
   }
 
@@ -277,6 +485,8 @@ class CodeBlockPainter extends CustomPainter {
       old.source != source ||
       old.text != text ||
       old.color != color ||
+      old.line != line ||
+      !listEquals(old.marks, marks) ||
       old.textScaler != textScaler ||
       old.scroll != scroll;
 }
@@ -298,6 +508,7 @@ double heightAsDrawn(
   required Color marker,
   required Color codeBackground,
   required TextScaler textScaler,
+  bool markdown = false,
 }) {
   if (text.isEmpty) return 0;
   final painter = TextPainter(
@@ -309,6 +520,7 @@ double heightAsDrawn(
         marker: marker,
         codeBackground: codeBackground,
         blockBackground: false,
+        markdown: markdown,
       ),
     ),
     textDirection: TextDirection.ltr,
@@ -401,7 +613,11 @@ class MarkdownEditingController extends TextEditingController {
     required this.marker,
     required this.codeBackground,
     this.blockBackground = true,
+    this.markdown = false,
   });
+
+  /// Whether the whole memo is markdown.
+  bool markdown;
 
   /// Off where the field paints whole blocks behind itself; see [markdownSpans].
   final bool blockBackground;
@@ -411,6 +627,16 @@ class MarkdownEditingController extends TextEditingController {
   Color marker;
   Color codeBackground;
 
+  /// The whole text as it is drawn.
+  List<TextSpan> spans(TextStyle base) => markdownSpans(
+        text,
+        base: base,
+        marker: marker,
+        codeBackground: codeBackground,
+        blockBackground: blockBackground,
+        markdown: markdown,
+      );
+
   @override
   TextSpan buildTextSpan({
     required BuildContext context,
@@ -418,13 +644,7 @@ class MarkdownEditingController extends TextEditingController {
     required bool withComposing,
   }) {
     final base = style ?? const TextStyle();
-    final spans = markdownSpans(
-      text,
-      base: base,
-      marker: marker,
-      codeBackground: codeBackground,
-      blockBackground: blockBackground,
-    );
+    final spans = this.spans(base);
     // A phone keyboard composes nearly every word, so the styling has to stand while it
     // does; only the framework's own underline goes on top.
     final composing =

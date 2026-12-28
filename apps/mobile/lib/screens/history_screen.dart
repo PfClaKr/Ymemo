@@ -29,12 +29,16 @@ class HistoryScreen extends StatefulWidget {
     required this.memoId,
     required this.title,
     required this.color,
+    this.markdown = false,
   });
 
   final FfiStrings strings;
   final String memoId;
   final String title;
   final String color;
+
+  /// Whether the whole memo is markdown, now: its versions are drawn as it is.
+  final bool markdown;
 
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
@@ -168,7 +172,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               // that changed only the title looked like the one before it.
                               if (revision.body.isNotEmpty &&
                                   revision.title.trim().isNotEmpty &&
-                                  revision.title.trim() != firstLine(revision.body).trim())
+                                  revision.title.trim() != firstLine(revision.body, markdown: widget.markdown).trim())
                                 Padding(
                                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                                   child: Text(
@@ -184,6 +188,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 child: _VersionText(
                                   text: revision.body.isEmpty ? revision.title : revision.body,
                                   ink: ink,
+                                  markdown: widget.markdown,
                                 ),
                               ),
                               // A deletion is a revision with nothing in it; the version
@@ -218,9 +223,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
 /// out without putting the whole version back. It used to be the raw string: every fence and
 /// asterisk, which looked like no note anybody had written.
 class _VersionText extends StatelessWidget {
-  const _VersionText({required this.text, required this.ink});
+  const _VersionText({required this.text, required this.ink, required this.markdown});
 
   final String text;
+  final bool markdown;
   final Color ink;
 
   @override
@@ -237,6 +243,7 @@ class _VersionText extends StatelessWidget {
         marker: ink.withValues(alpha: 0.45),
         codeBackground: codeBackground,
         blockBackground: false,
+        markdown: markdown,
       ),
     );
     return Stack(
@@ -251,6 +258,8 @@ class _VersionText extends StatelessWidget {
               text: span,
               textScaler: MediaQuery.textScalerOf(context),
               color: codeBackground,
+              line: ink.withValues(alpha: 0.45),
+              markdown: markdown,
               inset: 6,
             ),
           ),

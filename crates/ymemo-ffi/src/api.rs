@@ -23,7 +23,8 @@ use ymemo_core::diag;
 
 use crate::globals::{
     decide_device, lan_lock, rejected_lock, relock, remember_delete, settle_decided, sync_lock,
-    vault_lock, with_sync, with_vault, DECIDED, LAST_DELETE, LAST_HISTORY, LAST_PHOTO_REMOVAL,
+    vault_lock, with_sync, with_vault, DECIDED, LAST_DELETE, LAST_FILE_REMOVAL, LAST_HISTORY,
+    LAST_PHOTO_REMOVAL,
 };
 use ymemo_i18n::t;
 
@@ -38,6 +39,10 @@ pub struct FfiMemo {
     /// Whether the memo has a photo on it. A memo with nothing written but a picture would
     /// otherwise be one "New memo" row beside another.
     pub has_photo: bool,
+    /// The same for a file.
+    pub has_file: bool,
+    /// The whole memo is markdown, not only what a bare fence marks off.
+    pub markdown: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -54,6 +59,8 @@ impl From<Memo> for FfiMemo {
             // Filled in by the list, which asks once for the whole list rather than once a
             // row; on its own a memo does not know.
             has_photo: false,
+            has_file: false,
+            markdown: m.markdown,
             created_at: m.created_at,
             updated_at: m.updated_at,
         }
@@ -384,6 +391,19 @@ pub struct FfiStrings {
     pub open: String,
     /// Leaving a panel of the lock screen without doing what it offers.
     pub back: String,
+
+    // Files, links and tags.
+    pub add_attachment: String,
+    pub attach_file: String,
+    pub file_missing: String,
+    pub file_remove: String,
+    pub file_removed: String,
+    pub file_save: String,
+    pub file_not_opened: String,
+    pub file_unreadable: String,
+    pub whole_markdown: String,
+    pub link_not_opened: String,
+    pub memo_link_missing: String,
 }
 
 /// Collects the mobile strings for the current language.
@@ -593,6 +613,18 @@ pub fn mobile_strings() -> FfiStrings {
         project_page: t!("ui.settings_project"),
         open: t!("ui.list_menu_open"),
         back: t!("mobile.back"),
+
+        add_attachment: t!("ui.sticky_attach"),
+        attach_file: t!("mobile.attach_file"),
+        file_missing: t!("ui.sticky_file_missing"),
+        file_remove: t!("ui.sticky_file_remove"),
+        file_removed: t!("ui.sticky_file_removed"),
+        file_save: t!("ui.sticky_file_save"),
+        file_not_opened: t!("msg.file_not_opened"),
+        file_unreadable: t!("msg.file_unreadable"),
+        whole_markdown: t!("ui.sticky_markdown"),
+        link_not_opened: t!("msg.link_not_opened"),
+        memo_link_missing: t!("msg.memo_link_missing"),
     }
 }
 
@@ -630,6 +662,7 @@ pub fn vault_close() -> Result<()> {
     // vault the user has just shut.
     remember_delete(None);
     relock(&LAST_PHOTO_REMOVAL).take();
+    relock(&LAST_FILE_REMOVAL).take();
     relock(&LAST_HISTORY).take();
     Ok(())
 }
@@ -714,14 +747,24 @@ pub fn vault_reset(vault_dir: String, cache_db_path: String) -> Result<()> {
     vault_close()
 }
 
+/// Turns memos into rows that say what is on them, asked once for the whole list.
+fn rows_of(v: &Vault) -> Result<impl Fn(Memo) -> FfiMemo> {
+    let (photos, files) = (v.store().memos_with_attachments()?, v.store().memos_with_files()?);
+    Ok(move |m: Memo| FfiMemo {
+        has_photo: photos.contains(&m.id),
+        has_file: files.contains(&m.id),
+        ..FfiMemo::from(m)
+    })
+}
+
 /// Memos, most recently updated first.
 pub fn memo_list() -> Result<Vec<FfiMemo>> {
     with_vault(|v| {
-        let with_photo = v.store().memos_with_attachments()?;
+        let rows = rows_of(v)?;
         Ok(v.store()
             .list()?
             .into_iter()
-            .map(|m| FfiMemo { has_photo: with_photo.contains(&m.id), ..FfiMemo::from(m) })
+            .map(rows)
             .collect())
     })
 }
@@ -765,9 +808,9 @@ pub fn memo_discard_if_blank(id: String) -> Result<bool> {
         if !memo.is_blank() {
             return Ok(false);
         }
-        // A photo makes it a note, and a cache that cannot be read is not grounds for
-        // deleting anything.
-        if !v.store().attachments_of(&id)?.is_empty() {
+        // A photo or a file makes it a note, and a cache that cannot be read is not grounds
+        // for deleting anything.
+        if !v.store().attachments_of(&id)?.is_empty() || !v.store().files_of(&id)?.is_empty() {
             return Ok(false);
         }
         v.delete(&id)?;
@@ -922,6 +965,28 @@ pub fn memo_set_color(id: String, color: String) -> Result<()> {
     })
 }
 
+/// Turns the whole memo into markdown, or back. A title taken from the writing is taken again:
+/// a heading loses its hashes, or gets them back.
+pub fn memo_set_markdown(id: String, markdown: bool) -> Result<()> {
+    with_vault(|v| {
+        let mut memo = v
+            .store()
+            .get(&id)?
+            .ok_or_else(|| anyhow!(t!("core.memo_not_found", id = id)))?;
+        if memo.markdown == markdown {
+            return Ok(());
+        }
+        let derived = |m: &Memo| ymemo_core::title::derive_title(&m.body, m.markdown);
+        let taken = !memo.title.is_empty() && memo.title == derived(&memo);
+        memo.markdown = markdown;
+        if taken {
+            memo.title = derived(&memo);
+        }
+        memo.updated_at = now_millis();
+        v.upsert(&memo)
+    })
+}
+
 /// Moves a memo into a group; an empty `group_id` moves it to the top level.
 pub fn memo_set_group(id: String, group_id: String) -> Result<()> {
     with_vault(|v| {
@@ -968,16 +1033,9 @@ pub fn attachment_add(
 /// **Plaintext** — for the user's own "save as" and nothing else. Written to `fd`, which is
 /// closed here: whole in memory, a vault with many photos was more than the phone allows.
 pub fn export_markdown_zip(fd: i32) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::FromRawFd;
-        // SAFETY: the host detached the descriptor for this call, so nothing else owns it.
-        let file = unsafe { std::fs::File::from_raw_fd(fd) };
-        let export = with_vault(|v| ymemo_core::export::Export::of(v))?;
-        export.write_to(std::io::BufWriter::new(file))
-    }
-    #[cfg(not(unix))]
-    anyhow::bail!("no descriptor {fd} on this system")
+    let file = open_fd(fd)?;
+    let export = with_vault(|v| ymemo_core::export::Export::of(v))?;
+    export.write_to(std::io::BufWriter::new(file))
 }
 
 /// Photo bytes. Errors while the blob has not synced yet; draw a placeholder instead.
@@ -1067,6 +1125,119 @@ pub fn attachment_restore() -> Result<Option<String>> {
     })
 }
 
+/// A file on a memo, as handed to Dart; its bytes only ever go to a file.
+pub struct FfiFile {
+    pub id: String,
+    pub memo_id: String,
+    pub hash: String,
+    pub name: String,
+    /// `name` made safe to write a file under, its extension kept.
+    pub safe_name: String,
+    pub size: i64,
+    /// Its bytes have not arrived from the other device yet.
+    pub missing: bool,
+}
+
+fn file_row(v: &Vault, f: ymemo_core::AttachedFile) -> FfiFile {
+    FfiFile {
+        missing: !v.has_blob(&f.hash),
+        safe_name: ymemo_core::export::file_name(&f.name),
+        id: f.id,
+        memo_id: f.memo_id,
+        hash: f.hash,
+        name: f.name,
+        size: f.size,
+    }
+}
+
+/// The files on a memo, oldest first.
+pub fn file_list(memo_id: String) -> Result<Vec<FfiFile>> {
+    with_vault(|v| Ok(v.store().files_of(&memo_id)?.into_iter().map(|f| file_row(v, f)).collect()))
+}
+
+/// Puts what `fd` reads on the memo as a file called `name`, and closes it. One over the limit
+/// is refused before it is all in memory.
+pub fn file_add(memo_id: String, name: String, fd: i32) -> Result<FfiFile> {
+    use std::io::Read;
+    let source = open_fd(fd)?;
+    let mut data = Vec::new();
+    source.take(ymemo_core::MAX_FILE_BYTES + 1).read_to_end(&mut data)?;
+    let added = with_vault(|v| {
+        let file = v.attach_file(&memo_id, &data, &name)?;
+        Ok(file_row(v, file))
+    });
+    drop(data);
+    ymemo_core::give_back_memory();
+    added
+}
+
+/// Writes a file's bytes to `fd`, a place the user chose, and closes it.
+pub fn file_save(id: String, fd: i32) -> Result<()> {
+    use std::io::Write;
+    let mut to = open_fd(fd)?;
+    to.write_all(&bytes_of_file(&id)?)?;
+    ymemo_core::give_back_memory();
+    Ok(())
+}
+
+/// Writes a plaintext copy of a file under `dir` for another app to open, and returns its
+/// path. The caller clears `dir` when the vault is locked.
+pub fn file_open_copy(id: String, dir: String) -> Result<String> {
+    let name = with_vault(|v| {
+        let file = v.store().get_file(&id)?;
+        file.map(|f| f.name).ok_or_else(|| anyhow!(t!("core.file_not_found", id = id)))
+    })?;
+    let own = Path::new(&dir).join(&id);
+    std::fs::create_dir_all(&own)?;
+    let path = own.join(ymemo_core::export::file_name(&name));
+    if !path.exists() {
+        ymemo_core::fsutil::write_atomic_private(&path, &bytes_of_file(&id)?)?;
+        ymemo_core::give_back_memory();
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Takes a file off its memo, keeping it for one [`file_restore`].
+pub fn file_remove(id: String) -> Result<()> {
+    let removed = with_vault(|v| {
+        v.remove_file(&id)?.ok_or_else(|| anyhow!(t!("core.file_not_found", id = id)))
+    })?;
+    *relock(&LAST_FILE_REMOVAL) = Some(removed);
+    Ok(())
+}
+
+/// Puts back the file [`file_remove`] last took. False when there is none.
+pub fn file_restore() -> Result<bool> {
+    let Some(removed) = relock(&LAST_FILE_REMOVAL).take() else { return Ok(false) };
+    with_vault(|v| {
+        // Kept when it could not be written, to be tried again.
+        v.restore_file(&removed)
+            .inspect_err(|_| *relock(&LAST_FILE_REMOVAL) = Some(removed.clone()))
+    })?;
+    Ok(true)
+}
+
+fn bytes_of_file(id: &str) -> Result<Vec<u8>> {
+    with_vault(|v| {
+        let file = v.store().get_file(id)?;
+        let file = file.ok_or_else(|| anyhow!(t!("core.file_not_found", id = id)))?;
+        v.attachment_bytes(&file.hash)
+    })
+}
+
+/// Takes over a descriptor the host detached for this call.
+#[cfg(unix)]
+fn open_fd(fd: i32) -> Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: the host detached the descriptor for this call, so nothing else owns it.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+#[cfg(not(unix))]
+fn open_fd(fd: i32) -> Result<std::fs::File> {
+    anyhow::bail!("no descriptor {fd} on this system")
+}
+
 /// All groups, sorted by name.
 pub fn group_list() -> Result<Vec<FfiGroup>> {
     with_vault(|v| Ok(v.store().list_groups()?.into_iter().map(FfiGroup::from).collect()))
@@ -1098,7 +1269,7 @@ pub fn memos_in_group(group_id: String) -> Result<Vec<FfiMemo>> {
     with_vault(|v| {
         let known: std::collections::HashSet<String> =
             v.store().list_groups()?.into_iter().map(|g| g.id).collect();
-        let with_photo = v.store().memos_with_attachments()?;
+        let rows = rows_of(v)?;
         let at_root = group_id.is_empty();
         Ok(v.store()
             .list()?
@@ -1110,7 +1281,7 @@ pub fn memos_in_group(group_id: String) -> Result<Vec<FfiMemo>> {
                     at_root // no group, or one that is gone
                 }
             })
-            .map(|m| FfiMemo { has_photo: with_photo.contains(&m.id), ..FfiMemo::from(m) })
+            .map(rows)
             .collect())
     })
 }
@@ -1868,6 +2039,51 @@ mod tests {
     }
 
     /// Attachment surface: add, list, resize, read bytes, remove.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_goes_on_a_memo_and_out_again() {
+        use std::os::fd::IntoRawFd;
+        let _guard = lock_vault_for_test();
+        let base = std::env::temp_dir().join(format!("ymemo-ffi-file-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        let at = |name: &str| base.join(name);
+        vault_open(at("vault").to_string_lossy().into(), at("cache.db").to_string_lossy().into(), "pw".into())
+            .unwrap();
+        let memo_id = memo_upsert(None, "".into(), "".into()).unwrap();
+        std::fs::write(at("in"), b"a document").unwrap();
+        let read = || std::fs::File::open(at("in")).unwrap().into_raw_fd();
+        let file = file_add(memo_id.clone(), "a/b.pdf".into(), read()).unwrap();
+        assert!(!file.missing && file.size == 10 && !file.safe_name.contains('/'));
+        assert!(!memo_discard_if_blank(memo_id.clone()).unwrap(), "a file makes it a memo");
+        assert!(memo_list().unwrap()[0].has_file);
+
+        file_save(file.id.clone(), std::fs::File::create(at("out")).unwrap().into_raw_fd()).unwrap();
+        assert_eq!(std::fs::read(at("out")).unwrap(), b"a document");
+        let copy = file_open_copy(file.id.clone(), at("opened").to_string_lossy().into()).unwrap();
+        assert!(copy.ends_with(&file.safe_name) && std::fs::read(copy).unwrap() == b"a document");
+
+        file_remove(file.id.clone()).unwrap();
+        assert!(file_remove(file.id).is_err() && file_list(memo_id.clone()).unwrap().is_empty());
+        assert!(file_restore().unwrap() && !file_restore().unwrap());
+        assert_eq!(file_list(memo_id.clone()).unwrap().len(), 1);
+
+        // Over the limit, and sparse: refused without writing 50 MB.
+        let big = std::fs::File::create(at("big")).unwrap();
+        big.set_len(ymemo_core::MAX_FILE_BYTES + 5).unwrap();
+        let big = std::fs::File::open(at("big")).unwrap().into_raw_fd();
+        assert!(file_add(memo_id.clone(), "big".into(), big).is_err());
+
+        // A title taken from the writing is taken again; one somebody chose is not.
+        let titled = |id: &str| memo_list().unwrap().into_iter().find(|m| m.id == id).unwrap().title;
+        let own = memo_upsert(None, "# 회의".into(), "# 회의\n본문".into()).unwrap();
+        memo_set_markdown(own.clone(), true).unwrap();
+        assert_eq!(titled(&own), "회의");
+        memo_set_markdown(own.clone(), false).unwrap();
+        assert_eq!(titled(&own), "# 회의");
+        vault_close().unwrap();
+        std::fs::remove_dir_all(&base).ok();
+    }
+
     #[test]
     fn attachment_surface_roundtrip() {
         let _guard = lock_vault_for_test();

@@ -83,7 +83,7 @@ FfiMemo _memo(String body) => FfiMemo(
     color: 'yellow',
     opacity: 100,
     groupId: '',
-    hasPhoto: false,
+    hasPhoto: false, hasFile: false, markdown: false,
     createdAt: 0,
     updatedAt: 0);
 
@@ -250,7 +250,7 @@ void main() {
       ..['w'] = 'Work';
     vault.memos.add(const FfiMemo(
         id: 'm', title: '', body: 'quarterly plan', color: 'yellow', opacity: 100, groupId: 'w',
-        hasPhoto: false, createdAt: 0, updatedAt: 0));
+        hasPhoto: false, hasFile: false, markdown: false, createdAt: 0, updatedAt: 0));
     addTearDown(vault.memos.clear);
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('dev.ymemo/native'), (call) async => null);
@@ -273,6 +273,38 @@ void main() {
     await settle();
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
     expect(find.byIcon(Icons.folder_outlined), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a tag gathers the memos that carry it, from every folder', (tester) async {
+    vault.folders
+      ..clear()
+      ..['w'] = 'Work';
+    FfiMemo memo(String id, String body, String folder) => FfiMemo(
+        id: id, title: '', body: body, color: 'yellow', opacity: 100, groupId: folder,
+        hasPhoto: false, hasFile: id == 'm', markdown: false, createdAt: 0, updatedAt: 0);
+    vault.memos.addAll([memo('m', 'plan\n#work', 'w'), memo('n', 'also #work', ''), memo('o', 'work', '')]);
+    addTearDown(vault.memos.clear);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('dev.ymemo/native'), (call) async => null);
+    await tester.pumpWidget(_app());
+    Future<void> settle() async {
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await settle();
+    final chip = find.widgetWithText(ChoiceChip, '#work');
+    await tester.tap(chip);
+    await settle();
+    expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
+    expect(find.byType(Dismissible), findsNWidgets(2));
+    expect(find.byIcon(Icons.attach_file), findsOneWidget);
+    // Again, and it is let go of.
+    await tester.tap(chip);
+    await settle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
     await tester.pumpWidget(const SizedBox());
   });
 

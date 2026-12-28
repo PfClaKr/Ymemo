@@ -16,7 +16,7 @@ FfiMemo _memo(String body, {String title = ''}) => FfiMemo(
       groupId: '',
       createdAt: 0,
       updatedAt: 0,
-      hasPhoto: false,
+      hasPhoto: false, hasFile: false, markdown: false,
     );
 
 void main() {
@@ -78,7 +78,7 @@ void main() {
       groupId: '',
       createdAt: 0,
       updatedAt: 0,
-      hasPhoto: false,
+      hasPhoto: false, hasFile: false, markdown: false,
     );
     expect(rowPreview(titled), '결정 사항 배포는 금요일');
     // Beginning with the title's word does not make a line the title; being cut to it does.
@@ -119,5 +119,14 @@ void main() {
 
   test('a long line is capped where the desktop caps it', () {
     expect(firstLine('a' * 60).length, 40);
+  });
+
+  test('a memo that is markdown is named and previewed as such', () {
+    const memo = FfiMemo(
+        id: 'a', title: '', body: '# 회의록\n| a | b |\n|---|---|\n```\n# x\n```', color: 'yellow',
+        opacity: 100, groupId: '', hasPhoto: false, hasFile: false, markdown: true,
+        createdAt: 0, updatedAt: 0);
+    expect(rowTitle(memo, ''), '회의록');
+    expect(rowPreview(memo), '| a | b | # x');
   });
 }

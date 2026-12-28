@@ -89,7 +89,7 @@ void main() {
       expect(styleOf(md('## Title'), 'Title').fontSize, greaterThan(14));
       // Seven is too many to be a heading, and `#tag` is a word.
       expect(styleOf(md('####### too deep'), '####### too deep').fontSize, 14);
-      expect(styleOf(md('#tag here'), '#tag here').fontSize, 14);
+      expect(styleOf(md('#tag here'), '#tag').fontSize, 14);
     });
 
     test("a link's text is underlined and its address fades, an underscore in it no italic", () {
@@ -98,13 +98,58 @@ void main() {
       expect(styleOf(md(link), 'the docs').decoration, TextDecoration.underline);
       expect(styleOf(md(link), '](https://example.com/a_b_c)').color, const Color(0xFF888888));
       expect(spans(md(link)).where((s) => s.style?.fontStyle == FontStyle.italic), isEmpty);
-      // Outside a region it is writing like any other.
-      expect(styleOf(link, link).decoration, isNull);
+      // Outside a region the brackets are writing like any other, and the address a link.
+      expect(styleOf(link, 'see [the docs](').decoration, isNull);
+      expect(styleOf(link, 'https://example.com/a_b_c').decoration, TextDecoration.underline);
     });
 
     test('emphasis does not reach across a line or wrap nothing', () {
       expect(rebuilt(md('** **')), md('** **'));
       expect(styleOf(md('*a\nb*'), '*a').fontStyle, isNull);
+    });
+  });
+
+  group('a memo that is markdown as a whole', () {
+    List<TextSpan> whole(String text) => markdownSpans(text,
+        base: const TextStyle(fontSize: 14, color: Color(0xFF000000)),
+        marker: const Color(0xFF888888),
+        codeBackground: const Color(0xFFEEEEEE),
+        markdown: true);
+
+    test('reads its marks anywhere, and every fence as code', () {
+      final bold = whole('**a**').singleWhere((s) => s.text == 'a');
+      expect(bold.style?.fontWeight, FontWeight.w700);
+      expect(whole('```\n**a**\n```').any((s) => s.text == '**a**'), isTrue);
+      const all = '> > # q\n---\n[[a]] #b\n> c\n\n| a |';
+      expect(whole(all).map((s) => s.text).join(), all);
+    });
+
+    test('its quotes and rules are marked, and those of plain writing are not', () {
+      const text = 'a\n> b\n> c\n---\n> ***\nd';
+      expect([for (final m in marksIn(text, markdown: true)) (m.kind, m.range.textInside(text))], [
+        (MarkKind.rule, '---'),
+        (MarkKind.rule, '> ***'),
+        (MarkKind.quote, '> ***'),
+      ].toList()
+        ..insert(0, (MarkKind.quote, '> b\n> c')));
+      expect(marksIn(text), isEmpty);
+    });
+
+    test('a table is its header, what divides it, and the lines under it', () {
+      const text = 'x\n| a | b\\|c |\n|:-:|--:|\n1 | 2\n| 3 |\n\n| no |\ny';
+      final table = tablesIn(text, markdown: true).single;
+      expect(table.rows, [
+        ['a', 'b|c'],
+        ['1', '2'],
+        ['3'],
+      ]);
+      expect(table.columns, [TextAlign.center, TextAlign.right]);
+      expect(text.substring(table.start, table.end), startsWith('| a'));
+      expect(text.substring(table.start, table.end), endsWith('| 3 |'));
+      expect(text.substring(table.rowStarts[1]), startsWith('1 | 2'));
+      expect(tablesIn(text), isEmpty);
+      expect(tablesIn('| a |\n|---|---|', markdown: true), isEmpty);
+      expect(tablesIn('```\n| a |\n|---|\n```', markdown: true), isEmpty);
     });
   });
 
