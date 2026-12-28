@@ -34,7 +34,7 @@ class SyncButton extends StatelessWidget {
             height: 18,
             child: CircularProgressIndicator(strokeWidth: 2),
           );
-        } else if (sync.running) {
+        } else if (sync.running || sync.idle) {
           state = const Icon(Icons.devices);
         } else {
           state = const Icon(Icons.cloud_off);
@@ -83,8 +83,9 @@ class _SyncScreenState extends State<SyncScreen> {
   /// rotates once a minute; this is only so the screen never shows a stale one.
   static const _lanPollInterval = Duration(seconds: 1);
 
-  /// How often the device we asked is checked for having answered.
-  static const _waitPollInterval = Duration(seconds: 2);
+  /// How often the devices are read again: a link comes up some seconds after it is allowed,
+  /// and the device we asked may have answered.
+  static const _devicePollInterval = Duration(seconds: 2);
 
   /// Consecutive polls the peer must look connected before this is called a link.
   ///
@@ -101,6 +102,8 @@ class _SyncScreenState extends State<SyncScreen> {
   bool _adding = false;
   String? _lanCode;
   String? _lanMessage;
+  /// Why there is no code to show yet. Gone once there is one.
+  String? _lanError;
   bool _joining = false;
   Timer? _lanPoll;
   bool _polling = false;
@@ -110,19 +113,23 @@ class _SyncScreenState extends State<SyncScreen> {
   String? _waitingPeer;
   String? _waitingCode;
   int _connectedPolls = 0;
-  Timer? _waitPoll;
+  Timer? _devicePoll;
+  bool _readingDevices = false;
 
   @override
   void initState() {
     super.initState();
+    // Not in the middle of a build: what listens to it would redraw.
+    scheduleMicrotask(widget.sync.startForPairing);
     _reloadDevices();
+    _devicePoll = Timer.periodic(_devicePollInterval, (_) => _pollDevices());
     _startLan();
   }
 
   @override
   void dispose() {
     _lanPoll?.cancel();
-    _waitPoll?.cancel();
+    _devicePoll?.cancel();
     _lanInput.dispose();
     _peerInput.dispose();
     // Leaves pairing mode: closes the socket and drops the wifi multicast lock. Anything
@@ -140,7 +147,7 @@ class _SyncScreenState extends State<SyncScreen> {
       final code = await _enterLan();
       if (mounted) setState(() => _lanCode = code);
     } catch (e) {
-      if (mounted) setState(() => _lanMessage = errorMessage(e));
+      if (mounted) setState(() => _lanError = errorMessage(e));
     }
   }
 
@@ -162,7 +169,12 @@ class _SyncScreenState extends State<SyncScreen> {
         // Backgrounding the app leaves pairing mode; coming back re-enters it. Null again
         // just means the daemon is not up yet, and the next tick tries once more.
         final restarted = await _enterLan();
-        if (mounted && restarted != _lanCode) setState(() => _lanCode = restarted);
+        if (mounted && restarted != _lanCode) {
+          setState(() {
+            _lanCode = restarted;
+            _lanError = null;
+          });
+        }
         return;
       }
       final paired = await widget.sync.lanPollPaired();
@@ -276,13 +288,9 @@ class _SyncScreenState extends State<SyncScreen> {
       _connectedPolls = 0;
       _lanMessage = null;
     });
-    _waitPoll?.cancel();
-    _waitPoll = Timer.periodic(_waitPollInterval, (_) => _checkWaiting());
   }
 
   void _stopWaiting({String? message}) {
-    _waitPoll?.cancel();
-    _waitPoll = null;
     if (!mounted) return;
     setState(() {
       _waitingPeer = null;
@@ -292,23 +300,26 @@ class _SyncScreenState extends State<SyncScreen> {
     });
   }
 
-  /// Has the device we asked let us in yet?
-  Future<void> _checkWaiting() async {
+  /// Redraws who is connected, and sees whether the device we asked has let us in yet.
+  Future<void> _pollDevices() async {
+    // While the daemon restarts there is nothing to read, and the list stays as it was.
+    if (_readingDevices || !widget.sync.running) return;
+    _readingDevices = true;
     final peer = _waitingPeer;
-    if (peer == null) return;
-    final List<FfiSharedDevice> devices;
     try {
-      devices = await widget.sync.devices();
+      final devices = await widget.sync.devices();
+      if (!mounted) return;
+      setState(() => _devices = devices);
+      if (peer == null || _waitingPeer != peer) return;
+      final up = devices.any((d) => d.id == peer && d.connected);
+      _connectedPolls = up ? _connectedPolls + 1 : 0;
+      if (_connectedPolls >= _linkedPolls) {
+        _stopWaiting(message: widget.strings.pairConnected);
+      }
     } catch (e) {
       debugPrint('could not list devices: $e'); // the next poll asks again
-      return;
-    }
-    if (!mounted || _waitingPeer != peer) return;
-    final up = devices.any((d) => d.id == peer && d.connected);
-    _connectedPolls = up ? _connectedPolls + 1 : 0;
-    setState(() => _devices = devices);
-    if (_connectedPolls >= _linkedPolls) {
-      _stopWaiting(message: widget.strings.pairConnected);
+    } finally {
+      _readingDevices = false;
     }
   }
 
@@ -341,6 +352,8 @@ class _SyncScreenState extends State<SyncScreen> {
     if (!sure || !mounted) return;
     try {
       await widget.sync.unpair(device.id);
+      // Nobody is left to wait for: its code stayed up for good.
+      if (device.id == _waitingPeer) _stopWaiting();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errorMessage(e))));
@@ -364,7 +377,7 @@ class _SyncScreenState extends State<SyncScreen> {
       body: ListenableBuilder(
         listenable: widget.sync,
         builder: (context, _) => ListView(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset(context)),
+          padding: pagePadding(context, top: 16),
           children: [
             // Requests first: someone is standing at another device waiting for this tap.
             for (final request in widget.sync.pending) ...[
@@ -385,7 +398,7 @@ class _SyncScreenState extends State<SyncScreen> {
             // Every section is a card, the easy one a shade stronger: the first was a card and
             // the other two plain text under dividers, which read as one section and a
             // leftover page.
-            if (_lanCode != null || _lanMessage != null) ...[
+            if (_lanCode != null || _lanMessage != null || _lanError != null) ...[
               const SizedBox(height: 8),
               _card(context, _lanSection(context), strong: true),
             ],
@@ -427,7 +440,7 @@ class _SyncScreenState extends State<SyncScreen> {
             style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
         if (_devices.isEmpty)
-          Text(widget.strings.noDevices,
+          Prose(widget.strings.noDevices,
               style: Theme.of(context).textTheme.bodySmall)
         else
           for (final device in _devices)
@@ -485,12 +498,14 @@ class _SyncScreenState extends State<SyncScreen> {
         ],
         const SizedBox(height: 12),
         Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
               child: TextField(
                 controller: _lanInput,
                 keyboardType: TextInputType.number,
+                // Typed or pasted the way it is shown, "123 456": the space took the last
+                // digit's place.
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 maxLength: 6,
                 decoration: InputDecoration(
                   labelText: widget.strings.lanEnterCode,
@@ -502,31 +517,25 @@ class _SyncScreenState extends State<SyncScreen> {
               ),
             ),
             const SizedBox(width: 12),
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: ListenableBuilder(
-                listenable: _lanInput,
-                builder: (context, _) => FilledButton(
-                  onPressed: _joining || _lanInput.text.trim().length != 6
-                      ? null
-                      : _joinLan,
-                  child: Text(widget.strings.lanConnect),
-                ),
+            ListenableBuilder(
+              listenable: _lanInput,
+              builder: (context, _) => FilledButton(
+                onPressed: _joining || _lanInput.text.length != 6 ? null : _joinLan,
+                child: Text(widget.strings.lanConnect),
               ),
             ),
           ],
         ),
-        if (_lanMessage != null)
+        if (_lanMessage ?? _lanError case final message?)
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Text(_lanMessage!,
+            child: Prose(message,
                 style: Theme.of(context).textTheme.bodySmall),
           ),
       ],
     );
   }
 
-  /// The top block: what the daemon is doing, and this device's code once it is up.
   /// One incoming request, with the comparison the user is being asked to make.
   ///
   /// A card rather than a dialog: a request can arrive at any moment, and a dialog thrown
@@ -562,7 +571,7 @@ class _SyncScreenState extends State<SyncScreen> {
               style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
             ),
             const SizedBox(height: 12),
-            Text(s.pairVerify, style: Theme.of(context).textTheme.bodySmall),
+            Prose(s.pairVerify, style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 4),
             Center(
               child: Text(
@@ -576,7 +585,7 @@ class _SyncScreenState extends State<SyncScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            Text(s.pairRequestHint,
+            Prose(s.pairRequestHint,
                 style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 8),
             Row(
@@ -619,7 +628,7 @@ class _SyncScreenState extends State<SyncScreen> {
           ],
         ),
         const SizedBox(height: 8),
-        Text(s.pairWaitingHint, style: Theme.of(context).textTheme.bodySmall),
+        Prose(s.pairWaitingHint, style: Theme.of(context).textTheme.bodySmall),
         if ((_waitingCode ?? '').isNotEmpty) ...[
           const SizedBox(height: 12),
           Text(s.pairVerification,
@@ -650,12 +659,13 @@ class _SyncScreenState extends State<SyncScreen> {
     );
   }
 
+  /// What the daemon is doing, while it is not simply running.
   Widget _status(BuildContext context) {
     final sync = widget.sync;
     if (!sync.available) {
-      return Text(widget.strings.syncUnavailable);
+      return Prose(widget.strings.syncUnavailable);
     }
-    if (sync.starting) {
+    if (sync.starting || sync.idle) {
       return Row(
         children: [
           const SizedBox(
@@ -724,10 +734,10 @@ class _SyncScreenState extends State<SyncScreen> {
           ],
         ),
         const SizedBox(height: 16),
-        Text(widget.strings.peerCodeHint,
+        Prose(widget.strings.peerCodeHint,
             style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 8),
         Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
               child: TextField(
@@ -744,15 +754,12 @@ class _SyncScreenState extends State<SyncScreen> {
               ),
             ),
             const SizedBox(width: 12),
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              // Nothing to register until something is typed, like the six-digit button.
-              child: ListenableBuilder(
-                listenable: _peerInput,
-                builder: (context, _) => FilledButton(
-                  onPressed: _adding || _peerInput.text.trim().isEmpty ? null : _addTypedPeer,
-                  child: Text(widget.strings.addDevice),
-                ),
+            // Nothing to register until something is typed, like the six-digit button.
+            ListenableBuilder(
+              listenable: _peerInput,
+              builder: (context, _) => FilledButton(
+                onPressed: _adding || _peerInput.text.trim().isEmpty ? null : _addTypedPeer,
+                child: Text(widget.strings.addDevice),
               ),
             ),
           ],

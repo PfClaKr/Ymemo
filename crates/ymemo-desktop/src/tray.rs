@@ -49,7 +49,7 @@ pub(crate) fn request_raise_notes() {
                 return;
             }
             let raised = crate::sticky::raise_open(&app.ctx);
-            if !app.list.window().is_visible() {
+            if !crate::window::on_screen(app.list.window()) {
                 // Shown last, so the thing that just appeared is the thing in front.
                 present(&app.list);
             } else if raised == 0 {
@@ -69,7 +69,7 @@ pub(crate) fn request_toggle() {
             let woken = wake(app);
             if !app.unlocked.get() {
                 present(&app.lock);
-            } else if app.list.window().is_visible() && !woken {
+            } else if crate::window::on_screen(app.list.window()) && !woken {
                 let _ = app.list.hide();
             } else {
                 present(&app.list);
@@ -148,6 +148,7 @@ pub(crate) fn request_quit() {
             let borrow = a.borrow();
             if let Some(app) = borrow.as_ref() {
                 crate::sticky::flush_dirty(&app.ctx);
+                crate::sticky::files::clear_opened(&app.ctx.dir);
             }
         });
         let _ = slint::quit_event_loop();
@@ -274,8 +275,6 @@ mod imp {
 // ===========================================================================
 #[cfg(windows)]
 mod imp {
-    use std::time::Duration;
-
     use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -283,11 +282,9 @@ mod imp {
     use crate::icon::tray_icon_rgba;
     use ymemo_i18n::t;
 
-    /// Holds the tray icon together with the timer that polls its events; both must stay
-    /// alive for the tray to work.
+    /// Holds the tray icon, which goes when this does.
     pub struct TrayHandle {
         _tray: Option<TrayIcon>,
-        _poll: slint::Timer,
         /// Kept so the labels can be rewritten on a language change.
         items: Vec<MenuItem>,
     }
@@ -320,6 +317,30 @@ mod imp {
         let list_id: MenuId = list_item.id().clone();
         let lock_id: MenuId = lock_item.id().clone();
         let quit_id: MenuId = quit_item.id().clone();
+
+        // Called as each event comes in, instead of a timer asking eight times a second.
+        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+            if ev.id == raise_id {
+                request_raise_notes();
+            } else if ev.id == new_id {
+                request_new_memo();
+            } else if ev.id == list_id {
+                request_toggle();
+            } else if ev.id == lock_id {
+                request_lock();
+            } else if ev.id == quit_id {
+                request_quit();
+            }
+        }));
+        TrayIconEvent::set_event_handler(Some(|ev: TrayIconEvent| {
+            // One left click, on release, brings the open notes forward.
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left, button_state: MouseButtonState::Up, ..
+            } = ev
+            {
+                request_raise_notes();
+            }
+        }));
 
         let menu = Menu::new();
         // append returns muda's Result (tray_icon::menu), not tray_icon::Result.
@@ -356,39 +377,8 @@ mod imp {
             }
         };
 
-        // Drain the event channels from the event-loop thread; on Windows the winit message
-        // pump delivers the tray messages that show up here.
-        let poll = slint::Timer::default();
-        poll.start(slint::TimerMode::Repeated, Duration::from_millis(120), move || {
-            while let Ok(ev) = MenuEvent::receiver().try_recv() {
-                if ev.id == raise_id {
-                    request_raise_notes();
-                } else if ev.id == new_id {
-                    request_new_memo();
-                } else if ev.id == list_id {
-                    request_toggle();
-                } else if ev.id == lock_id {
-                    request_lock();
-                } else if ev.id == quit_id {
-                    request_quit();
-                }
-            }
-            while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-                // One left click, on release, brings the open notes forward.
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = ev
-                {
-                    request_raise_notes();
-                }
-            }
-        });
-
         TrayHandle {
             _tray: tray,
-            _poll: poll,
             items: vec![raise_item, new_item, list_item, lock_item, quit_item],
         }
     }

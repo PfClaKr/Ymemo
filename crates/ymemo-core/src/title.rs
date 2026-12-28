@@ -9,25 +9,49 @@ pub fn fence_tag(line: &str) -> Option<&str> {
     (!tag.contains('`')).then_some(tag)
 }
 
+/// How a line of a memo is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    Plain,
+    Markdown,
+    Code,
+}
+
+/// The fences of a memo, walked a line at a time.
+pub struct Fences {
+    /// The whole memo is markdown, and then every fence is code.
+    markdown: bool,
+    open: Option<Reading>,
+}
+
+impl Fences {
+    pub fn new(markdown: bool) -> Self {
+        Self { markdown, open: None }
+    }
+
+    /// Goes past `line` and says how it is read; `None` for a fence line itself.
+    pub fn past(&mut self, line: &str) -> Option<Reading> {
+        if let Some(tag) = fence_tag(line) {
+            let inside = if tag.is_empty() && !self.markdown { Reading::Markdown } else { Reading::Code };
+            self.open = if self.open.is_some() { None } else { Some(inside) };
+            return None;
+        }
+        let outside = if self.markdown { Reading::Markdown } else { Reading::Plain };
+        Some(self.open.unwrap_or(outside))
+    }
+}
+
 /// The line a title is taken from, as it should read rather than as it was typed.
 ///
-/// The only difference between the two is a heading's hashes, and only **inside a markdown
-/// region**: there `# 회의록` is drawn as a heading saying 회의록, so that is what the memo is
-/// called. Outside one — and inside a fence that named a language — a hash is a character
-/// like any other and stays, because that is what the read view draws.
-pub fn title_line(text: &str) -> &str {
-    // `Some(true)` inside a bare fence, `Some(false)` inside one that named a language.
-    // The same walk the desktop's `markdown::blocks` does, and it has to stay the same walk.
-    let mut fence: Option<bool> = None;
+/// The only difference between the two is a heading's hashes, and only where the memo is
+/// markdown: there `# 회의록` is drawn as a heading saying 회의록, so that is what it is called.
+pub fn title_line(text: &str, markdown: bool) -> &str {
+    let mut fences = Fences::new(markdown);
     for line in text.lines() {
-        if let Some(tag) = fence_tag(line) {
-            fence = if fence.is_some() { None } else { Some(tag.is_empty()) };
-            continue;
-        }
-        let line = line.trim_start();
-        // Left-trimmed first and only then stripped: `# ` has to still have its space when
-        // the hashes are counted, or it is not a heading and the memo is called "#".
-        let named = if fence == Some(true) { strip_heading(line) } else { line }.trim();
+        let Some(reading) = fences.past(line) else { continue };
+        // Stripped before it is trimmed: a heading starts its line, and `# ` has to still have
+        // its space when the hashes are counted.
+        let named = if reading == Reading::Markdown { strip_heading(line) } else { line }.trim();
         // A line with nothing left to it — a heading with no words — names nothing, so the
         // search goes on to the line below rather than leaving the memo blank.
         if !named.is_empty() {
@@ -35,6 +59,11 @@ pub fn title_line(text: &str) -> &str {
         }
     }
     ""
+}
+
+/// The title a memo takes from its writing until somebody names it.
+pub fn derive_title(text: &str, markdown: bool) -> String {
+    title_line(text, markdown).chars().take(40).collect()
 }
 
 /// `# Title` -> `Title`. Anything that is not a heading comes back whole.
@@ -47,4 +76,23 @@ fn strip_heading(line: &str) -> &str {
         return line;
     }
     line[hashes + 1..].trim_start()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The read view draws an indented hash as it is typed, so it is part of the name.
+    #[test]
+    fn an_indented_hash_is_not_a_heading() {
+        assert_eq!(title_line("```\n  # note\n```", false), "# note");
+        assert_eq!(title_line("```\n#  note\n```", false), "note");
+    }
+
+    #[test]
+    fn a_memo_that_is_all_markdown_is_named_by_its_heading() {
+        assert_eq!(title_line("# 회의록\n본문", true), "회의록");
+        assert_eq!(title_line("# 회의록\n본문", false), "# 회의록");
+        assert_eq!(title_line("```\n# code\n```", true), "# code");
+    }
 }

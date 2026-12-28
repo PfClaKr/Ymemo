@@ -25,14 +25,36 @@ class OtherWrites {
   static int _running = 0;
   static int _done = 0;
 
-  static Future<T> run<T>(Future<T> Function() write) async {
-    _running++;
-    try {
-      return await write();
-    } finally {
-      _running--;
-      _done++;
+  /// [wrote] tells from the answer whether anything was written, when it may not have been.
+  static Future<T> run<T>(Future<T> Function() write, {bool Function(T)? wrote}) =>
+      apart(() async {
+        _running++;
+        var counts = true;
+        try {
+          final result = await write();
+          counts = wrote?.call(result) ?? true;
+          return result;
+        } finally {
+          _running--;
+          if (counts) _done++;
+        }
+      });
+
+  /// The last change asked for, null once it is done.
+  static Future<void>? _last;
+
+  /// Runs [change] when nothing else given here runs. Two saves at once can arrive in either
+  /// order; and the editor reads its memo and writes the whole text back, so what a merge
+  /// brought in between was written over, there and everywhere.
+  static Future<T> apart<T>(Future<T> Function() change) {
+    final run = _last?.then((_) => change()) ?? Future.sync(change);
+    late final Future<void> done;
+    void end([Object? _]) {
+      if (identical(_last, done)) _last = null;
     }
+
+    _last = done = run.then(end, onError: end);
+    return run;
   }
 
   /// How many there have been, or null while one runs: what is read then may be older than it.
@@ -42,28 +64,27 @@ class OtherWrites {
 class PendingEdits {
   PendingEdits._();
 
-  static Future<void> Function({required bool closing})? _flush;
+  static Future<bool> Function({required bool closing})? _flush;
 
   /// The open editor's "write it now". One editor is open at a time.
-  static void attach(Future<void> Function({required bool closing}) flush) => _flush = flush;
+  static void attach(Future<bool> Function({required bool closing}) flush) => _flush = flush;
+
+  /// Whether there is an editor open.
+  static bool get editing => _flush != null;
 
   /// Called by the editor on its way out; a newer editor's hook is left alone.
-  static void detach(Future<void> Function({required bool closing}) flush) {
+  static void detach(Future<bool> Function({required bool closing}) flush) {
     if (_flush == flush) _flush = null;
   }
 
-  /// Writes whatever the open editor holds. Never throws: it runs on the way to closing the
-  /// vault, and a failure here must not keep the vault open.
-  ///
-  /// [closing] when the vault goes next and the editor with it. Otherwise the user may come
-  /// back to the editor, and the memo under it has to still be there.
-  static Future<void> flush({required bool closing}) async {
-    final flush = _flush;
-    if (flush == null) return;
+  /// Writes whatever the open editor holds. Never throws: a failure must not keep the vault
+  /// open. False when it could not be written. [closing] when the vault goes next; otherwise
+  /// the user may come back to the editor, and the memo under it has to still be there.
+  static Future<bool> flush({required bool closing}) async {
     try {
-      await flush(closing: closing);
+      return await _flush?.call(closing: closing) ?? true;
     } catch (_) {
-      // The editor reports its own failures; there is nothing more to do here.
+      return false;
     }
   }
 }

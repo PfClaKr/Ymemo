@@ -5,12 +5,16 @@ use ymemo_i18n::t;
 
 use crate::{Group, Memo};
 
-use super::doc::{delete_entry, entry_or_create, find_entry, put_i64_if_changed, put_str_if_changed, put_text_if_changed};
+use super::doc::{
+    delete_entry, entry_or_create, find_entry, get_i64_or, put_i64_if_changed, put_str_if_changed,
+    put_text_if_changed,
+};
 use super::{Deleted, Vault};
 
 impl Vault {
     /// Inserts or updates a memo, writing only changed fields so merges stay field-level.
     pub fn upsert(&mut self, memo: &Memo) -> Result<()> {
+        let memo = &*super::body::plain(memo);
         // Before anything is written: a photo standing in the writing is anchored to a line
         // number, and this is the one moment those line numbers can move. See
         // `reanchor_attachments`.
@@ -24,6 +28,7 @@ impl Vault {
 
     /// [`Vault::upsert`] without moving the photos, for a caller that has placed them itself.
     pub(super) fn write_memo(&mut self, memo: &Memo) -> Result<()> {
+        let memo = &*super::body::plain(memo);
         let order_key = self.key_for_new(memo)?;
         let obj = entry_or_create(&mut self.doc, "memos", &memo.id)?;
         // The title is a **label**, not prose: see `put_text_if_changed` for why merging one
@@ -34,6 +39,10 @@ impl Vault {
         put_i64_if_changed(&mut self.doc, &obj, "opacity", crate::clamp_opacity(memo.opacity))?;
         put_str_if_changed(&mut self.doc, &obj, "group_id", &memo.group_id)?;
         put_str_if_changed(&mut self.doc, &obj, "order_key", &order_key)?;
+        // Not written until it is first turned on, so other memos gain nothing.
+        if memo.markdown || get_i64_or(&self.doc, &obj, "markdown", 0) != 0 {
+            put_i64_if_changed(&mut self.doc, &obj, "markdown", memo.markdown as i64)?;
+        }
         put_i64_if_changed(&mut self.doc, &obj, "created_at", memo.created_at)?;
         put_i64_if_changed(&mut self.doc, &obj, "updated_at", memo.updated_at)?;
 
@@ -186,14 +195,13 @@ impl Vault {
             child.updated_at = crate::now_millis();
             self.upsert_group(&child)?;
         }
-        // Lift the memos, last one first: each lands on top of the ones before it, so they
-        // come out in the order they were in.
+        // Lift the memos, last one first: in an arranged folder each lands on top of the ones
+        // before it, so they come out in the order they were in. Nothing in them has changed,
+        // so neither does when they were last written.
         let memos = self.store.in_group(id)?;
-        let lifted_memos: Vec<String> = memos.iter().map(|m| m.id.clone()).collect();
-        let now = crate::now_millis();
-        for (above, mut memo) in memos.into_iter().enumerate().rev() {
+        let lifted_memos = memos.iter().map(|m| (m.id.clone(), m.order_key.clone())).collect();
+        for mut memo in memos.into_iter().rev() {
             memo.group_id = parent.clone();
-            memo.updated_at = now - above as i64;
             self.upsert(&memo)?;
         }
 
@@ -230,11 +238,8 @@ impl Vault {
     pub fn undelete(&mut self, deleted: &Deleted) -> Result<()> {
         let now = crate::now_millis();
         match deleted {
-            Deleted::Memo(memo) => {
-                let mut memo = memo.clone();
-                memo.updated_at = now;
-                self.upsert(&memo)
-            }
+            // As it was, its date with it: stamped now, it came back at the top of the list.
+            Deleted::Memo(memo) => self.upsert(memo),
             Deleted::Group { group, lifted_groups, lifted_memos } => {
                 let mut group = group.clone();
                 group.updated_at = now;
@@ -249,18 +254,17 @@ impl Vault {
                         _ => {}
                     }
                 }
-                // Last one first, for the same reason they were lifted that way.
-                for (above, id) in lifted_memos.iter().enumerate().rev() {
+                for (id, order_key) in lifted_memos {
                     match self.store.get(id)? {
                         Some(mut memo) if memo.group_id == group.parent_id => {
                             memo.group_id = group.id.clone();
-                            memo.updated_at = now - above as i64;
                             self.upsert(&memo)?;
+                            self.put_order_key(id, order_key)?;
                         }
                         _ => {}
                     }
                 }
-                Ok(())
+                self.append_local_change()
             }
         }
     }

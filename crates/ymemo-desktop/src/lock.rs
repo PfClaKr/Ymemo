@@ -61,6 +61,7 @@ pub(crate) fn lock_now(ctx: &Ctx, lock: &LockWindow, list: &ListWindow, unlocked
             crate::sticky::forget_all_photos();
         });
     }
+    crate::sticky::files::clear_opened(&ctx.dir);
 
     *ctx.vault.borrow_mut() = None;
     ctx.model.set_vec(Vec::new());
@@ -96,6 +97,7 @@ pub(crate) fn lock_now(ctx: &Ctx, lock: &LockWindow, list: &ListWindow, unlocked
 fn close_other_windows(ctx: &Ctx) {
     crate::list::clear_search(ctx);
     crate::list::forget_folder_choices();
+    crate::list::forget_tags();
     crate::state::APP.with(|a| {
         if let Some(app) = a.borrow().as_ref() {
             crate::history::close(&app.history, &app.history_subject);
@@ -114,7 +116,7 @@ fn close_other_windows(ctx: &Ctx) {
 /// If the folder cannot be released, nothing is deleted at all — nor while a daemon is still
 /// starting, which may be carrying the folder already.
 pub(crate) fn reset_vault(ctx: &Ctx, syncthing: &Rc<RefCell<Option<Syncthing>>>) -> Result<()> {
-    if crate::sync::is_starting() {
+    if crate::sync::is_changing() {
         bail!(t!("msg.unshare_before_reset"));
     }
     if let Some(st) = syncthing.borrow().as_ref() {
@@ -166,8 +168,13 @@ fn reopen_desk(ctx: &Ctx) {
             let v = &*guard;
             match v.store().get(id) {
                 Ok(Some(m)) => m,
-                _ => {
+                Ok(None) => {
                     gone.push(id.clone());
+                    continue;
+                }
+                // Not deleted, only unreadable just now: its place and pin are kept.
+                Err(e) => {
+                    ymemo_core::diag!("could not read a note of the desk: {e}");
                     continue;
                 }
             }
@@ -291,13 +298,13 @@ fn wire_unlock(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) {
     lock.on_unlock(move |password| {
         let lock = lock_weak.unwrap();
         if password.is_empty() {
-            lock.set_lock_message(t!("msg.enter_password").into());
+            lock.set_lock_message(crate::hangul::said(t!("msg.enter_password")));
             return;
         }
         let store = match Store::open(dir.join("ymemo.db")) {
             Ok(s) => s,
             Err(e) => {
-                lock.set_lock_message(SharedString::from(t!("msg.cache_open_failed", error = e)));
+                lock.set_lock_message(crate::hangul::said(t!("msg.cache_open_failed", error = e)));
                 return;
             }
         };
@@ -308,7 +315,7 @@ fn wire_unlock(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) {
                 apply_opened_vault(v, &ctx, &lock, &list_weak, &unlocked);
             }
             Err(e) => {
-                lock.set_lock_message(SharedString::from(format!("{e}")));
+                lock.set_lock_message(crate::hangul::said(e));
                 lock.set_wrong_tries(lock.get_wrong_tries() + 1);
             }
         }
@@ -338,13 +345,13 @@ fn wire_create_vault(
     lock.on_create_vault(move |password| {
         let lock = lock_weak.unwrap();
         if password.is_empty() {
-            lock.set_lock_message(t!("msg.enter_new_password").into());
+            lock.set_lock_message(crate::hangul::said(t!("msg.enter_new_password")));
             return;
         }
         let store = match Store::open(dir.join("ymemo.db")) {
             Ok(s) => s,
             Err(e) => {
-                lock.set_lock_message(SharedString::from(t!("msg.cache_open_failed", error = e)));
+                lock.set_lock_message(crate::hangul::said(t!("msg.cache_open_failed", error = e)));
                 return;
             }
         };
@@ -378,7 +385,7 @@ fn wire_create_vault(
                     }
                 }
             }
-            Err(e) => lock.set_lock_message(SharedString::from(format!("{e}"))),
+            Err(e) => lock.set_lock_message(crate::hangul::said(e)),
         }
     });
 }
@@ -448,13 +455,13 @@ fn wire_recover(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) {
             &code,
             new_password.as_bytes(),
         ) {
-            lock.set_lock_message(SharedString::from(format!("{e}")));
+            lock.set_lock_message(crate::hangul::said(e));
             return;
         }
         let store = match Store::open(dir.join("ymemo.db")) {
             Ok(s) => s,
             Err(e) => {
-                lock.set_lock_message(SharedString::from(t!("msg.cache_open_failed", error = e)));
+                lock.set_lock_message(crate::hangul::said(t!("msg.cache_open_failed", error = e)));
                 return;
             }
         };
@@ -465,7 +472,7 @@ fn wire_recover(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) {
                 lock.set_lock_message(SharedString::new());
                 apply_opened_vault(v, &ctx, &lock, &list_weak, &unlocked);
             }
-            Err(e) => lock.set_lock_message(SharedString::from(format!("{e}"))),
+            Err(e) => lock.set_lock_message(crate::hangul::said(e)),
         }
     });
 }
@@ -491,11 +498,12 @@ fn wire_reset(
                 // The next vault here may come from another device, which the watch announces.
                 created_here.set(false);
                 lock.set_vault_exists(false);
+                crate::pairing::watch_for_vault_again();
                 lock.set_has_recovery(false);
-                lock.set_lock_message(SharedString::from(t!("msg.reset_done")));
+                lock.set_lock_news(SharedString::from(t!("msg.reset_done")));
             }
             Err(e) => {
-                lock.set_lock_message(SharedString::from(t!("msg.reset_failed", error = e)))
+                lock.set_lock_message(crate::hangul::said(t!("msg.reset_failed", error = e)))
             }
         }
     });

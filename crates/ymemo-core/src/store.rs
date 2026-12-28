@@ -5,7 +5,8 @@ use anyhow::Result;
 use rusqlite::{params, Connection};
 
 use crate::{
-    clamp_opacity, clamp_permille, clamp_width_em_milli, Attachment, Group, Memo, RevokedDevice,
+    clamp_opacity, clamp_permille, clamp_width_em_milli, AttachedFile, Attachment, Group, Memo,
+    RevokedDevice,
 };
 
 /// Local SQLite memo store.
@@ -102,6 +103,7 @@ impl Store {
                 opacity    INTEGER NOT NULL DEFAULT 100,
                 group_id   TEXT NOT NULL DEFAULT '',
                 order_key  TEXT NOT NULL DEFAULT '',
+                markdown   INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
@@ -131,6 +133,16 @@ impl Store {
                 created_at     INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS attachments_memo ON attachments(memo_id);
+            -- Files on a memo, their bytes in blobs/ as well.
+            CREATE TABLE IF NOT EXISTS files (
+                id         TEXT PRIMARY KEY,
+                memo_id    TEXT NOT NULL,
+                hash       TEXT NOT NULL,
+                name       TEXT NOT NULL,
+                size       INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS files_memo ON files(memo_id);
             -- Devices the user has removed from the vault, as the **synced document** says.
             -- Unlike `meta` below this is not device-local: it is materialized from the logs
             -- like memos are, which is the whole point — a removal made on one device has to
@@ -158,6 +170,7 @@ impl Store {
             ("memos", "opacity", "ALTER TABLE memos ADD COLUMN opacity INTEGER NOT NULL DEFAULT 100"),
             ("memos", "group_id", "ALTER TABLE memos ADD COLUMN group_id TEXT NOT NULL DEFAULT ''"),
             ("memos", "order_key", "ALTER TABLE memos ADD COLUMN order_key TEXT NOT NULL DEFAULT ''"),
+            ("memos", "markdown", "ALTER TABLE memos ADD COLUMN markdown INTEGER NOT NULL DEFAULT 0"),
             ("groups", "color", "ALTER TABLE groups ADD COLUMN color TEXT NOT NULL DEFAULT 'yellow'"),
             (
                 "attachments",
@@ -236,7 +249,6 @@ impl Store {
         Ok(())
     }
 
-    /// Empties the memo/group/attachment tables before replaying the log; keeps `meta`.
     /// Opens a transaction over the cache.
     ///
     /// Every write here is its own transaction otherwise, which is both a needless fsync each
@@ -260,10 +272,12 @@ impl Store {
         Ok(())
     }
 
+    /// Empties the memo/group/attachment tables before replaying the log; keeps `meta`.
     pub fn clear_memos(&self) -> Result<()> {
         self.conn.execute("DELETE FROM memos", [])?;
         self.conn.execute("DELETE FROM groups", [])?;
         self.conn.execute("DELETE FROM attachments", [])?;
+        self.conn.execute("DELETE FROM files", [])?;
         self.conn.execute("DELETE FROM revoked", [])?;
         Ok(())
     }
@@ -339,14 +353,56 @@ impl Store {
         Ok(())
     }
 
+    /// The ids of every memo with a file on it; see [`Store::memos_with_attachments`].
+    pub fn memos_with_files(&self) -> Result<std::collections::HashSet<String>> {
+        let mut stmt = self.conn.prepare("SELECT DISTINCT memo_id FROM files")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<std::collections::HashSet<_>>>()?)
+    }
+
+    /// Records a file on a memo.
+    pub fn upsert_file(&self, f: &AttachedFile) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO files (id, memo_id, hash, name, size, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![f.id, f.memo_id, f.hash, f.name, f.size, f.created_at],
+        )?;
+        Ok(())
+    }
+
+    /// Files of one memo, in the order they were added.
+    pub fn files_of(&self, memo_id: &str) -> Result<Vec<AttachedFile>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, memo_id, hash, name, size, created_at
+             FROM files WHERE memo_id = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = stmt.query_map([memo_id], row_to_file)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Looks up a single file.
+    pub fn get_file(&self, id: &str) -> Result<Option<AttachedFile>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, memo_id, hash, name, size, created_at FROM files WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query_map([id], row_to_file)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// Deletes a file's record. The blob stays, as a photo's does.
+    pub fn delete_file_record(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM files WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     /// Inserts or updates a memo by id.
     pub fn upsert(&self, memo: &Memo) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO memos (id, title, body, color, opacity, group_id, order_key, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO memos (id, title, body, color, opacity, group_id, order_key, markdown, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                  title = ?2, body = ?3, color = ?4, opacity = ?5, group_id = ?6,
-                 order_key = ?7, updated_at = ?9",
+                 order_key = ?7, markdown = ?8, updated_at = ?10",
             params![
                 memo.id,
                 memo.title,
@@ -355,6 +411,7 @@ impl Store {
                 clamp_opacity(memo.opacity),
                 memo.group_id,
                 memo.order_key,
+                memo.markdown,
                 memo.created_at,
                 memo.updated_at
             ],
@@ -365,7 +422,7 @@ impl Store {
     /// All memos, most recently updated first.
     pub fn list(&self) -> Result<Vec<Memo>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, body, color, opacity, group_id, order_key, created_at, updated_at
+            "SELECT id, title, body, color, opacity, group_id, order_key, markdown, created_at, updated_at
              -- The arrangement, with the id breaking a tie so two devices that landed on
              -- the same key still draw the folder the same way round. `updated_at` is what
              -- orders memos nobody has arranged yet: every key is empty then, and the list
@@ -379,7 +436,7 @@ impl Store {
     /// Looks up one memo by id.
     pub fn get(&self, id: &str) -> Result<Option<Memo>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, body, color, opacity, group_id, order_key, created_at, updated_at
+            "SELECT id, title, body, color, opacity, group_id, order_key, markdown, created_at, updated_at
              FROM memos WHERE id = ?1",
         )?;
         let mut rows = stmt.query_map([id], row_to_memo)?;
@@ -406,14 +463,14 @@ impl Store {
         Ok(())
     }
 
-    /// All groups, sorted by name; two of one name keep their places across a rebuild.
+    /// All groups, by name, the numbers in it in order.
     pub fn list_groups(&self) -> Result<Vec<Group>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, parent_id, color, created_at, updated_at FROM groups
-             ORDER BY name, created_at, id",
+            "SELECT id, name, parent_id, color, created_at, updated_at FROM groups",
         )?;
-        let rows = stmt.query_map([], row_to_group)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut groups = stmt.query_map([], row_to_group)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        groups.sort_by(crate::groups::by_name);
+        Ok(groups)
     }
 
     /// Empties the removed-device table, so materializing it is a rebuild rather than a merge.
@@ -476,7 +533,7 @@ impl Store {
     /// one whose folder is gone, deleted on another device as the memo went into it.
     pub fn in_group(&self, group_id: &str) -> Result<Vec<Memo>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, body, color, opacity, group_id, order_key, created_at, updated_at
+            "SELECT id, title, body, color, opacity, group_id, order_key, markdown, created_at, updated_at
              FROM memos
              WHERE group_id = ?1 OR (?1 = '' AND group_id NOT IN (SELECT id FROM groups))
              ORDER BY order_key ASC, updated_at DESC, id ASC",
@@ -521,12 +578,13 @@ fn row_to_memo(row: &rusqlite::Row) -> rusqlite::Result<Memo> {
         opacity: row.get(4)?,
         group_id: row.get(5)?,
         order_key: row.get(6)?,
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
+        markdown: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
     })
 }
 
-/// One `groups` row to a [`Group`].
+/// One `attachments` row to an [`Attachment`].
 fn row_to_attachment(row: &rusqlite::Row) -> rusqlite::Result<Attachment> {
     Ok(Attachment {
         id: row.get(0)?,
@@ -545,6 +603,19 @@ fn row_to_attachment(row: &rusqlite::Row) -> rusqlite::Result<Attachment> {
     })
 }
 
+/// One `files` row to an [`AttachedFile`].
+fn row_to_file(row: &rusqlite::Row) -> rusqlite::Result<AttachedFile> {
+    Ok(AttachedFile {
+        id: row.get(0)?,
+        memo_id: row.get(1)?,
+        hash: row.get(2)?,
+        name: row.get(3)?,
+        size: row.get(4)?,
+        created_at: row.get(5)?,
+    })
+}
+
+/// One `groups` row to a [`Group`].
 fn row_to_group(row: &rusqlite::Row) -> rusqlite::Result<Group> {
     Ok(Group {
         id: row.get(0)?,

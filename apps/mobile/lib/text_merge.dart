@@ -38,7 +38,9 @@ int movedCaret(int offset, {required String from, required String to}) {
 /// What turned [base] into [next], one edit for each run of changed lines, in order.
 List<_Edit> _editsBetween(String base, String next) {
   final whole = _Edit.between(base, next);
-  final a = _lines(base), b = _lines(next);
+  // The last line with a break like the others: with none it differed from itself as soon as
+  // a line was added under it, and what was typed at its end went to the end of that one.
+  final a = _lines('$base\n'), b = _lines('$next\n');
   var head = 0;
   while (head < a.length && head < b.length && a[head] == b[head]) {
     head++;
@@ -71,7 +73,7 @@ List<_Edit> _editsBetween(String base, String next) {
         : [(was.join(), now.join())];
     for (final (old, next) in pairs) {
       final e = _Edit.between(old, next);
-      edits.add(_Edit(offset + e.start, offset + e.end, e.text));
+      edits.add(_Edit(offset + e.start, offset + e.end, e.text).within(base));
       offset += old.length;
     }
     was.clear();
@@ -115,6 +117,15 @@ class _Edit {
       tail++;
     }
     return _Edit(head, base.length - tail, next.substring(head, next.length - tail));
+  }
+
+  /// This edit of `base` and a last line break, as one of [base] alone: the lines it adds or
+  /// takes at the end go with the break before them instead of the one after.
+  _Edit within(String base) {
+    if (end <= base.length) return this;
+    return start > base.length
+        ? _Edit(start - 1, end - 1, '\n${text.substring(0, text.length - 1)}')
+        : _Edit(start - 1, end - 1, text);
   }
 
   final int start;

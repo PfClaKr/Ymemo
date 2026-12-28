@@ -32,7 +32,7 @@
 //! that branch without the other's edit. The newest revision would then be missing an edit
 //! that `restore` writes back field by field — putting the latest version back would undo it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::Result;
 use automerge::legacy::{Key, ObjectId, OpId, OpType};
@@ -97,6 +97,20 @@ impl Revision {
     pub fn field(&self, name: &str) -> &str {
         self.fields.get(name).map(String::as_str).unwrap_or("")
     }
+}
+
+/// The first line that `after` has and `before` did not, for a list of versions to quote. When
+/// lines were only taken out, the first of those, behind a minus.
+pub fn changed_line(before: &str, after: &str) -> Option<String> {
+    const MAX: usize = 60;
+    let new_in = |text: &str, other: &str| {
+        let known: HashSet<&str> = other.lines().map(str::trim).collect();
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        let line = lines.find(|l| !known.contains(l) && crate::title::fence_tag(l).is_none())?;
+        let cut: String = line.chars().take(MAX).collect();
+        Some(if cut.len() < line.len() { cut + "…" } else { cut })
+    };
+    new_in(after, before).or_else(|| Some(format!("− {}", new_in(before, after)?)))
 }
 
 /// The revisions of one entity, oldest first.
@@ -218,7 +232,7 @@ fn snapshot_at(
             // Reading only scalars here left every title and body **blank** in the history.
             Ok(Some((Value::Object(ObjType::Text), text))) => {
                 if let Ok(v) = doc.text_at(&text, heads) {
-                    fields.insert((*name).to_string(), v);
+                    fields.insert((*name).to_string(), crate::vault::read_body(v));
                 }
             }
             Ok(Some((Value::Scalar(s), _))) => {
@@ -241,5 +255,22 @@ fn scalar_to_string(s: &ScalarValue) -> Option<String> {
         ScalarValue::Uint(v) => Some(v.to_string()),
         ScalarValue::Boolean(v) => Some(v.to_string()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_is_told_by_the_first_line_that_changed() {
+        let line = changed_line;
+        assert_eq!(line("a\nb", "a\nb\n\n  c\nd").as_deref(), Some("c"));
+        assert_eq!(line("a\nb\nc", "a\nB\nc").as_deref(), Some("B"));
+        assert_eq!(line("a\nb\nc", "a\nc").as_deref(), Some("− b"));
+        assert_eq!(line("a\nb", "b\na"), None);
+        assert_eq!(line("a", "```rust\na\n```"), None);
+        assert_eq!(line("a", "a"), None);
+        assert_eq!(line("", &"가".repeat(80)).unwrap().chars().count(), 61);
     }
 }

@@ -10,6 +10,7 @@
 //! A log record is an encrypted **automerge change**. Document shape:
 //! `ROOT.memos: Map<memo_id, {title, body, created_at, updated_at}>`,
 //! `ROOT.groups: Map<group_id, {...}>`, `ROOT.attachments: Map<attachment_id, {...}>`,
+//! `ROOT.files: Map<file_id, {...}>`,
 //! `ROOT.name: Str` — what the vault is called, shared by every device that has it.
 //! Photo bytes stay out of the document, in `blobs/<hash>.ymblob`; an attachment only
 //! points at the hash.
@@ -44,8 +45,10 @@ use crate::crypto::{generate_salt, MasterKey};
 use crate::history::{Entity, Revision, RevisionKind};
 use crate::{Group, Memo, Store};
 
+mod body;
 mod devices;
 mod doc;
+pub(crate) mod files;
 mod forks;
 mod header;
 mod materialize;
@@ -61,7 +64,8 @@ pub use photos::RemovedPhoto;
 use header::{
     heal_divergent_log, read_header, to_hex, unlock_header, verify_key, write_header, VaultHeader,
 };
-use doc::{get_str_or, non_empty};
+use doc::{get_str_or, merge_changes, non_empty};
+pub(crate) use body::read as read_body;
 pub(crate) use doc::root_maps;
 
 const HEADER_FILE: &str = "vault.json";
@@ -83,11 +87,12 @@ const HEADER_VERSION: u32 = 2;
 #[derive(Debug, Clone)]
 pub enum Deleted {
     Memo(Memo),
-    /// A folder, plus the ids of what got lifted out of it, so an undo can gather them again.
+    /// A folder, plus the ids of what got lifted out of it, so an undo can gather them again;
+    /// each memo's with the place it had there.
     Group {
         group: Group,
         lifted_groups: Vec<String>,
-        lifted_memos: Vec<String>,
+        lifted_memos: Vec<(String, String)>,
     },
 }
 
@@ -164,9 +169,34 @@ impl Vault {
         // salt, and Syncthing's conflict resolution then picks one as canonical. If our log
         // will not open under the canonical key, look for the old salt in the conflict
         // headers and re-encrypt.
-        heal_divergent_log(&dir, &device_id, password, &key)?;
+        let lost = heal_divergent_log(&dir, &device_id, password, &key)?;
+        if !lost {
+            return Self::finish_open(dir, store, key, device_id);
+        }
+        // The other vault had another password. The cache still holds what ours said, until the
+        // rebuild below writes it again from logs that do not.
+        let (groups, memos) = (store.list_groups()?, store.list()?);
+        let mut vault = Self::finish_open(dir, store, key, device_id)?;
+        vault.start_new_log()?;
+        vault.carry_over(&groups, &memos)?;
+        Ok(vault)
+    }
 
-        Self::finish_open(dir, store, key, device_id)
+    /// Writes in the folders and memos the logs do not have.
+    fn carry_over(&mut self, groups: &[Group], memos: &[Memo]) -> Result<()> {
+        for group in groups {
+            if self.store.get_group(&group.id)?.is_none() {
+                self.upsert_group(group)?;
+            }
+        }
+        // Last one first: each that has no place of its own lands on top of the ones before it.
+        for memo in memos.iter().rev() {
+            if self.store.get(&memo.id)?.is_none() {
+                self.upsert(memo)?;
+            }
+        }
+        crate::diag!("our log is lost to another vault's key: its memos were taken from the cache");
+        Ok(())
     }
 
     /// Opens with an already-derived key: the "stay unlocked" path, no password prompt.
@@ -216,6 +246,7 @@ impl Vault {
         vault.load_snapshot();
         vault.rebuild()?;
         vault.save_snapshot_if_due();
+        crate::give_back_memory();
         Ok(vault)
     }
 
@@ -244,7 +275,15 @@ impl Vault {
         // record that lands halfway through must leave the vault looking out of date rather
         // than be recorded as already merged. The cost of being wrong this way is one more
         // rebuild; the cost of being wrong the other way is a change that never arrives.
-        let state = self.log_state();
+        let state = match self.log_state() {
+            Ok(state) => state,
+            // Not the same as having no logs: what is here stays until the next tick.
+            Err(e) if self.built_from.is_some() => {
+                crate::diag!("could not look at the logs, trying again later: {e}");
+                return Ok(false);
+            }
+            Err(e) => return Err(e.into()),
+        };
         if !self.cache_behind && self.built_from.as_ref() == Some(&state) {
             return Ok(false); // nothing new to merge, and the cache already says so
         }
@@ -262,7 +301,7 @@ impl Vault {
             // A log that could not be read just now (a virus scanner holding it, say) must not
             // take its memos off the screen. Add to what is here, and leave `built_from` as it
             // was so the next tick reads again.
-            if let Err(e) = self.doc.apply_changes(forks::without_forks(changes)) {
+            if let Err(e) = merge_changes(&mut self.doc, forks::without_forks(changes)) {
                 crate::diag!("could not merge what was readable, waiting for the rest: {e}");
                 return Ok(false);
             }
@@ -277,7 +316,7 @@ impl Vault {
         let changes = forks::without_forks(changes);
         let position = position.filter(|_| changes.len() == read);
         let mut doc = AutoCommit::new();
-        doc.apply_changes(changes)?;
+        merge_changes(&mut doc, changes)?;
         // actor = device_id, so later local changes continue our own actor sequence.
         doc.set_actor(actor);
         let applied = doc.get_last_local_change().map_or(0, |c| c.seq());
@@ -338,21 +377,29 @@ impl Vault {
     }
 
     /// The fingerprint [`LogState`] describes, sorted so two readings compare.
-    fn log_state(&self) -> LogState {
+    fn log_state(&self) -> std::io::Result<LogState> {
+        use std::io::ErrorKind::NotFound;
         let mut out = Vec::new();
-        let Ok(entries) = fs::read_dir(self.dir.join(LOGS_DIR)) else {
-            return out; // no logs yet, which is a state like any other
+        let entries = match fs::read_dir(self.dir.join(LOGS_DIR)) {
+            Ok(entries) => entries,
+            // No logs yet, which is a state like any other.
+            Err(e) if e.kind() == NotFound => return Ok(out),
+            Err(e) => return Err(e),
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some(LOG_EXT) {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else { continue };
-            out.push((entry.file_name(), meta.len(), meta.modified().ok()));
+            match entry.metadata() {
+                Ok(meta) => out.push((entry.file_name(), meta.len(), meta.modified().ok())),
+                Err(e) if e.kind() == NotFound => {}
+                Err(e) => return Err(e),
+            }
         }
         out.sort();
-        out
+        Ok(out)
     }
 
     /// Every past version of one memo or folder, oldest first.
@@ -404,7 +451,11 @@ impl Vault {
                     g
                 });
                 group.name = revision.field("name").to_string();
-                group.parent_id = revision.field("parent_id").to_string();
+                let parent = revision.field("parent_id");
+                // The folder it stood in may have been moved into it since.
+                if !crate::is_descendant(&self.store.list_groups()?, parent, id) {
+                    group.parent_id = parent.to_string();
+                }
                 group.color = non_empty(revision.field("color"), crate::DEFAULT_COLOR);
                 group.created_at = revision.field("created_at").parse().unwrap_or(group.created_at);
                 group.updated_at = now;

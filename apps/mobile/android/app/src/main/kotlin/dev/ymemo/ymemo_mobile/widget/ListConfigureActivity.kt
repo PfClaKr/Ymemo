@@ -184,7 +184,6 @@ class ListConfigureActivity : Activity() {
             if (chosen == WidgetStore.PICKED) View.VISIBLE else View.GONE
     }
 
-    /** The launcher's own light/dark chrome, or one of the sticky papers. */
     /**
      * The background, as a row of swatches — the system's first, then the five papers — with
      * the chosen one's name underneath. The same choice the app offers a memo, made the same

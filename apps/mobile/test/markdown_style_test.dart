@@ -75,12 +75,21 @@ void main() {
       expect(styleOf(md('**b**'), '**').color, const Color(0xFF888888));
     });
 
+    test('an underscore inside a word is part of it, and two around one are bold', () {
+      const names = 'file_name and other_name_2';
+      expect(styleOf(md(names), names).fontStyle, isNull);
+      expect(styleOf(md('밑_줄_은'), '밑_줄_은').fontStyle, isNull);
+      expect(styleOf(md('a __b_c__ d'), 'b_c').fontWeight, FontWeight.w700);
+      expect(styleOf(md('(_b_)'), 'b').fontStyle, FontStyle.italic);
+      expect(rebuilt(md('__a__ _b_ c_d')), md('__a__ _b_ c_d'));
+    });
+
     test('a heading is bigger, and only with a space after the hashes', () {
       expect(styleOf(md('# Title'), 'Title').fontSize, greaterThan(14));
       expect(styleOf(md('## Title'), 'Title').fontSize, greaterThan(14));
       // Seven is too many to be a heading, and `#tag` is a word.
       expect(styleOf(md('####### too deep'), '####### too deep').fontSize, 14);
-      expect(styleOf(md('#tag here'), '#tag here').fontSize, 14);
+      expect(styleOf(md('#tag here'), '#tag').fontSize, 14);
     });
 
     test("a link's text is underlined and its address fades, an underscore in it no italic", () {
@@ -89,13 +98,58 @@ void main() {
       expect(styleOf(md(link), 'the docs').decoration, TextDecoration.underline);
       expect(styleOf(md(link), '](https://example.com/a_b_c)').color, const Color(0xFF888888));
       expect(spans(md(link)).where((s) => s.style?.fontStyle == FontStyle.italic), isEmpty);
-      // Outside a region it is writing like any other.
-      expect(styleOf(link, link).decoration, isNull);
+      // Outside a region the brackets are writing like any other, and the address a link.
+      expect(styleOf(link, 'see [the docs](').decoration, isNull);
+      expect(styleOf(link, 'https://example.com/a_b_c').decoration, TextDecoration.underline);
     });
 
     test('emphasis does not reach across a line or wrap nothing', () {
       expect(rebuilt(md('** **')), md('** **'));
       expect(styleOf(md('*a\nb*'), '*a').fontStyle, isNull);
+    });
+  });
+
+  group('a memo that is markdown as a whole', () {
+    List<TextSpan> whole(String text) => markdownSpans(text,
+        base: const TextStyle(fontSize: 14, color: Color(0xFF000000)),
+        marker: const Color(0xFF888888),
+        codeBackground: const Color(0xFFEEEEEE),
+        markdown: true);
+
+    test('reads its marks anywhere, and every fence as code', () {
+      final bold = whole('**a**').singleWhere((s) => s.text == 'a');
+      expect(bold.style?.fontWeight, FontWeight.w700);
+      expect(whole('```\n**a**\n```').any((s) => s.text == '**a**'), isTrue);
+      const all = '> > # q\n---\n[[a]] #b\n> c\n\n| a |';
+      expect(whole(all).map((s) => s.text).join(), all);
+    });
+
+    test('its quotes and rules are marked, and those of plain writing are not', () {
+      const text = 'a\n> b\n> c\n---\n> ***\nd';
+      expect([for (final m in marksIn(text, markdown: true)) (m.kind, m.range.textInside(text))], [
+        (MarkKind.rule, '---'),
+        (MarkKind.rule, '> ***'),
+        (MarkKind.quote, '> ***'),
+      ].toList()
+        ..insert(0, (MarkKind.quote, '> b\n> c')));
+      expect(marksIn(text), isEmpty);
+    });
+
+    test('a table is its header, what divides it, and the lines under it', () {
+      const text = 'x\n| a | b\\|c |\n|:-:|--:|\n1 | 2\n| 3 |\n\n| no |\ny';
+      final table = tablesIn(text, markdown: true).single;
+      expect(table.rows, [
+        ['a', 'b|c'],
+        ['1', '2'],
+        ['3'],
+      ]);
+      expect(table.columns, [TextAlign.center, TextAlign.right]);
+      expect(text.substring(table.start, table.end), startsWith('| a'));
+      expect(text.substring(table.start, table.end), endsWith('| 3 |'));
+      expect(text.substring(table.rowStarts[1]), startsWith('1 | 2'));
+      expect(tablesIn(text), isEmpty);
+      expect(tablesIn('| a |\n|---|---|', markdown: true), isEmpty);
+      expect(tablesIn('```\n| a |\n|---|\n```', markdown: true), isEmpty);
     });
   });
 
@@ -167,9 +221,29 @@ void main() {
       expect(runs('s = "hi"', 'python'), contains(('"hi"', CodeKind.string)));
     });
 
+    test('an address does not start a comment', () {
+      List<String> comments(String line, String lang) => [
+            for (final (text, kind) in runs(line, lang))
+              if (kind == CodeKind.comment) text
+          ];
+      expect(comments('url: http://a.b/#top', 'yaml'), isEmpty);
+      expect(comments(r'echo ${#list[@]} $#', 'sh'), isEmpty);
+      expect(comments('a { background: url(http://a.b/c.png); }', 'css'), isEmpty);
+      expect(comments('ls # all', 'sh'), ['# all']);
+      expect(comments('x = 1# one', 'python'), ['# one']);
+      expect(comments(r'$a: 1; // one', 'scss'), ['// one']);
+    });
+
     test('only whole words count', () {
       expect(runs('letter = 1', 'rust'), isNot(contains(('let', CodeKind.keyword))));
       expect(runs('utf8 = 1', 'rust'), isNot(contains(('8', CodeKind.number))));
+    });
+
+    test('Korean ends a number, and a space pasted from a web page is no letter', () {
+      expect(runs('12개', 'python'), [('12', CodeKind.number), ('개', CodeKind.plain)]);
+      expect(runs('\u00a0let x', 'rust'), contains(('let', CodeKind.keyword)));
+      expect(runs('→12', 'rust'), contains(('12', CodeKind.number)));
+      expect(runs('가let', 'rust'), isNot(contains(('let', CodeKind.keyword))));
     });
 
     test('a block comment runs past the end of a line', () {
@@ -178,6 +252,45 @@ void main() {
       // The second line is still inside the comment it opened.
       final second = scanner.scan('still comment */ code');
       expect(second.first.kind, CodeKind.comment);
+    });
+
+    test('a long string runs past the end of a line', () {
+      List<String> strings(String code, String lang) {
+        final scanner = CodeScanner(lang);
+        final out = <String>[];
+        for (final line in code.split('\n')) {
+          var at = 0;
+          for (final run in scanner.scan(line)) {
+            final text = line.substring(at, at += run.length);
+            if (run.kind == CodeKind.string) out.add(text);
+          }
+          expect(at, line.length);
+        }
+        return out;
+      }
+
+      expect(strings('x = """for\nif it\'s""" + \'a\'', 'python'), ['"""for', 'if it\'s"""', "'a'"]);
+      expect(strings('f(`a \\` b\nreturn`)', 'js'), [r'`a \` b', 'return`']);
+      expect(strings("a = ''\nif b", 'python'), ["''"]);
+      expect(strings('`한글\n끝`; `x`', 'go'), ['`한글', '끝`', '`x`']);
+      // A backslash escapes nothing in these, so it does not keep the string open.
+      expect(strings('a := `C:\\`\nreturn a', 'go'), [r'`C:\`']);
+      expect(strings('val a = """\\"""\nval b', 'kt'), [r'"""\"""']);
+    });
+
+    test('each language has its own words', () {
+      for (final (line, lang, words) in <(String, String, List<String>)>[
+        ('func main() { var x int }', 'go', ['func', 'var', 'int']),
+        ('fun main() { val x = when (y) {} }', 'kt', ['fun', 'val', 'when']),
+        ('guard let x = y else { return nil }', 'swift', ['guard', 'let', 'else', 'return', 'nil']),
+        ('public interface A { boolean b(); }', 'java', ['public', 'interface', 'boolean']),
+      ]) {
+        final got = [
+          for (final (text, kind) in runs(line, lang))
+            if (kind == CodeKind.keyword) text
+        ];
+        expect(got, words, reason: lang);
+      }
     });
 
     test('one very long line is coloured at once', () {

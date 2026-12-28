@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ymemo_mobile/src/rust/api.dart';
@@ -56,5 +58,41 @@ void main() {
     }
     expect(daemon.starts, 2);
     sync.dispose();
+  });
+
+  testWidgets('with no device to sync with the daemon waits for the pairing screen',
+      (tester) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('dev.ymemo/native'),
+        (call) async => call.method == 'syncBinaryPath' ? '/libsyncthing.so' : null);
+    final dir = Directory.systemTemp.createTempSync('ymemo-daemon');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final vault = Directory('${dir.path}/vault')..createSync();
+    File('${vault.path}/vault.json').writeAsStringSync('{}');
+    void folder(int devices) => File('${dir.path}/config.xml').writeAsStringSync(
+        '<configuration>\n<folder id="ymemo-vault" path="v">\n'
+        '${'<device id="A"></device>\n' * devices}</folder>\n'
+        '<device id="A"></device><device id="B"></device></configuration>');
+
+    Future<int> startsWhen(Future<void> Function(SyncController) then) async {
+      final before = daemon.starts;
+      final sync = SyncController(SyncPaths(homeDir: dir.path, vaultDir: vault.path));
+      await sync.init();
+      await then(sync);
+      sync.dispose();
+      return daemon.starts - before;
+    }
+
+    expect(await startsWhen((sync) async => expect(sync.idle, isTrue)), 0);
+    folder(1);
+    expect(await startsWhen((_) async {}), 0);
+    expect(await startsWhen((sync) async {
+      await sync.startForPairing();
+      expect(sync.running, isTrue);
+      await sync.stop();
+      await sync.startIfNeeded(); // back from sending the code
+    }), 2);
+    folder(2);
+    expect(await startsWhen((_) async {}), 1);
   });
 }

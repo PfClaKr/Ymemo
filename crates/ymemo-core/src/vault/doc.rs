@@ -2,8 +2,33 @@
 //! fallbacks for fields older changes never wrote.
 
 use anyhow::{bail, Result};
-use automerge::{transaction::Transactable, AutoCommit, ObjId, ObjType, ReadDoc, ScalarValue, Value, ROOT};
+use automerge::{
+    transaction::Transactable, AutoCommit, AutomergeError, Change, ObjId, ObjType, ReadDoc, ScalarValue,
+    Value, ROOT,
+};
 use ymemo_i18n::t;
+
+/// How many operations, about one per character, go in at a time; see [`merge_changes`].
+const MERGE_AT_ONCE: usize = 16_384;
+
+/// Merges `changes` in. Automerge notes every character for a diff nobody asks for and keeps the
+/// notes, 150 MB on 3,000 memos (measured), so they are dropped after each part.
+pub(super) fn merge_changes(doc: &mut AutoCommit, changes: Vec<Change>) -> Result<(), AutomergeError> {
+    let mut rest = changes.into_iter().peekable();
+    while rest.peek().is_some() {
+        let mut room = MERGE_AT_ONCE;
+        let part: Vec<Change> = std::iter::from_fn(|| {
+            let next = rest.next_if(|_| room > 0)?;
+            room = room.saturating_sub(next.len().max(1));
+            Some(next)
+        })
+        .collect();
+        let merged = doc.apply_changes(part);
+        doc.reset_diff_cursor();
+        merged?;
+    }
+    Ok(())
+}
 
 /// Every map standing at `ROOT.key`, the winning one first. Two devices that each create the
 /// map before their first sync leave two, and reading only the winner hides everything the
@@ -98,14 +123,10 @@ pub(super) fn delete_entry(doc: &mut AutoCommit, key: &str, id: &str) -> Result<
 /// same reason, only more obviously.
 pub(super) fn put_text_if_changed(doc: &mut AutoCommit, obj: &ObjId, key: &str, val: &str) -> Result<()> {
     if let Some((Value::Object(ObjType::Text), text)) = doc.get(obj, key)? {
-        let old = doc.text(&text)?;
-        if old != val {
-            splice_changed_span(doc, &text, &old, val)?;
-        }
-        return Ok(());
+        return super::body::write(doc, &text, val);
     }
     let text = doc.put_object(obj, key, ObjType::Text)?;
-    doc.splice_text(&text, 0, 0, val)?;
+    doc.splice_text(&text, 0, 0, &format!("{val}{}", super::body::END))?;
     Ok(())
 }
 
@@ -160,7 +181,7 @@ pub(super) fn splice_changed_span(doc: &mut AutoCommit, text: &ObjId, old: &str,
 /// Reads a field written by [`put_text_if_changed`], or the plain string an older build left.
 pub(super) fn get_text(doc: &AutoCommit, obj: &ObjId, key: &str) -> Result<String> {
     match doc.get(obj, key)? {
-        Some((Value::Object(ObjType::Text), text)) => Ok(doc.text(&text)?),
+        Some((Value::Object(ObjType::Text), text)) => Ok(super::body::read(doc.text(&text)?)),
         // Written before the change above; still perfectly readable.
         Some((Value::Scalar(s), _)) => match s.as_ref() {
             ScalarValue::Str(v) => Ok(v.to_string()),

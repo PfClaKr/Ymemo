@@ -69,6 +69,10 @@ impl Vault {
         let recovery_key = MasterKey::derive(crate::recovery::normalize(&code)?.as_bytes(), &salt)?;
 
         let mut header = read_header(&self.dir)?;
+        // Joined with another vault while open, the header may hold that one's key.
+        if verify_key(&header, &self.key).is_err() {
+            bail!(t!("core.vault_key_changed"));
+        }
         header.recovery_salt = to_hex(&salt);
         header.recovery_key = to_hex(&recovery_key.encrypt(&self.key.to_bytes())?);
         // `version` is left alone: adding a recovery wrapper does not move an unwrapped
@@ -83,34 +87,22 @@ impl Vault {
     }
 }
 
-/// Heals a diverged vault key.
-///
-/// Background: a device that entered its password before pairing had delivered vault.json
-/// used to create its own header with a different salt. Syncthing resolves the two as a
-/// conflict, keeping one as `vault.json` and renaming the loser to
-/// `vault.sync-conflict-*.json`, so every device converges on the canonical salt.
-///
-/// If our log does not open under `canonical_key` (already verified against the header),
-/// this looks for the old key among the conflict headers' salts and re-encrypts our log and
-/// the photos sealed under it.
-/// Other devices' logs are left alone; each heals itself.
-///
-/// Conflict files are never deleted: a device that has not healed yet may still need its
-/// old salt, and the deletion would sync over and strip that away. Once healed, the log
-/// opens under the canonical key and this search never runs again.
+/// Moves our log and photos to `canonical_key` from the key of a header that lost a sync
+/// conflict, found by its salt in the conflict files. Those are never deleted: another device
+/// may still need its old salt. Returns whether our log is lost, with no key that opens it.
 pub(super) fn heal_divergent_log(
     dir: &Path,
     device_id: &str,
     password: &[u8],
     canonical_key: &MasterKey,
-) -> Result<()> {
+) -> Result<bool> {
     let own_path = dir.join(LOGS_DIR).join(format!("{device_id}.{LOG_EXT}"));
     if !own_path.exists() {
-        return Ok(()); // no local log, nothing to heal
+        return Ok(false); // no local log, nothing to heal
     }
     // Already opens under the canonical key: healthy, or healed earlier.
     if ChangeLog::open(&own_path, canonical_key.clone()).read_all_strict().is_ok() {
-        return Ok(());
+        return Ok(false);
     }
     // Look for the old key among the conflict headers. Each is unlocked the same way the
     // canonical one is, so a wrapped and an unwrapped header are both candidates.
@@ -121,7 +113,7 @@ pub(super) fn heal_divergent_log(
             BlobStore::open(dir, canonical_key.clone()).adopt(&old_key);
             reencrypt_log(&own_path, &old_key, canonical_key)?;
             crate::diag!("diverged vault key: re-encrypted our log under the canonical key");
-            return Ok(());
+            return Ok(false);
         }
     }
     // Not found: rebuild will just skip this log and merge the others.
@@ -129,7 +121,10 @@ pub(super) fn heal_divergent_log(
         "warning: no key opens our log ({}) — vault.json may have changed unexpectedly",
         own_path.display()
     );
-    Ok(())
+    Ok(match ChangeLog::open(&own_path, canonical_key.clone()).read_all() {
+        Ok(_) => false,
+        Err(e) => !e.is::<std::io::Error>(),
+    })
 }
 
 /// Reads the `vault.json` header.
@@ -269,7 +264,10 @@ pub(super) fn from_hex(s: &str) -> Result<Vec<u8>> {
     }
     (0..s.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| anyhow!(t!("core.hex_parse_failed", error = e))))
+        .map(|i| {
+            u8::from_str_radix(s.get(i..i + 2).unwrap_or_default(), 16)
+                .map_err(|e| anyhow!(t!("core.hex_parse_failed", error = e)))
+        })
         .collect()
 }
 
@@ -280,11 +278,9 @@ pub fn recovery_code_exists(dir: impl AsRef<Path>) -> bool {
     read_header(dir.as_ref()).is_ok_and(|h| !h.recovery_key.is_empty() && !h.recovery_salt.is_empty())
 }
 
-/// Sets a new master password using the recovery code, for a vault nobody can unlock.
-///
-/// Nothing is decrypted beyond the header, so this is as fast as two Argon2id runs. The
-/// recovery code stays valid afterwards — it wraps the same data key — and can be replaced
-/// from an unlocked vault with [`Vault::issue_recovery_code`].
+/// Sets a new master password using the recovery code, for a vault nobody can unlock. The code
+/// stays valid afterwards, as it wraps the same data key, and can be replaced from an unlocked
+/// vault with [`Vault::issue_recovery_code`].
 pub fn reset_password_with_recovery(
     dir: impl AsRef<Path>,
     code: &str,

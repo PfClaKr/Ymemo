@@ -77,7 +77,7 @@ pub(super) fn geometry_to_remember(
 
 /// Records this memo's window, and saves if that changed anything.
 pub(crate) fn remember_one(ctx: &Ctx, id: &str, window: &slint::Window) {
-    if !window.is_visible() {
+    if !crate::window::on_screen(window) {
         return;
     }
     let (collapsed, palette_open) = ctx
@@ -173,6 +173,9 @@ pub(crate) fn rescue_offscreen(ctx: &Ctx, list: &crate::ListWindow, others: &[&d
         }
     }
     let move_if_stranded = |window: &slint::Window, was: Option<crate::screens::Screen>| {
+        if crate::window::minimized(window) {
+            return;
+        }
         let g = window_geometry(window);
         if g[0] == POS_UNKNOWN || reachable(g, &screens) {
             return;
@@ -308,6 +311,7 @@ pub(crate) fn remember_geometry(ctx: &Ctx, list: &crate::ListWindow) {
             .filter(|(id, e)| {
                 e.window.window().is_visible()
                     && (e.motion.geometry_dirty.get() || settings.memo_screen(id).is_none())
+                    && !crate::window::minimized(e.window.window())
             })
             .collect();
         drop(settings);
@@ -350,7 +354,7 @@ pub(crate) fn remember_geometry(ctx: &Ctx, list: &crate::ListWindow) {
             }
             changed |= moved;
         }
-        if list.window().is_visible() {
+        if crate::window::on_screen(list.window()) {
             let physical = window_geometry(list.window());
             let moved = settings.set_list_window(kept_geometry(physical, list.window().scale_factor()));
             if moved || settings.list_screen.is_none() {

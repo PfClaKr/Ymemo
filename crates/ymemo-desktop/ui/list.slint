@@ -2,18 +2,14 @@ import { LineEdit, Button, TextEdit, ListView, ScrollView, Slider, SpinBox, Pale
 import { Strings } from "@i18n";
 import { Palette, IconButton, Glyph, PrimaryButton, Field, ColorChip, Scroll } from "theme.slint";
 import { PairingPanel, SharedDeviceRow } from "pairing.slint";
+import { FolderChoice, FolderPicker } from "folder_picker.slint";
 
 
 // One row of the list. Rust flattens the group tree and tags each row with a depth, since
 // Slint has no tree view and this is drawn as an indented list.
-// One destination in the right-click menu's "Move to".
-export struct FolderChoice {
-    id: string,
-    name: string,
-}
-
 export struct ListRow {
     id: string,
+    parent: string,    // the folder it is in, "" at the top
     title: string,
     color: string,     // memo accent color, ignored for groups
     depth: int,        // indent level
@@ -23,6 +19,8 @@ export struct ListRow {
     // Whether the memo has a photo on it, so one with nothing written is not an untitled row
     // beside another untitled row.
     has-photo: bool,
+    // And whether a file is on it.
+    has-file: bool,
     // The folder this row lives in, filled **only while searching**. A search sets the tree
     // aside and lists the matches flat, which answers "where is the memo that said X" with
     // the memo but not the where — two rows called "회의" in two folders came back looking
@@ -106,6 +104,8 @@ export component ListWindow inherits Window {
     // Id of the group being renamed; Rust puts a freshly created group straight into it.
     in-out property <string> editing-id: "";
     in-out property <string> editing-text: "";
+    // The name box and the palette stand in the same place, and the palette hid the box.
+    changed editing-id => { if (self.editing-id != "") { root.coloring-id = ""; } }
     callback open-memo(string);            // memo id
     callback new-memo();
     // Start a note already filed in this folder.
@@ -127,9 +127,13 @@ export component ListWindow inherits Window {
     // Row whose inline palette is open; empty means none.
     property <string> coloring-id: "";
     callback delete-row(string, bool);     // id, is-group
-    // Every folder, in tree order and indented, with the top level first (empty id): what the
-    // right-click menu's "Move to" offers. Kept up to date by `refresh_list`.
+    // Every folder, in tree order, with the top level first (empty id): what the right-click
+    // menu's "Move to" offers. Kept up to date by `refresh_list`.
     in property <[FolderChoice]> folder-choices;
+    pure callback folder-index(string) -> int;
+    pure callback runs-through(path: string, id: string) -> bool;
+    // The row being moved to another folder; an empty id is none.
+    private property <ListRow> moving;
     callback move-to-folder(string, bool, string); // id, is-group, destination folder ("" = top)
     callback move-row(string, int);        // dragged row's id, drop row (out of range = top level)
     callback reorder-row(string, int);     // dragged row's id, gap to drop it in (0 = above everything)
@@ -146,6 +150,9 @@ export component ListWindow inherits Window {
     private property <bool> show-sync: false;
     // The device panel, opened from elsewhere (the settings window's sync page).
     public function open-sync() { root.show-sync = true; }
+    public function close-sync() { root.show-sync = false; }
+    // The tags in use, each with its `#`; one pressed is searched for.
+    in property <[string]> tags: [];
     // Ctrl+F asking the find box for the focus; the box clears it once it has taken it.
     private property <bool> want-find: false;
     changed show-sync => { root.sync-toggled(self.show-sync); }
@@ -248,7 +255,13 @@ export component ListWindow inherits Window {
     }
     // Whether the heading is currently standing in for a toolbar button's name.
     private property <bool> tip-showing: b-lock.hovering || b-gear.hovering || b-link.hovering
-        || b-folder.hovering || b-plus.hovering;
+        || b-folder.hovering || b-plus.hovering || root.row-tip != "";
+    // What the row button under the pointer does; its row writes it. The heading says it, as
+    // it does for the toolbar.
+    private property <string> row-tip: "";
+    // A row that goes from under the pointer, or puts its buttons away, cannot take it back.
+    private property <string> row-tip-of: root.rows.length + "/" + root.editing-id + "/" + root.coloring-id + "/" + root.drag-id;
+    changed row-tip-of => { root.row-tip = ""; }
 
     // Stores the vault's new name and leaves the heading's edit mode.
     function finish-naming(name: string) {
@@ -354,6 +367,10 @@ export component ListWindow inherits Window {
                 root.selected = root.rows.length - 1;
                 return accept;
             }
+            if (ev.text == Key.Escape && root.coloring-id != "") {
+                root.coloring-id = "";
+                return accept;
+            }
             if (ev.text == Key.Escape && root.selected >= 0) {
                 root.selected = -1;
                 return accept;
@@ -370,7 +387,7 @@ export component ListWindow inherits Window {
             // The app's mark beside its name: the same picture as the tray and the taskbar
             // (packaging/gen_icons.py), so the window reads as Ymemo, not as a dialog.
             Image {
-                source: @image-url("../../../packaging/assets/ymemo-64.png");
+                source: @image-url("../../../packaging/assets/ymemo.svg");
                 width: 22px;
                 height: 22px;
                 y: (parent.height - self.height) / 2;
@@ -424,7 +441,8 @@ export component ListWindow inherits Window {
                 Text {
                     width: 100%;
                     height: 100%;
-                    text: b-lock.hovering ? Strings.ui_list_tip_lock
+                    text: root.row-tip != "" ? root.row-tip
+                        : b-lock.hovering ? Strings.ui_list_tip_lock
                         : b-gear.hovering ? Strings.ui_list_tip_settings
                         : b-link.hovering ? (!root.sync-available ? Strings.ui_list_sync_off
                             : root.linked-devices == 0 ? Strings.ui_list_tip_sync
@@ -570,14 +588,14 @@ export component ListWindow inherits Window {
             }
         }
 
-        // Find. Always on screen rather than behind a sixth toolbar button: a memo app whose
-        // search has to be discovered is a memo app without one, and the row costs 24px.
-        // While it has something in it the list is a flat list of matches, so the tree
-        // controls below (indent, drag, folders) are the ones that stand down, not this.
+        // Find. Always on screen rather than behind a toolbar button. While it has something in
+        // it the list is flat matches, so indent, drag and folders stand down, not this.
         if !root.show-sync: Rectangle {
-            height: 24px;
+            height: 28px;
             border-radius: 6px;
-            background: #ffffff10;
+            background: find.has-focus ? #ffffff1a : #ffffff10;
+            border-width: 1px;
+            border-color: find.has-focus ? #e2c22a99 : transparent;
             // Ctrl+F: taken here, inside the `if`, where `find` can be reached. Both ways in,
             // because the flag can be raised while this box exists (`changed`) or just before
             // it does, when Ctrl+F also closed the device panel that was hiding it (`init`).
@@ -592,16 +610,16 @@ export component ListWindow inherits Window {
                 }
             }
             HorizontalLayout {
-                padding-left: 6px;
+                padding-left: 7px;
                 padding-right: 4px;
-                spacing: 4px;
+                spacing: 5px;
                 Rectangle {
-                    width: 14px;
+                    width: 16px;
                     Glyph {
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
-                        width: 13px;
-                        height: 13px;
+                        width: 15px;
+                        height: 15px;
                         name: "search";
                         stroke: #b0a99a;
                     }
@@ -611,11 +629,11 @@ export component ListWindow inherits Window {
                     // The placeholder sits *under* the field rather than beside it: a
                     // TextInput has none of its own, and a sibling in the layout would take
                     // room from the text it is standing in for.
-                    if root.query == "": Text {
+                    if root.query == "" && find.preedit-text == "": Text {
                         x: 0px;
                         width: 100%;
                         text: Strings.ui_list_search;
-                        font-size: 12px;
+                        font-size: 13px;
                         color: #7d7768;
                         vertical-alignment: center;
                         overflow: elide;
@@ -624,7 +642,7 @@ export component ListWindow inherits Window {
                         width: 100%;
                         height: 100%;
                         text <=> root.query;
-                        font-size: 12px;
+                        font-size: 13px;
                         color: #ece7db;
                         vertical-alignment: center;
                         single-line: true;
@@ -648,12 +666,69 @@ export component ListWindow inherits Window {
                         }
                     }
                 }
-                if root.query != "": IconButton {
-                    width: 20px;
+                // A mark in the field rather than a button of its own on top of it.
+                if root.query != "": Rectangle {
+                    width: 22px;
+                    Glyph {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        name: "close";
+                        stroke: clear-ta.has-hover ? #ece7db : #a8a294;
+                    }
+                    clear-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: Strings.ui_list_search_clear;
+                        accessible-action-default => { self.clicked(); }
+                        clicked => { find.text = ""; root.search(""); root.commit-edit(); }
+                    }
+                }
+            }
+        }
+
+        // Tags, one line that scrolls sideways. Pressing the one searched for lets go of it.
+        if !root.show-sync && root.tags.length > 0: tag-line := Flickable {
+            height: 20px;
+            content-width: max(self.width, tag-row.preferred-width);
+            tag-row := HorizontalLayout {
+                x: 0px;
+                spacing: 4px;
+                alignment: start;
+                for tag in root.tags: tag-ta := TouchArea {
+                    property <bool> on: root.query == tag;
+                    width: min(tag-text.preferred-width + 14px, 160px);
                     height: 20px;
-                    icon: "close";
-                    label: Strings.ui_list_search_clear;
-                    clicked => { find.text = ""; root.search(""); root.commit-edit(); }
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: tag;
+                    accessible-action-default => { self.clicked(); }
+                    clicked => {
+                        root.commit-edit();
+                        root.query = self.on ? "" : tag;
+                        root.search(root.query);
+                    }
+                    // The wheel goes along the line; most mice have no other.
+                    scroll-event(ev) => {
+                        tag-line.content-x = min(0px, max(tag-line.width - tag-line.content-width,
+                            tag-line.content-x + ev.delta-x + ev.delta-y));
+                        accept
+                    }
+                    Rectangle {
+                        border-radius: 10px;
+                        background: tag-ta.on ? #e2c22a40 : tag-ta.has-hover ? #ffffff26 : #ffffff10;
+                        border-width: tag-ta.on ? 1px : 0px;
+                        border-color: #e2c22a99;
+                        tag-text := Text {
+                            width: parent.width - 14px;
+                            text: tag;
+                            font-size: 11px;
+                            color: tag-ta.on ? #f0dc80 : #cfc8b8;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
             }
         }
@@ -710,7 +785,7 @@ export component ListWindow inherits Window {
             if root.query == "": HorizontalLayout {
                 alignment: center;
                 Image {
-                    source: @image-url("../../../packaging/assets/ymemo-128.png");
+                    source: @image-url("../../../packaging/assets/ymemo.svg");
                     width: 72px;
                     height: 72px;
                     opacity: 0.9;
@@ -774,16 +849,11 @@ export component ListWindow inherits Window {
                 // top of every row's time and count.
                 width: rows-view.visible-width
                     - (root.rows.length * root.row-h > rows-view.visible-height ? Scroll.gutter : 0px);
-                // Whether the memo's preview gets the rest of the line. Not when the title
-                // alone is most of it: squeezed, the preview is a lone "…", and the layout
-                // shrinks the title to its ellipsis first to make room for it. Measured here,
-                // at the row, because both the title and the preview sit in `if`s of their
-                // own and neither can see into the other.
-                //
-                // Asked of the room actually left: the indent, the marks and the time at the
-                // end take a fixed share of the row, and a title that passed a simple ratio
-                // still left the preview a lone "두 …" between itself and the time.
-                property <bool> preview-fits: title-measure.preferred-width + row.depth * 14px
+                // Whether the preview gets the rest of the line: not when it would be a lone "…".
+                // Measured here because the title and the preview sit in `if`s of their own. Rows
+                // past the eighth level stay in line with it, or their names have no room.
+                property <length> indent: min(row.depth, 7) * 14px;
+                property <bool> preview-fits: title-measure.preferred-width + row-box.indent
                     + 108px + 64px <= self.width;
                 title-measure := Text {
                     visible: false;
@@ -816,7 +886,7 @@ export component ListWindow inherits Window {
                 // just made for it. Drawn on the row below the gap, and on the bottom edge of
                 // the last row for the gap past the end of the list.
                 if root.drag-gap == idx: Rectangle {
-                    x: 6px + row.depth * 14px;
+                    x: 6px + row-box.indent;
                     // Straddles the row's top edge, except on the first row, where the half
                     // above it falls outside the list and is clipped away.
                     y: idx == 0 ? 0px : -1px;
@@ -826,7 +896,7 @@ export component ListWindow inherits Window {
                     background: #e2c22a;
                 }
                 if root.drag-gap == idx + 1 && idx == root.rows.length - 1: Rectangle {
-                    x: 6px + row.depth * 14px;
+                    x: 6px + row-box.indent;
                     y: parent.height - 1px;
                     width: parent.width - self.x - 8px;
                     height: 2px;
@@ -888,6 +958,7 @@ export component ListWindow inherits Window {
                             // So the arrows carry on from whatever was last touched, rather
                             // than from wherever they happened to be left.
                             root.selected = idx;
+                            root.coloring-id = "";
                             root.commit-edit();
                             if (is-group) {
                                 root.toggle-group(id);
@@ -906,7 +977,7 @@ export component ListWindow inherits Window {
                 }
 
                 HorizontalLayout {
-                    padding-left: 6px + row.depth * 14px; // tree indent
+                    padding-left: 6px + row-box.indent; // tree indent
                     padding-right: 4px;
                     spacing: 6px;
                     // Lean away from the gap, so the two rows either side of the drop visibly
@@ -1042,11 +1113,11 @@ export component ListWindow inherits Window {
                     // Nothing, rather than a lone "…", when the title needs the line: see
                     // `preview-fits` on the row.
                     if root.coloring-id != row.id && root.editing-id != row.id && row.has-snippet
-                        && row-box.preview-fits: Rectangle {
+                        && row-box.preview-fits: quote-box := Rectangle {
                         horizontal-stretch: 1;
-                        // StyledText has no ellipsis; the snippet is short and this cuts the rest.
+                        // StyledText has no ellipsis: this cuts the rest, and the fade says so.
                         clip: true;
-                        StyledText {
+                        quoted := StyledText {
                             x: 8px;
                             width: 100000px;
                             height: parent.height;
@@ -1054,6 +1125,12 @@ export component ListWindow inherits Window {
                             default-font-size: 12px;
                             default-color: #8d8778;
                             vertical-alignment: center;
+                        }
+                        if quoted.preferred-width > quote-box.width - 8px: Rectangle {
+                            x: parent.width - self.width;
+                            width: 28px;
+                            background: @linear-gradient(90deg, #2e2b2700 0%,
+                                ta.has-hover ? #43403d : #2e2b27 100%);
                         }
                     }
                     if root.coloring-id != row.id && root.editing-id != row.id && row.preview != ""
@@ -1098,6 +1175,19 @@ export component ListWindow inherits Window {
                         }
                     }
 
+                    if row.has-file: Rectangle {
+                        width: 13px;
+                        Glyph {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 13px;
+                            height: 13px;
+                            name: "clip";
+                            stroke: #8d8778;
+                            stroke-width: 1.1px;
+                        }
+                    }
+
                     // At the right edge: how many things a folder holds, when a memo was last
                     // written. The row's buttons come in over this on hover.
                     if root.coloring-id != row.id && root.editing-id != row.id: Text {
@@ -1109,23 +1199,15 @@ export component ListWindow inherits Window {
                     }
                 }
 
-                // The row's buttons, laid **over** its right end rather than beside it. Kept
-                // in the row's layout they held their width even while invisible, so every
-                // count and time sat a thumb's width in from the edge with nothing after it.
-                // On hover they come in over the time on a patch of the hover colour.
-                // Past versions and delete, for folders and memos alike. Both appear on
-                // hover only, so neither competes with the name for room — and, more to
-                // the point, so they behave alike: delete used to be the one icon always
-                // drawn on every row, which left the only button that loses writing
-                // permanently on screen while the harmless one beside it hid. What
-                // softens it now is the undo bar, not a dialog in front of it.
-                //
-                // The two live in one `if` so each can see the other's hover: the row's
-                // own TouchArea loses `has-hover` to whichever of these the pointer is
-                // over, and without the other two terms an icon would blink out exactly
-                // as it was being aimed at.
-                if root.coloring-id != row.id && root.editing-id != row.id: Rectangle {
+                // The row's buttons, on hover and **over** its right end: in the layout they held
+                // their width while invisible. In one `if`, so each sees the other's hover and none
+                // blinks out as it is aimed at. Away while a row is dragged.
+                if root.coloring-id != row.id && root.editing-id != row.id && root.drag-id == "": Rectangle {
                     x: parent.width - self.width - 4px;
+                    property <string> tip: add-ta.has-hover ? Strings.ui_list_tip_new_memo_here
+                        : hist-ta.has-hover ? Strings.ui_sticky_history
+                        : del-ta.has-hover ? Strings.ui_list_tip_delete : "";
+                    changed tip => { root.row-tip = self.tip; }
                     width: strip.preferred-width;
                     height: parent.height;
                     border-radius: 6px;
@@ -1143,24 +1225,18 @@ export component ListWindow inherits Window {
                         }
                         strip := HorizontalLayout {
                             spacing: 0px;
-                            // Start a note **in this folder**. Every other way of making one puts
-                            // it at the top level, so filing anything meant making it and then
-                            // dragging it in — on an app whose folders are the point.
-                            //
-                            // Folders only, but **not** behind an `if`: an id declared in a
-                            // conditional cannot be reached from its siblings, and the two icons
-                            // beside it have to see this one's hover or they blink out exactly as
-                            // the pointer arrives here. Zero-wide on a memo instead, which has
-                            // nothing to put inside it.
+                            // Start a note **in this folder**. Zero-wide on a memo rather than
+                            // behind an `if`: the icons beside it have to see this one's hover,
+                            // and an id inside a conditional cannot be reached from them.
                             Rectangle {
-                                width: row.is-group ? 20px : 0px;
+                                width: row.is-group ? 24px : 0px;
                                 opacity: row.is-group && (ta.has-hover || hist-ta.has-hover
                                     || del-ta.has-hover || add-ta.has-hover) ? 1 : 0;
                                 Glyph {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
-                                    width: 14px;
-                                    height: 14px;
+                                    width: 16px;
+                                    height: 16px;
                                     name: "plus";
                                     stroke: add-ta.has-hover ? #ece7db : #b0a99a;
                                 }
@@ -1177,16 +1253,16 @@ export component ListWindow inherits Window {
                                 }
                             }
                             Rectangle {
-                                width: 20px;
+                                width: 24px;
                                 opacity: ta.has-hover || hist-ta.has-hover || del-ta.has-hover
                                     || add-ta.has-hover ? 1 : 0;
                                 Glyph {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
-                                    width: 14px;
-                                    height: 14px;
+                                    width: 16px;
+                                    height: 16px;
                                     name: "history";
-                                    stroke: #b0a99a;
+                                    stroke: hist-ta.has-hover ? #ece7db : #b0a99a;
                                 }
                                 hist-ta := TouchArea {
                                     mouse-cursor: pointer;
@@ -1208,13 +1284,12 @@ export component ListWindow inherits Window {
                                 Glyph {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
-                                    width: 15px;
-                                    height: 15px;
+                                    width: 16px;
+                                    height: 16px;
                                     name: "trash";
                                     stroke: del-ta.has-hover ? #e8a0a0 : #b0a99a;
                                     opacity: !(ta.has-hover || hist-ta.has-hover || del-ta.has-hover
-                                        || add-ta.has-hover) ? 0
-                                        : del-ta.has-hover ? 1 : 0.4;
+                                        || add-ta.has-hover) ? 0 : 1;
                                 }
                                 clicked => {
                                     let id = row.id;
@@ -1265,18 +1340,29 @@ export component ListWindow inherits Window {
                             }
                         }
                         Menu {
-                            title: Strings.ui_list_menu_move_to;
-                            for folder in root.folder-choices: MenuItem {
-                                title: folder.name;
-                                // Not into itself; Rust also refuses its own subtree.
-                                enabled: folder.id != row.id;
+                            title: Strings.ui_list_menu_color;
+                            for key in ["yellow", "pink", "green", "blue", "purple"]: MenuItem {
+                                title: key == "pink" ? Strings.ui_color_pink
+                                    : key == "green" ? Strings.ui_color_green
+                                    : key == "blue" ? Strings.ui_color_blue
+                                    : key == "purple" ? Strings.ui_color_purple
+                                    : Strings.ui_color_yellow;
+                                checkable: true;
+                                checked: row.color == key;
                                 activated => {
                                     let id = row.id;
                                     let is-group = row.is-group;
-                                    let to = folder.id;
                                     root.commit-edit();
-                                    root.move-to-folder(id, is-group, to);
+                                    root.set-row-color(id, is-group, key);
                                 }
+                            }
+                        }
+                        MenuItem {
+                            title: Strings.ui_list_menu_move_to;
+                            activated => {
+                                let moving = row;
+                                root.commit-edit();
+                                root.moving = moving;
                             }
                         }
                         MenuItem {
@@ -1304,14 +1390,9 @@ export component ListWindow inherits Window {
         }
     }
 
-        // What a delete left behind, for as long as it can still be taken back. A bar and not
-        // a dialog: the delete already happened, and a question in front of every one of them
-        // is a tax on the many that were meant.
-        //
-        // Floating over the foot of the list, not a row at its top. At the top it pushed every
-        // row down by its own height the moment a delete landed, so the row under the pointer
-        // became the one above it — with its delete button right there, and a second click
-        // took a second memo. A bar that moves nothing cannot do that.
+        // What a delete left behind, for as long as it can still be taken back. Over the foot of
+        // the list, not a row at its top: that pushed the rows down, and a second click on the
+        // delete button took a second memo.
         if root.undo-message != "": Rectangle {
             x: 12px;
             y: parent.height - self.height - 12px;
@@ -1365,6 +1446,28 @@ export component ListWindow inherits Window {
                     }
                     clicked => { root.undo-delete(); }
                 }
+            }
+        }
+
+        if root.moving.id != "" && root.folder-choices.length > 0: FolderPicker {
+            width: 100%;
+            height: 100%;
+            subject: root.moving.title != "" ? root.moving.title
+                : root.moving.is-group ? Strings.ui_list_group_untitled : Strings.ui_list_memo_untitled;
+            parent-id: root.moving.parent;
+            moving: root.moving.is-group ? root.moving.id : "";
+            folders: root.folder-choices;
+            index-of(id) => { return root.folder-index(id); }
+            runs-through(path, id) => { return root.runs-through(path, id); }
+            dismissed => {
+                root.moving = { id: "" };
+                keys.focus();
+            }
+            picked(to) => {
+                let row = root.moving;
+                root.moving = { id: "" };
+                keys.focus();
+                root.move-to-folder(row.id, row.is-group, to);
             }
         }
     }

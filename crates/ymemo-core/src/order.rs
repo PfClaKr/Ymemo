@@ -90,15 +90,20 @@ pub fn spread(count: usize) -> Vec<String> {
     if count == 0 {
         return Vec::new();
     }
-    // Enough digits that every key is distinct with gaps left over: 62^width > count + 1.
+    // Enough digits to keep the keys two or more apart, so the step off a '0' below never
+    // lands on the next key.
     let mut width = 1usize;
     let mut capacity = DIGITS.len() as u128;
-    while capacity <= count as u128 + 1 {
+    while capacity < 2 * (count as u128 + 1) {
         width += 1;
         capacity *= DIGITS.len() as u128;
     }
     (0..count)
-        .map(|i| encode(capacity * (i as u128 + 1) / (count as u128 + 1), width))
+        .map(|i| {
+            let value = capacity * (i as u128 + 1) / (count as u128 + 1);
+            // Never ending in the lowest digit: nothing fits between "1" and "10".
+            encode(if value.is_multiple_of(DIGITS.len() as u128) { value + 1 } else { value }, width)
+        })
         .collect()
 }
 
@@ -163,7 +168,7 @@ mod tests {
 
     #[test]
     fn a_spread_is_ascending_and_leaves_gaps() {
-        for count in [1usize, 2, 5, 61, 62, 63, 100, 4000] {
+        for count in [1usize, 2, 5, 30, 31, 61, 62, 63, 100, 1921, 1922, 2000, 3000, 3842, 4000] {
             let keys = spread(count);
             assert_eq!(keys.len(), count);
             for pair in keys.windows(2) {
@@ -196,5 +201,16 @@ mod tests {
     fn keys_stay_short_enough_to_read() {
         let keys = spread(1000);
         assert!(keys.iter().all(|k| k.len() <= 2), "{}", keys[0]);
+    }
+
+    // "1" and "10" have nothing between them, so a key ending in the lowest digit must never
+    // be handed out: its neighbour from `between` can be the same key without it.
+    #[test]
+    fn a_spread_key_leaves_room_below_it_for_any_neighbour() {
+        for count in [62usize, 100, 4000] {
+            for key in spread(count) {
+                assert!(!key.ends_with('0'), "count {count}: {key}");
+            }
+        }
     }
 }

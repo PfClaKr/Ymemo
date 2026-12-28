@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:math' show max, min;
 
+import 'package:flutter/gestures.dart' show Drag;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -37,6 +38,7 @@ class NotePhoto extends StatefulWidget {
     this.flow = false,
     this.inWriting = false,
     this.placeAt,
+    this.scroll,
     this.onMove,
     this.onResize,
   });
@@ -52,6 +54,10 @@ class NotePhoto extends StatefulWidget {
   /// no more draggable than one in the flow: the writing is what puts it there.
   final bool inWriting;
   final double? placeAt;
+
+  /// The writing's own scroll, for one standing [inWriting]: a finger on it moves the note.
+  /// The photo lies over the field rather than in it, so nothing else would.
+  final ScrollController? scroll;
 
   /// Asked to move into the writing (true) or back out of it. The screen above does this, not
   /// the photo: the room is opened at the caret and in the text the editor is holding, and
@@ -94,6 +100,9 @@ class _NotePhotoState extends State<NotePhoto> {
   double _dy = 0;
   double _dw = 0;
 
+  /// The writing being scrolled by a finger on the photo.
+  Drag? _scrolling;
+
   /// While the photo has not synced, how often to look for it again.
   static const Duration _recheck = Duration(seconds: 3);
   Timer? _waiting;
@@ -107,6 +116,7 @@ class _NotePhotoState extends State<NotePhoto> {
   @override
   void dispose() {
     _waiting?.cancel();
+    _scrolling?.cancel();
     super.dispose();
   }
 
@@ -214,7 +224,7 @@ class _NotePhotoState extends State<NotePhoto> {
       children: [
         GestureDetector(
           onTap: widget.onSelect,
-          onPanStart: (_) => widget.onSelect(),
+          onPanStart: _placed ? null : (_) => widget.onSelect(),
           // Nowhere to drag one the writing places; move the caret and place it again.
           onPanUpdate: _placed
               ? null
@@ -223,6 +233,12 @@ class _NotePhotoState extends State<NotePhoto> {
                     _dy += d.delta.dy;
                   }),
           onPanEnd: _placed ? null : (_) => _commit(),
+          onVerticalDragStart: !widget.inWriting
+              ? null
+              : (d) => _scrolling = widget.scroll?.position.drag(d, () => _scrolling = null),
+          onVerticalDragUpdate: !widget.inWriting ? null : (d) => _scrolling?.update(d),
+          onVerticalDragEnd: !widget.inWriting ? null : (d) => _scrolling?.end(d),
+          onVerticalDragCancel: !widget.inWriting ? null : () => _scrolling?.cancel(),
           child: Container(
             width: _w,
             height: _h,
@@ -345,7 +361,7 @@ class _NotePhotoState extends State<NotePhoto> {
               onTap: () async => widget.onMove?.call(!_placed),
               child: _chip(
                 widget.ink,
-                _placed ? Icons.flip_to_front : Icons.vertical_align_bottom,
+                _placed ? Icons.flip_to_front : Icons.art_track,
               ),
             ),
           ),

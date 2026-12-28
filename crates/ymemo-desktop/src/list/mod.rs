@@ -8,42 +8,76 @@ use std::collections::{HashMap, HashSet};
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
-use ymemo_core::{now_millis, title::fence_tag, vault::Vault, Memo};
+use ymemo_core::title::{derive_title, fence_tag};
+use ymemo_core::{links, now_millis, vault::Vault, Memo};
 use ymemo_i18n::t;
 
 use crate::state::Ctx;
 use crate::{FolderChoice, ListRow};
 
 thread_local! {
+    /// The tags in use, the most used first; see [`tags`].
+    static TAGS: Rc<VecModel<SharedString>> = Rc::new(VecModel::default());
     /// What the right-click menu's "Move to" offers; see [`folder_choices`].
     static FOLDER_CHOICES: Rc<VecModel<FolderChoice>> = Rc::new(VecModel::default());
 }
 
-/// The model behind the list's "Move to" menu, for the window to hold. [`refresh_list`] keeps
+/// The model behind the list's "Move to", for the window to hold. [`refresh_list`] keeps
 /// it current, so it follows renames and folders arriving from other devices.
 pub(crate) fn folder_choices() -> ModelRc<FolderChoice> {
     FOLDER_CHOICES.with(|m| ModelRc::from(m.clone()))
 }
 
-/// Every folder in tree order, indented by depth, after the top level. Rewritten only when it
+/// The most tags the list shows: the rest are found by typing.
+const TAGS_SHOWN: usize = 20;
+
+/// The tags under the find box, for the window to hold. [`refresh_list`] keeps them current.
+pub(crate) fn tags() -> ModelRc<SharedString> {
+    TAGS.with(|m| ModelRc::from(m.clone()))
+}
+
+/// Empties them: they are the memos' own words, and the vault has been locked.
+pub(crate) fn forget_tags() {
+    TAGS.with(|m| m.set_vec(Vec::new()));
+}
+
+fn update_tags(memos: &[Memo]) {
+    let next: Vec<SharedString> = links::all_tags(memos)
+        .into_iter()
+        .take(TAGS_SHOWN)
+        .map(|(name, _)| crate::hangul::for_slint(&format!("#{name}")).into())
+        .collect();
+    TAGS.with(|m| {
+        if m.iter().ne(next.iter().cloned()) {
+            m.set_vec(next);
+        }
+    });
+}
+
+/// Every folder in tree order, after the top level. Rewritten only when it
 /// changed: the list is refreshed on every keystroke in the find box, and replacing the model
-/// under an open menu would close it.
+/// under the open picker would scroll it back.
 fn update_folder_choices(children: &HashMap<String, Vec<ymemo_core::Group>>) {
-    fn walk(parent: &str, depth: usize, children: &HashMap<String, Vec<ymemo_core::Group>>, out: &mut Vec<FolderChoice>) {
+    fn walk(parent: &str, path: &str, depth: i32, children: &HashMap<String, Vec<ymemo_core::Group>>, out: &mut Vec<FolderChoice>) {
+        let unnamed = t!("ui.list_group_untitled");
         for g in children.get(parent).map(Vec::as_slice).unwrap_or_default() {
-            let name = format!("{}{}", "    ".repeat(depth), g.name);
+            let path = format!("{path} {}", g.id);
             out.push(FolderChoice {
                 id: SharedString::from(g.id.as_str()),
-                name: SharedString::from(crate::hangul::for_slint(&name)),
+                name: SharedString::from(crate::hangul::for_slint(if g.name.is_empty() { &unnamed } else { &g.name })),
+                color: SharedString::from(g.color.as_str()),
+                depth,
+                path: SharedString::from(&path),
             });
-            walk(&g.id, depth + 1, children, out);
+            walk(&g.id, &path, depth + 1, children, out);
         }
     }
     let mut next = vec![FolderChoice {
         id: SharedString::new(),
         name: SharedString::from(crate::hangul::for_slint(&t!("ui.list_menu_top_level"))),
+        ..Default::default()
     }];
-    walk("", 0, children, &mut next);
+    walk("", "", 0, children, &mut next);
     FOLDER_CHOICES.with(|m| {
         if m.iter().ne(next.iter().cloned()) {
             m.set_vec(next);
@@ -51,7 +85,12 @@ fn update_folder_choices(children: &HashMap<String, Vec<ymemo_core::Group>>) {
     });
 }
 
-/// Empties the "Move to" menu: folder names are the vault's, and it has been locked.
+/// Where a folder is among the choices, -1 for none.
+pub(crate) fn folder_index(id: &str) -> i32 {
+    FOLDER_CHOICES.with(|m| m.iter().position(|f| f.id == id).map_or(-1, |at| at as i32))
+}
+
+/// Empties the "Move to" choices: folder names are the vault's, and it has been locked.
 pub(crate) fn forget_folder_choices() {
     FOLDER_CHOICES.with(|m| m.set_vec(Vec::new()));
 }
@@ -80,17 +119,30 @@ pub(crate) fn refresh_list(
         }
     };
 
-    // One query for the whole list: which memos have a picture on them.
-    let with_photo = vault.store().memos_with_attachments().unwrap_or_else(|e| {
-        diag!("could not read which memos have photos: {e}");
-        HashSet::new()
-    });
+    // One query each for the whole list: which memos have a picture or a file on them.
+    let read = |ids: anyhow::Result<HashSet<String>>| {
+        ids.unwrap_or_else(|e| {
+            diag!("could not read which memos have attachments: {e}");
+            HashSet::new()
+        })
+    };
+    let holding = Holding {
+        photos: read(vault.store().memos_with_attachments()),
+        files: read(vault.store().memos_with_files()),
+    };
+    update_tags(&memos);
 
     // The core lifts cyclic and orphaned groups to the top level.
     let children = ymemo_core::group_children(&groups);
     update_folder_choices(&children);
 
-    let needle = query.trim().to_lowercase();
+    let needle = one_line(query).to_lowercase();
+    let tagged = links::tag_query(query).map(|name| links::with_tag(&memos, name)).unwrap_or_default();
+    if !tagged.is_empty() {
+        let row = |m: &&Memo| in_folder(with_snippet(holding.row(m, 0), m, &needle), &m.group_id, &groups);
+        replace_rows(model, tagged.iter().map(row).collect());
+        return;
+    }
     if !needle.is_empty() {
         let mut rows: Vec<ListRow> = groups
             .iter()
@@ -102,8 +154,7 @@ pub(crate) fn refresh_list(
                 .iter()
                 .filter(|m| holds(&m.title, &needle) || holds(&m.body, &needle))
                 .map(|m| {
-                    let row = memo_row(m, 0, with_photo.contains(&m.id));
-                    in_folder(with_snippet(row, &m.body, &needle), &m.group_id, &groups)
+                    in_folder(with_snippet(holding.row(m, 0), m, &needle), &m.group_id, &groups)
                 }),
         );
         replace_rows(model, rows);
@@ -113,10 +164,10 @@ pub(crate) fn refresh_list(
     let valid: HashSet<&str> = groups.iter().map(|g| g.id.as_str()).collect();
 
     let mut rows = Vec::new();
-    push_group_rows("", 0, &children, &by_folder(&memos), collapsed, &with_photo, &mut rows);
+    push_group_rows("", 0, &children, &by_folder(&memos), collapsed, &holding, &mut rows);
     // Memos with no group, or whose group is gone, sit at the top level.
     for m in memos.iter().filter(|m| !valid.contains(m.group_id.as_str())) {
-        rows.push(memo_row(m, 0, with_photo.contains(&m.id)));
+        rows.push(holding.row(m, 0));
     }
     replace_rows(model, rows);
 }
@@ -136,14 +187,26 @@ fn replace_rows(model: &VecModel<ListRow>, rows: Vec<ListRow>) {
     update_in_place(model, rows);
 }
 
-/// Where the row at `selected` is in `rows`, or the nearest place left when it is gone.
+/// Where the row at `selected` is in `rows`. Gone from it, the folder that was shut over it, or
+/// else the nearest place left.
 fn selection_after(model: &VecModel<ListRow>, rows: &[ListRow], selected: i32) -> i32 {
     let Some(old) = usize::try_from(selected).ok().and_then(|i| model.row_data(i)) else {
         return selected;
     };
-    rows.iter()
-        .position(|r| r.id == old.id)
-        .map_or_else(|| selected.min(rows.len() as i32 - 1), |i| i as i32)
+    let at = |id: &str| rows.iter().position(|r| r.id == id);
+    if let Some(i) = at(&old.id) {
+        return i as i32;
+    }
+    // Several folders may stand between the two, all of them hidden now.
+    let mut parent = old.parent;
+    while let Some(was) = model.iter().find(|r| r.is_group && r.id == parent) {
+        match at(&was.id) {
+            Some(i) if was.expanded && !rows[i].expanded => return i as i32,
+            Some(_) => break,
+            None => parent = was.parent,
+        }
+    }
+    selected.min(rows.len() as i32 - 1)
 }
 
 /// Rewrites only the rows that differ. `set_vec` throws every row's element away, and with
@@ -190,7 +253,7 @@ pub(crate) fn report_write_failure(err: &anyhow::Error) {
     crate::state::APP.with(|a| {
         if let Some(app) = a.borrow().as_ref() {
             app.list
-                .set_notice(slint::SharedString::from(t!("msg.write_failed", error = err)));
+                .set_notice(crate::hangul::said(t!("msg.write_failed", error = err)));
         }
     });
 }
@@ -231,14 +294,19 @@ pub(crate) fn move_row(ctx: &Ctx, id: &str, dst: i32) {
         let Some(v) = ctx.vault_ref() else { return };
         match usize::try_from(dst).ok().and_then(|i| rows.row_data(i)) {
             Some(t) if t.is_group => t.id.to_string(),
-            Some(t) => match v.store().get(t.id.as_str()) {
-                Ok(Some(m)) => m.group_id,
-                _ => String::new(),
-            },
+            Some(t) => shown_in(&v, t.id.as_str()).unwrap_or_default(),
             None => String::new(), // dropped past the list
         }
     };
     move_to_folder(ctx, source.id.as_str(), source.is_group, &target_parent);
+}
+
+/// The folder a memo is drawn in, or `None` for a row that is not a memo. One whose folder is
+/// gone, deleted on another device, is drawn at the top level.
+fn shown_in(v: &Vault, id: &str) -> Option<String> {
+    let folder = v.store().get(id).ok().flatten()?.group_id;
+    let there = v.store().get_group(&folder).ok().flatten().is_some();
+    Some(if there { folder } else { String::new() })
 }
 
 /// Puts a memo or a folder into `target_parent` ("" = the top level): the drop in
@@ -314,11 +382,6 @@ pub(crate) fn reorder_row(ctx: &Ctx, id: &str, gap: i32) {
     let count = rows.row_count() as i32;
     let gap = gap.clamp(0, count);
 
-    // The folder of a row, or None for a row that is not a memo.
-    let memo_group = |v: &Vault, id: &str| -> Option<String> {
-        v.store().get(id).ok().flatten().map(|m| m.group_id)
-    };
-
     // Walk up from the gap for the first row that is not the one being dragged.
     let mut dest = String::new();
     for i in (0..gap).rev() {
@@ -335,7 +398,7 @@ pub(crate) fn reorder_row(ctx: &Ctx, id: &str, gap: i32) {
                 v.store().get_group(row.id.as_str()).ok().flatten().map(|g| g.parent_id).unwrap_or_default()
             }
         } else {
-            memo_group(v, row.id.as_str()).unwrap_or_default()
+            shown_in(v, row.id.as_str()).unwrap_or_default()
         };
         break;
     }
@@ -345,7 +408,7 @@ pub(crate) fn reorder_row(ctx: &Ctx, id: &str, gap: i32) {
         if row.is_group || row.id == source.id {
             return None;
         }
-        (memo_group(v, row.id.as_str())? == dest).then(|| row.id.to_string())
+        (shown_in(v, row.id.as_str())? == dest).then(|| row.id.to_string())
     };
     let after = (0..gap).rev().find_map(|i| neighbour(v, i));
     let before = (gap..count).find_map(|i| neighbour(v, i));
@@ -367,6 +430,20 @@ fn by_folder(memos: &[Memo]) -> HashMap<&str, Vec<&Memo>> {
     out
 }
 
+/// Which memos have something on them besides writing.
+#[derive(Default)]
+pub(crate) struct Holding {
+    photos: HashSet<String>,
+    files: HashSet<String>,
+}
+
+impl Holding {
+    fn row(&self, memo: &Memo, depth: i32) -> ListRow {
+        let has_file = self.files.contains(&memo.id);
+        ListRow { has_file, ..memo_row(memo, depth, self.photos.contains(&memo.id)) }
+    }
+}
+
 /// Recursively emits the groups under `parent`: subgroups first, then that group's memos.
 pub(crate) fn push_group_rows(
     parent: &str,
@@ -374,7 +451,7 @@ pub(crate) fn push_group_rows(
     children: &HashMap<String, Vec<ymemo_core::Group>>,
     memos: &HashMap<&str, Vec<&Memo>>,
     collapsed: &HashSet<String>,
-    with_photo: &HashSet<String>,
+    holding: &Holding,
     out: &mut Vec<ListRow>,
 ) {
     let Some(groups) = children.get(parent) else { return };
@@ -386,9 +463,9 @@ pub(crate) fn push_group_rows(
         if is_collapsed {
             continue;
         }
-        push_group_rows(&g.id, depth + 1, children, memos, collapsed, with_photo, out);
+        push_group_rows(&g.id, depth + 1, children, memos, collapsed, holding, out);
         for m in own {
-            out.push(memo_row(m, depth + 1, with_photo.contains(&m.id)));
+            out.push(holding.row(m, depth + 1));
         }
     }
 }
@@ -446,6 +523,7 @@ pub(crate) fn refresh_after_restore(ctx: &Ctx, entity: ymemo_core::history::Enti
 
     if entity == ymemo_core::history::Entity::Memo {
         if let (Ok(Some(memo)), Some(entry)) = (v.store().get(id), ctx.stickies.borrow().get(id)) {
+            crate::sticky::set_markdown(&entry.window, memo.markdown);
             crate::sticky::set_body_text(&entry.window, &crate::sticky::sticky_text(&memo));
             // A restored version is a different note; show it from its first line rather
             // than at whatever offset the previous one had been left at.
@@ -470,10 +548,12 @@ pub(crate) fn group_row(
 ) -> ListRow {
     ListRow {
         id: SharedString::from(group.id.clone()),
+        parent: SharedString::from(group.parent_id.clone()),
         title: SharedString::from(crate::hangul::for_slint(&group.name)),
         color: SharedString::from(group.color.clone()),
         depth,
         has_photo: false,
+        has_file: false,
         is_group: true,
         expanded,
         child_count,
@@ -496,6 +576,7 @@ pub(crate) fn memo_row(memo: &Memo, depth: i32, has_photo: bool) -> ListRow {
     let title = crate::sticky::display_title(memo);
     ListRow {
         id: SharedString::from(memo.id.clone()),
+        parent: SharedString::from(memo.group_id.clone()),
         title: SharedString::from(crate::hangul::for_slint(&title)),
         color: SharedString::from(memo.color.clone()),
         depth,
@@ -503,8 +584,9 @@ pub(crate) fn memo_row(memo: &Memo, depth: i32, has_photo: bool) -> ListRow {
         expanded: false,
         child_count: 0,
         has_photo,
+        has_file: false,
         folder: SharedString::new(),
-        preview: SharedString::from(crate::hangul::for_slint(&preview_of(memo, &title))),
+        preview: SharedString::from(crate::hangul::for_slint(&preview_of(memo))),
         when: SharedString::from(crate::hangul::for_slint(&relative_time(
             memo.updated_at,
             chrono::Local::now(),
@@ -517,8 +599,13 @@ pub(crate) fn memo_row(memo: &Memo, depth: i32, has_photo: bool) -> ListRow {
 /// A search hit's row, showing **where** in the body the words were found rather than how
 /// the body begins — which said nothing about why the memo was on the list. Left as it was
 /// when the match is only in the title, which the row already shows.
-fn with_snippet(row: ListRow, body: &str, needle: &str) -> ListRow {
-    let Some(markdown) = search_snippet(body, needle) else { return row };
+fn with_snippet(row: ListRow, memo: &Memo, needle: &str) -> ListRow {
+    let title = crate::sticky::display_title(memo);
+    // The title's own line again only where the match is too far along it to be in sight.
+    let in_sight: String = title.chars().take(40).collect();
+    let found = search_snippet(after_title(memo).0, needle)
+        .or_else(|| (!holds(&in_sight, needle)).then(|| search_snippet(&memo.body, needle))?);
+    let Some(markdown) = found else { return row };
     let markdown = crate::hangul::for_slint(&markdown);
     match slint::StyledText::from_markdown(&markdown) {
         Ok(snippet) => ListRow { snippet, has_snippet: true, ..row },
@@ -534,7 +621,8 @@ fn with_snippet(row: ListRow, body: &str, needle: &str) -> ListRow {
 /// lower-casing can change a character's length in bytes and the two strings would no
 /// longer line up.
 pub(crate) fn search_snippet(text: &str, needle: &str) -> Option<String> {
-    const BEFORE: usize = 12;
+    // Short: at the list's usual width a longer lead left no room for the match itself.
+    const BEFORE: usize = 6;
     const AFTER: usize = 40;
     let want: Vec<char> = needle.chars().collect();
     if want.is_empty() {
@@ -578,10 +666,23 @@ fn searchable(text: &str) -> impl Iterator<Item = char> + '_ {
     words.flat_map(|(i, word)| (i > 0).then_some(' ').into_iter().chain(word.chars()))
 }
 
-/// Whether `text` has `needle` (already lower-cased) in it, in any case. Lower-casing a copy of
-/// every memo for each key typed is only for needles like "é", whose case is not one bit.
+/// `text` with every run of spaces and line breaks one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `text` has `needle` in it, in any case; `needle` is lower-cased, and [`one_line`].
+/// A space in it is any run of them: a snippet shows two lines as one, and what it shows is
+/// what gets typed.
 fn holds(text: &str, needle: &str) -> bool {
-    if needle.chars().any(|c| !c.is_ascii() && (c.is_lowercase() || c.is_uppercase())) {
+    holds_as_is(text, needle) || (needle.contains(' ') && holds_as_is(&one_line(text), needle))
+}
+
+/// [`holds`], spaces as they are. Lower-casing a copy of every memo for each key typed is only
+/// for needles like "é", whose case is not one bit.
+fn holds_as_is(text: &str, needle: &str) -> bool {
+    // The dot is what "İ" leaves behind when it is lower-cased.
+    if needle.chars().any(|c| !c.is_ascii() && (c.is_lowercase() || c.is_uppercase() || c == '\u{307}')) {
         return text.to_lowercase().contains(needle);
     }
     if !needle.contains(|c: char| c.is_ascii_alphabetic()) {
@@ -605,27 +706,61 @@ fn escape_markdown(text: &str) -> String {
     out
 }
 
-/// The writing after a memo's title, on one line: what tells two notes called "회의" apart.
-/// Fence lines are skipped (they are markup, not writing), and so is the line the title was
-/// taken from, when it was.
-fn preview_of(memo: &Memo, title: &str) -> String {
-    let mut out = String::new();
-    let mut first = true;
-    for line in memo.body.lines() {
+/// The writing after the line a memo's title was taken from, or all of it when the title is
+/// one of its own; and whether it starts inside a block of code, one that names a language.
+fn after_title(memo: &Memo) -> (&str, Fence) {
+    let mut rest = memo.body.as_str();
+    let mut fence = None;
+    while !rest.is_empty() {
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        rest = after;
         let line = line.trim();
-        if line.is_empty() || fence_tag(line).is_some() {
+        if line.is_empty() || past_fence(line, &mut fence, memo.markdown) {
             continue;
         }
-        if std::mem::take(&mut first) {
-            let named = line.trim_start_matches('#').trim();
-            if memo.title.is_empty() || (!title.is_empty() && named.starts_with(title.trim())) {
-                continue;
-            }
+        let named = line.trim_start_matches('#').trim();
+        let title = memo.title.trim();
+        let taken = title.is_empty()
+            || named == title
+            || derive_title(&memo.body, memo.markdown).trim() == title;
+        return if taken { (after, fence) } else { (&memo.body, None) };
+    }
+    (rest, fence)
+}
+
+/// The block a line is in: `Some(true)` for code, `Some(false)` for a bare fence, whose
+/// writing is markdown.
+type Fence = Option<bool>;
+
+/// Whether `line` is a fence, having gone in or out of its block if so.
+fn past_fence(line: &str, fence: &mut Fence, markdown: bool) -> bool {
+    let Some(tag) = fence_tag(line) else { return false };
+    *fence = if fence.is_some() { None } else { Some(markdown || !tag.is_empty()) };
+    true
+}
+
+/// The writing after a memo's title, on one line: what tells two notes called "회의" apart.
+/// Fence lines are skipped: they are markup, not writing. Code is quoted as it is.
+fn preview_of(memo: &Memo) -> String {
+    let mut out = String::new();
+    let (rest, mut fence) = after_title(memo);
+    for line in rest.lines() {
+        let line = line.trim();
+        if line.is_empty() || past_fence(line, &mut fence, memo.markdown) {
+            continue;
+        }
+        // A rule, or what divides a table's header from it.
+        if fence != Some(true) && line.len() > 2 && line.chars().all(|c| "|:- ".contains(c)) {
+            continue;
         }
         if !out.is_empty() {
             out.push(' ');
         }
-        out.push_str(&plain_line(line));
+        if fence == Some(true) {
+            out.push_str(line);
+        } else {
+            out.push_str(&plain_line(line));
+        }
         if out.chars().count() >= 80 {
             break;
         }
@@ -641,8 +776,57 @@ fn plain_line(line: &str) -> String {
         .iter()
         .find_map(|m| line.strip_prefix(m))
         .unwrap_or(line);
-    let line = line.replace("**", "").replace("__", "").replace('`', "");
+    let line = unwrap_links(line);
+    let line = unwrap_double(&unwrap_double(&line, '*'), '_');
+    let line = unwrap_double(&line, '~').replace('`', "");
     unwrap_emphasis(&unwrap_emphasis(&line, '*'), '_')
+}
+
+/// `[words](address)` as `words`: the address is not what a memo says.
+fn unwrap_links(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(middle) = rest.find("](") {
+        let open = rest[..middle].rfind('[').filter(|at| at + 1 < middle);
+        let close = rest[middle + 2..].find(|c: char| "()".contains(c) || c.is_whitespace());
+        let close = close.filter(|len| *len > 0 && rest[middle + 2 + len..].starts_with(')'));
+        let (Some(open), Some(len)) = (open, close) else {
+            out.push_str(&rest[..middle + 2]);
+            rest = &rest[middle + 2..];
+            continue;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[open + 1..middle]);
+        rest = &rest[middle + 2 + len + 1..];
+    }
+    out + rest
+}
+
+/// `**word**` as `word`: a pair around something, so `2**10` keeps its stars. Underscores are
+/// read as a pair only at the ends of words. **Same rule as `_unwrapDouble` on the phone.**
+fn unwrap_double(line: &str, mark: char) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let pair = |i: usize| chars.get(i) == Some(&mark) && chars.get(i + 1) == Some(&mark);
+    let space = |i: usize| chars.get(i).is_none_or(|c| c.is_whitespace());
+    let word = |c: Option<&char>| {
+        mark == '_' && c.is_some_and(|c| c.is_alphanumeric() || *c == mark)
+    };
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if pair(i) && !space(i + 2) && !word(i.checked_sub(1).and_then(|p| chars.get(p))) {
+            let close = (i + 3..chars.len())
+                .find(|&at| pair(at) && !space(at - 1) && !word(chars.get(at + 2)));
+            if let Some(close) = close {
+                out.extend(&chars[i + 2..close]);
+                i = close + 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 /// `*word*` as `word`, for one marker: the single-character emphasis the double-character
@@ -750,6 +934,19 @@ mod tests {
         assert_eq!(selection_after(&model, &rows(&["folder", "gamma", "beta"]), 3), 2);
         assert_eq!(selection_after(&model, &[], 3), -1);
 
+        // Inside a folder that is shut: the folder, not whatever moved up under the mark.
+        let folder = |id: &str, parent: &str, expanded| ListRow {
+            is_group: true,
+            parent: parent.into(),
+            expanded,
+            ..rows(&[id]).remove(0)
+        };
+        let inside = ListRow { parent: "inner".into(), ..rows(&["memo"]).remove(0) };
+        let other = rows(&["other"]).remove(0);
+        let model_in = VecModel::from(vec![folder("outer", "", true), folder("inner", "outer", true), inside, other.clone()]);
+        assert_eq!(selection_after(&model_in, &[folder("outer", "", false), other.clone()], 2), 0);
+        assert_eq!(selection_after(&model_in, &[folder("outer", "", true), folder("inner", "outer", true), other], 2), 2);
+
         update_in_place(&model, opened);
         assert_eq!(find_row(&model, "alpha").unwrap().0, 5);
         assert!(find_row(&model, "deleted").is_none());
@@ -778,12 +975,29 @@ mod tests {
             ("금요일 API 배포", "api 배"),
             ("Un CAFÉ", "café"),
             ("3 * 4", "3 *"),
+            ("İstanbul", "i\u{307}stanbul"),
         ] {
             assert!(holds(text, needle), "{text} / {needle}");
         }
         assert!(!holds("금요", "금요일"));
         assert!(!holds("Frida", "friday"));
         assert!(!holds("", "a"));
+    }
+
+    /// The row says its title already; quoting the title's line again hid the match behind it.
+    #[test]
+    fn a_result_quotes_what_follows_the_title() {
+        let quoted = |title: &str, body: &str, needle: &str| {
+            let memo = Memo::new(title, body);
+            with_snippet(memo_row(&memo, 0, false), &memo, needle)
+        };
+        let row = quoted("", "분기 보고 초안\n숫자 확인 필요", "확인");
+        assert!(row.has_snippet);
+        assert_eq!(row.snippet, slint::StyledText::from_markdown("숫자 **확인** 필요").unwrap());
+        // In the title alone, which the row shows as it is.
+        assert!(!quoted("", "항공권 확인\n6월", "확인").has_snippet);
+        // Past where a long first line was cut for the title, only the quote can show it.
+        assert!(quoted("", &format!("{} 확인", "가".repeat(200)), "확인").has_snippet);
     }
 
     #[test]
@@ -801,8 +1015,8 @@ mod tests {
         assert!(got.contains("**금요일**"), "{got}");
         assert!(got.starts_with('…'), "cut before: {got}");
         // Markup in the body is escaped, not drawn.
-        let got = search_snippet("a *star* and hi", "hi").unwrap();
-        assert!(got.contains("\\*star\\*"), "{got}");
+        let got = search_snippet("a *b* hi", "hi").unwrap();
+        assert!(got.contains("\\*b\\*"), "{got}");
         assert!(got.ends_with("**hi**"), "{got}");
         // Case does not matter, and no match is no snippet.
         assert!(search_snippet("Hello World", "world").unwrap().contains("**World**"));
@@ -810,7 +1024,7 @@ mod tests {
         // It starts on a word, not halfway into one.
         assert_eq!(
             search_snippet("Decisions ship on Friday", "friday").unwrap(),
-            "…ship on **Friday**"
+            "…on **Friday**"
         );
         // Every snippet parses as the markdown Slint reads.
         assert!(slint::StyledText::from_markdown(&search_snippet(body, "hi").unwrap()).is_ok());
@@ -819,9 +1033,16 @@ mod tests {
     #[test]
     fn the_preview_is_what_follows_the_title() {
         let memo = Memo::new("", "장보기\n- 우유\n\n```\n- 계란\n```");
-        assert_eq!(preview_of(&memo, "장보기"), "우유 계란");
+        assert_eq!(preview_of(&memo), "우유 계란");
         let titled = Memo::new("회의", "결정 사항\n배포는 금요일");
-        assert_eq!(preview_of(&titled, "회의"), "결정 사항 배포는 금요일");
+        assert_eq!(preview_of(&titled), "결정 사항 배포는 금요일");
+        // Beginning with the title's word does not make a line the title.
+        let titled = Memo::new("회의", "회의실 예약하기\n2층");
+        assert_eq!(preview_of(&titled), "회의실 예약하기 2층");
+        // One the title was cut from is.
+        let long = "가".repeat(60);
+        let cut = Memo::new(derive_title(&long, false), format!("{long}\n다음"));
+        assert_eq!(preview_of(&cut), "다음");
     }
 
     /// A single-mark pair that wraps a word goes, as `**` already did; one that is part of the
@@ -834,6 +1055,29 @@ mod tests {
         assert_eq!(plain_line("snake_case_name"), "snake_case_name");
         assert_eq!(plain_line("a * b * c"), "a * b * c");
         assert_eq!(plain_line("*unclosed"), "*unclosed");
+        assert_eq!(plain_line("**굵게**는 __밑줄__"), "굵게는 밑줄");
+        assert_eq!(plain_line("2**10 = 1024"), "2**10 = 1024");
+        assert_eq!(plain_line("a__b__c"), "a__b__c");
+        assert_eq!(plain_line("~~취소~~ [링크](https://a.b/c) 끝"), "취소 링크 끝");
+        assert_eq!(plain_line("a[0](x y) [](b) f[1]("), "a[0](x y) [](b) f[1](");
+    }
+
+    /// Nothing in code is markup, the block the title came out of included.
+    #[test]
+    fn code_is_previewed_as_it_is_written() {
+        let memo = Memo::new("", "```python\nclass A:\n    def __init__(self):\n    # `x`\n```\n**끝**");
+        assert_eq!(preview_of(&memo), "def __init__(self): # `x` 끝");
+    }
+
+    /// The row cuts a long first line where it runs out of room, and says that it did.
+    #[test]
+    fn a_title_taken_from_the_writing_is_the_whole_line() {
+        let long = "가".repeat(60);
+        for title in [String::new(), derive_title(&long, false)] {
+            let row = memo_row(&Memo::new(title, format!("{long}\n다음")), 0, false);
+            assert_eq!(row.title.chars().count(), 60);
+            assert_eq!(row.preview, "다음");
+        }
     }
 
     use std::cell::{Cell, RefCell};
@@ -926,6 +1170,26 @@ mod tests {
         assert_eq!(v.store().get(&ids[0]).unwrap().unwrap().updated_at, 1_000);
     }
 
+    /// A memo whose folder was deleted on another device is drawn at the top level, so that is
+    /// where a drop beside it lands.
+    #[test]
+    fn dropping_beside_a_memo_of_a_missing_folder_lands_at_the_top_level() {
+        let (ctx, ids) = ctx_with(&["a", "b", "c", "d"]);
+        {
+            let mut guard = ctx.vault.borrow_mut();
+            let v = guard.as_mut().unwrap();
+            let mut orphan = v.store().get(&ids[1]).unwrap().unwrap();
+            orphan.group_id = "gone".into();
+            v.upsert(&orphan).unwrap();
+            refresh_list(v, &ctx.model, &HashSet::new(), "");
+        }
+        assert_eq!(titles(&ctx), ["d", "c", "b", "a"]);
+        reorder_row(&ctx, &ids[3], 3); // "d" between "b" and "a"
+        assert_eq!(titles(&ctx), ["c", "b", "d", "a"]);
+        let moved = ctx.vault_ref().unwrap().store().get(&ids[3]).unwrap().unwrap();
+        assert_eq!(moved.group_id, "");
+    }
+
     /// A search flattens the tree and matches the body, not only the title.
     #[test]
     fn searching_matches_bodies_and_ignores_collapsed_folders() {
@@ -947,6 +1211,14 @@ mod tests {
             // Matched on a word that is only in the body, and in the other case.
             refresh_list(v, &ctx.model, &collapsed, "sugar");
             assert_eq!(titles(&ctx), vec!["cake".to_string()]);
+
+            // Two spaces typed, or a line break between the words, are still a match.
+            v.upsert(&Memo::new("shop", "bread\n  milk")).unwrap();
+            refresh_list(v, &ctx.model, &collapsed, "flour  and sugar");
+            assert_eq!(titles(&ctx), vec!["cake".to_string()]);
+            refresh_list(v, &ctx.model, &collapsed, "Bread milk");
+            assert_eq!(titles(&ctx), vec!["shop".to_string()]);
+            assert!(slint::Model::row_data(&*ctx.model, 0).unwrap().has_snippet);
 
             // Folders match on their own name.
             refresh_list(v, &ctx.model, &collapsed, "recip");
@@ -1042,7 +1314,7 @@ mod tests {
         let children = ymemo_core::group_children(&groups);
 
         let mut rows = Vec::new();
-        push_group_rows("", 0, &children, &by_folder(&memos), &HashSet::new(), &HashSet::new(), &mut rows);
+        push_group_rows("", 0, &children, &by_folder(&memos), &HashSet::new(), &Holding::default(), &mut rows);
 
         let got: Vec<(&str, i32, bool)> = rows
             .iter()
@@ -1071,7 +1343,7 @@ mod tests {
         let collapsed = HashSet::from(["outer".to_string()]);
 
         let mut rows = Vec::new();
-        push_group_rows("", 0, &children, &by_folder(&memos), &collapsed, &HashSet::new(), &mut rows);
+        push_group_rows("", 0, &children, &by_folder(&memos), &collapsed, &Holding::default(), &mut rows);
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id.as_str(), "outer");

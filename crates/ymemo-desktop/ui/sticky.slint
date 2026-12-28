@@ -1,8 +1,8 @@
 import { LineEdit, Button, ScrollView, ListView, Slider, SpinBox } from "std-widgets.slint";
 import { Strings } from "@i18n";
 import { Palette, Glyph, ColorChip, InkSlider } from "theme.slint";
-import { CodeToken, CodeLine, NoteBlock, ReadBlock } from "read_view.slint";
-export { CodeToken, CodeLine, NoteBlock }
+import { CodeToken, CodeLine, NoteBlock, ReadView, TableCell, TableRow, Links } from "read_view.slint";
+export { CodeToken, CodeLine, NoteBlock, TableCell, TableRow, Links }
 
 // ---------------------------------------------------------------------------
 // Sticky window: one frameless window per memo.
@@ -27,8 +27,26 @@ export struct PhotoRow {
     // where it goes. The text itself rather than a line number, because only the toolkit
     // knows where a line ends up once it has wrapped.
     prefix: string,
+    // How many lines of the memo that is.
+    line: int,
     // Not synced to this device yet, or undecodable.
     missing: bool,
+}
+
+/// One file on a sticky.
+export struct FileRow {
+    id: string,
+    name: string,
+    // "1.2 MB"
+    size: string,
+    // Its bytes have not come in from the other device yet.
+    missing: bool,
+}
+
+/// Resamples a photo to the pixels it is drawn at, filled in by Rust: the renderer only skips
+/// or repeats pixels, which left a phone photo jagged and the writing in one unreadable.
+export global PhotoFit {
+    pure callback fitted(image, int, int) -> image;
 }
 
 // ---------------------------------------------------------------------------
@@ -51,6 +69,7 @@ component PhotoItem inherits Rectangle {
     // photo is no more draggable than one in the flow — the writing is what places it.
     in property <bool> in-writing: false;
     in property <length> place-y: 0px;
+    in property <length> place-x: 0px;
     private property <bool> placed: root.flow || root.in-writing;
     // x and y as a fraction of the note, and the width in px.
     callback place(float, float, length);
@@ -110,7 +129,7 @@ component PhotoItem inherits Rectangle {
 
     // Never fully off the note: a photo whose corner cannot be reached cannot be brought back.
     // In the flow there is nothing to clamp — the band around it decides where it goes.
-    x: root.placed ? 0px
+    x: root.placed ? root.place-x
         : Math.min(Math.max(root.photo.x-frac * root.canvas-w + root.dx, 0px),
             Math.max(root.canvas-w - root.w, 0px));
     y: root.in-writing ? root.place-y
@@ -173,14 +192,15 @@ component PhotoItem inherits Rectangle {
     if !root.photo.missing: Image {
         width: 100%;
         height: 100%;
-        source: root.photo.image;
+        source: PhotoFit.fitted(root.photo.image, Math.round(root.w / 1phx), Math.round(root.h / 1phx));
         image-fit: contain;
     }
     if root.photo.missing: Text {
-        width: 100%;
+        x: 6px;
+        width: parent.width - 12px;
         height: 100%;
         text: Strings.ui_sticky_photo_missing;
-        font-size: 10px;
+        font-size: 11px;
         color: Palette.ink(root.color-key);
         wrap: word-wrap;
         horizontal-alignment: center;
@@ -238,7 +258,8 @@ component PhotoItem inherits Rectangle {
         y: 3px;
         width: 18px;
         height: 18px;
-        enabled: root.active;
+        // Nothing to save until the picture itself has arrived.
+        enabled: root.active && !root.photo.missing;
         accessible-role: button;
         accessible-label: Strings.ui_sticky_photo_save;
         clicked => { root.save(); }
@@ -280,7 +301,7 @@ component PhotoItem inherits Rectangle {
             stroke-width: 1.6px;
         }
     }
-    if root.active: Rectangle {
+    if save-ta.enabled: Rectangle {
         x: save-ta.x;
         y: save-ta.y;
         width: save-ta.width;
@@ -340,8 +361,8 @@ component PhotoItem inherits Rectangle {
 component BarButton inherits TouchArea {
     in property <string> icon;
     in property <string> color-key;
-    in property <length> icon-size: 14px;
-    in property <float> rest-opacity: 0.6;
+    in property <length> icon-size: 16px;
+    in property <float> rest-opacity: 0.75;
     // What this button does. Shown in the title bar while the pointer is on it — see the
     // note on the title Text — and read out by a screen reader.
     in property <string> label;
@@ -372,6 +393,86 @@ component BarButton inherits TouchArea {
         name: root.icon;
         stroke: Palette.ink(root.color-key);
         opacity: root.has-hover ? 1 : root.rest-opacity;
+    }
+}
+
+// One file on a note: its name, which opens it, and what else can be done with it once the
+// pointer is there.
+component FileItem inherits Rectangle {
+    in property <FileRow> file;
+    in property <string> color-key;
+    callback open();
+    callback save();
+    callback remove();
+    private property <color> ink: Palette.ink(root.color-key);
+    private property <bool> active: open-ta.has-hover || save-b.has-hover || remove-b.has-hover;
+    private property <string> no-tip;
+
+    height: 20px;
+    border-radius: 3px;
+    background: root.active ? root.ink.with-alpha(0.10) : transparent;
+    open-ta := TouchArea {
+        enabled: !root.file.missing;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.file.name;
+        accessible-action-default => { root.open(); }
+        clicked => { root.open(); }
+    }
+    HorizontalLayout {
+        padding-left: 3px;
+        // Clear of the resize mark in the window's corner.
+        padding-right: 9px;
+        spacing: 3px;
+        Rectangle {
+            width: 14px;
+            Glyph {
+                y: (parent.height - self.height) / 2;
+                width: 14px;
+                height: 14px;
+                name: "clip";
+                stroke: root.ink;
+                opacity: 0.8;
+            }
+        }
+        Text {
+            text: root.file.name;
+            font-size: 11px;
+            color: root.file.missing ? root.ink.with-alpha(0.6) : root.ink;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 20px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.file.missing ? Strings.ui_sticky_file_missing : root.file.size;
+            font-size: 10px;
+            color: root.ink;
+            opacity: 0.6;
+            vertical-alignment: center;
+        }
+        // Faded, not removed, so the name does not jump as they come.
+        save-b := BarButton {
+            enabled: !root.file.missing;
+            icon: "save";
+            icon-size: 13px;
+            color-key: root.color-key;
+            label: Strings.ui_sticky_file_save;
+            tip <=> root.no-tip;
+            opacity: root.active && self.enabled ? 1 : 0;
+            width: 17px;
+            clicked => { root.save(); }
+        }
+        remove-b := BarButton {
+            icon: "close";
+            icon-size: 13px;
+            color-key: root.color-key;
+            label: Strings.ui_sticky_file_remove;
+            tip <=> root.no-tip;
+            opacity: root.active ? 1 : 0;
+            width: 17px;
+            clicked => { root.remove(); }
+        }
     }
 }
 
@@ -458,7 +559,7 @@ component NotePad {
         // It is also the only place the app says what ``` does: the formatting is marked off
         // deliberately, which is what keeps a shopping list from being reformatted, and a
         // rule nobody is told about is a rule nobody uses.
-        if root.text == "": Text {
+        if root.text == "" && input.preedit-text == "": Text {
             x: 8px;
             y: 5px;
             width: parent.width - 16px;
@@ -471,7 +572,8 @@ component NotePad {
         scroll := ScrollView {
             x: 7px;
             y: 5px;
-            width: parent.width - 14px;
+            // As far as the note's edge, so its bar runs in the margin and not over the words.
+            width: parent.width - 8px;
             // Never negative: folding a sticky drives the note to nothing, and a scroll view
             // asked for a negative height is a size no layout can resolve.
             height: max(parent.height - 5px - root.pad-bottom, 0px);
@@ -479,6 +581,9 @@ component NotePad {
             content-height: max(self.visible-height, input.preferred-height);
 
             input := TextInput {
+                // Centred without it, 3px off the read view's words.
+                x: 0px;
+                width: scroll.visible-width - 6px;
                 single-line: false;
                 wrap: word-wrap;
                 font-size: root.font-size;
@@ -574,12 +679,34 @@ export component StickyWindow inherits Window {
     // A picture is being dragged over this note and would be taken if let go. Set from Rust
     // off winit's own events, since Slint has no drag-and-drop — see `wire_photo_drop`.
     in property <bool> photo-drop-target: false;
+    // Where the read view drew each blank line, by its number, filled in as it is laid out;
+    // empty when no photo stands on one. And how far it is scrolled.
+    in-out property <[length]> blank-at: [];
+    private property <length> read-scroll: 0px;
+    // The files on the memo, listed under everything else.
+    in property <[FileRow]> files: [];
+    callback open-file(string);
+    callback save-file(string);
+    callback remove-file(string);
+    // The whole memo is markdown, not only what is between bare fences.
+    in property <bool> markdown: false;
+    callback toggle-markdown();
+    // Ctrl is down over this note, which is when a link in it answers a click; `desk.rs`.
+    in property <bool> ctrl-held: false;
+    // Where the writing is in the window, for a Ctrl+click in the field itself.
+    out property <length> writing-top: body-area.absolute-position.y;
+    out property <length> writing-bottom: body-area.absolute-position.y + body.text-y + body.view-height;
+    // Memos to finish a `[[` with, and the one that was picked.
+    in property <[string]> suggestions: [];
+    callback caret-moved();
+    callback suggestion-picked(int);
     // A photo was asked to move between lying on the writing and standing in it. True means
     // into the writing, at the caret.
     callback set-photo-flow(string, bool);
     // Read by Rust when a photo is put into the writing: where the caret is, and what a line
     // of this note measures, which is how much room the picture needs.
     out property <int> caret-byte: body.caret-byte;
+    out property <length> body-text-width: body.text-width;
     out property <int> anchor-byte: body.anchor-byte;
     out property <bool> body-has-focus: body.has-focus;
     out property <length> body-line-height: body.line-height;
@@ -626,9 +753,10 @@ export component StickyWindow inherits Window {
     // itself: the list is where the same failure is reported, and the list is often closed
     // while a sticky is being typed into.
     in property <string> notice: "";
-    // A photo was just removed and can still be put back; the bar says so for a few
-    // seconds. The history does not cover photos, so this is the only way back to one.
+    // A photo or a file was just removed and can still be put back; the bar says so for a
+    // few seconds. The history covers neither, so this is the only way back to one.
     in property <bool> photo-undo: false;
+    in property <string> undo-said;
     callback undo-photo();
     // Out, because the window is this much taller while it is open and Rust has to know not
     // to remember that as the note's size.
@@ -795,14 +923,11 @@ export component StickyWindow inherits Window {
                             // the file dialog, the history window, the colour panel — either lands on
                             // a note that is not there or reopens it behind the user's back. Only the
                             // unfold (double-click), the pin and the close stay.
-                            // A line drawing like the buttons beside it. It was a filled
-                            // picture — a solid hill and sun in a thick frame — and it was the
-                            // one heavy mark in a row of outlines.
                             if !root.collapsed && !root.narrow: b-photo := BarButton {
                                 tip <=> root.tip;
-                                icon: "image";
+                                icon: "clip";
                                 color-key: root.sticky-color;
-                                label: Strings.ui_sticky_pick_photo;
+                                label: Strings.ui_sticky_attach;
                                 clicked => { root.add-photo(); }
                             }
                             if !root.collapsed && !root.narrow: b-history := BarButton {
@@ -827,8 +952,9 @@ export component StickyWindow inherits Window {
                                 // with the title bar's ink around it reads at any colour, and says
                                 // what it will change at the same time.
                                 Rectangle {
-                                    width: 13px;
-                                    height: 13px;
+                                    width: 14px;
+                                    height: 14px;
+                                    // Half the width and no more, or it is drawn squarish.
                                     border-radius: 7px;
                                     background: Palette.swatch(root.sticky-color);
                                     border-width: 1.5px;
@@ -842,7 +968,6 @@ export component StickyWindow inherits Window {
                                 icon: "plus";
                                 color-key: root.sticky-color;
                                 label: Strings.ui_sticky_new_memo;
-                                rest-opacity: 0.55;
                                 clicked => { root.new-memo(); }
                             }
                             // Stay on top, or drop back among the ordinary windows. Kept while
@@ -855,8 +980,8 @@ export component StickyWindow inherits Window {
                                 icon: root.pinned ? "pin" : "pin-off";
                                 color-key: root.sticky-color;
                                 label: root.pinned ? Strings.ui_sticky_unpin : Strings.ui_sticky_pin;
-                                icon-size: 13px;
-                                rest-opacity: root.pinned ? 0.85 : 0.45;
+                                icon-size: 15px;
+                                rest-opacity: root.pinned ? 1 : 0.6;
                                 clicked => { root.toggle-pin(); }
                             }
                             // Close. It used to sit on a chip of the title bar's own ink, which on a
@@ -881,12 +1006,12 @@ export component StickyWindow inherits Window {
                                     Glyph {
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
-                                        width: 11px;
-                                        height: 11px;
+                                        width: 15px;
+                                        height: 15px;
                                         name: "close";
                                         stroke: close-ta.has-hover ? #ffffff : Palette.ink(root.sticky-color);
                                         stroke-width: 1.6px;
-                                        opacity: close-ta.has-hover ? 1 : 0.6;
+                                        opacity: close-ta.has-hover ? 1 : 0.75;
                                     }
                                 }
                                 clicked => { root.close-requested(); }
@@ -913,7 +1038,32 @@ export component StickyWindow inherits Window {
                         // than on the bar: the bar gives up buttons as a note gets narrow, and
                         // this is the one a stray click must not reach. The list comes up
                         // with its undo bar, so the way back is on screen.
-                        Rectangle { width: 19px; }
+                        md-chip := Rectangle {
+                            width: 19px;
+                            height: 19px;
+                            border-radius: 4px;
+                            background: root.markdown ? Palette.ink(root.sticky-color).with-alpha(0.2) : transparent;
+                            md-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                accessible-role: switch;
+                                accessible-checked: root.markdown;
+                                accessible-label: Strings.ui_sticky_markdown;
+                                clicked => { root.toggle-markdown(); }
+                                changed has-hover => {
+                                    if (self.has-hover) { root.tip = Strings.ui_sticky_markdown; }
+                                    else if (root.tip == Strings.ui_sticky_markdown) { root.tip = ""; }
+                                }
+                            }
+                            Glyph {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 17px;
+                                height: 17px;
+                                name: "markdown";
+                                stroke: Palette.ink(root.sticky-color);
+                                opacity: root.markdown || md-ta.has-hover ? 1 : 0.6;
+                            }
+                        }
                         for key in ["yellow", "pink", "green", "blue", "purple"]: ColorChip {
                             key: key;
                             selected: root.sticky-color == key;
@@ -935,11 +1085,11 @@ export component StickyWindow inherits Window {
                             Glyph {
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
-                                width: 14px;
-                                height: 14px;
+                                width: 16px;
+                                height: 16px;
                                 name: "trash";
                                 stroke: del-ta.has-hover ? #c0392b : Palette.ink(root.sticky-color);
-                                opacity: del-ta.has-hover ? 1 : 0.6;
+                                opacity: del-ta.has-hover ? 1 : 0.75;
                             }
                         }
                     }
@@ -1002,54 +1152,24 @@ export component StickyWindow inherits Window {
                         // properly. Writing is always the plain memo, with every marker where
                         // the user put it.
                         //
-                        // **Under, not over**, and that is the whole of why it works.
-                        // `StyledText` takes pointer events of its own and wins them against
-                        // anything below it whatever the declaration order says — so with
-                        // this on top, a click that landed on a *word* did nothing at all:
-                        // no caret, no selection, and a drag across the words selected
-                        // nothing, so copying it copied nothing. Only the blank space below
-                        // the last line ever answered. Underneath, the field is the thing
-                        // the pointer meets, exactly as it is when the note is being
-                        // written in. The cost is that a link in the read view is no longer
-                        // clickable, which is the right trade: this is a note being edited,
-                        // not a page being browsed. ----
-                        if !body.has-focus && root.blocks.length > 0: Rectangle {
+                        // **Under, not over**: `StyledText` takes pointer events of its own,
+                        // and with this on top a click that landed on a word gave no caret and
+                        // a drag selected nothing. A link in it is reached by holding Ctrl,
+                        // which puts the same view over the field; see `ctrl-held`. ----
+                        if !body.has-focus && !root.ctrl-held && root.blocks.length > 0: ReadView {
                             // The same box the field scrolls in, clipped, so the words stop
                             // where the field's do — above the date, not under it.
                             y: 0px;
                             height: body.text-y + body.view-height;
-                            clip: true;
-                            VerticalLayout {
-                                // Scrolled with the field. The wheel moves the field, which is
-                                // on top and invisible, and this used to stay at the first line
-                                // while the scrollbar went down: a long note could not be read
-                                // without clicking into it. Proportional rather than one to
-                                // one, because headings make this taller than the plain text
-                                // the field lays out — so the top and the end still line up.
-                                y: body.scroll-range > 0
-                                    ? body.scroll-y / body.scroll-range
-                                        * max(0px, self.preferred-height - parent.height)
-                                    : 0px;
-                                height: max(self.preferred-height, parent.height);
-                                // Exactly where the field puts its text — `scroll`'s 7px and
-                                // 5px in `NotePad`. The read view is meant to be the same
-                                // words in the same place, and it was 5px left and 3px above
-                                // them: every note's writing jumped when it was clicked into,
-                                // measured. It also has to be true for a photo standing in
-                                // the writing, which is drawn at one height whether the note
-                                // is being read or written in.
-                                padding-left: 7px;
-                                padding-right: 7px;
-                                padding-top: 5px;
-                                padding-bottom: root.created-at == "" ? 2px : 14px;
-                                spacing: 4px;
-                                alignment: start;
-                                for block in root.blocks: ReadBlock {
-                                    block: block;
-                                    color-key: root.sticky-color;
-                                    text-scale: root.text-scale;
-                                }
-                            }
+                            blocks: root.blocks;
+                            color-key: root.sticky-color;
+                            text-scale: root.text-scale;
+                            pad-bottom: root.created-at == "" ? 2px : 14px;
+                            scroll-y: body.scroll-y;
+                            scroll-range: body.scroll-range;
+                            blank-at: root.blank-at;
+                            init => { root.read-scroll = self.scrolled; }
+                            changed scrolled => { root.read-scroll = self.scrolled; }
                         }
 
                         body := NotePad {
@@ -1069,6 +1189,22 @@ export component StickyWindow inherits Window {
                             pad-bottom: root.created-at == "" ? 4px : 14px;
                             text <=> root.memo-text;
                             edited => { root.edited(self.text); }
+                            changed caret-byte => { root.caret-moved(); }
+                        }
+                        if !body.has-focus && root.ctrl-held && root.blocks.length > 0: ReadView {
+                            // The same box the field scrolls in, clipped, so the words stop
+                            // where the field's do — above the date, not under it.
+                            y: 0px;
+                            height: body.text-y + body.view-height;
+                            blocks: root.blocks;
+                            color-key: root.sticky-color;
+                            text-scale: root.text-scale;
+                            pad-bottom: root.created-at == "" ? 2px : 14px;
+                            scroll-y: body.scroll-y;
+                            scroll-range: body.scroll-range;
+                            blank-at: root.blank-at;
+                            init => { root.read-scroll = self.scrolled; }
+                            changed scrolled => { root.read-scroll = self.scrolled; }
                         }
 
                         // ---- A fade along the bottom of the writing while more of it is
@@ -1109,7 +1245,7 @@ export component StickyWindow inherits Window {
                         // printed across the picture. ----
                         if root.created-at != "": Text {
                             text: root.created-at;
-                            font-size: 9px;
+                            font-size: 10px;
                             color: Palette.ink(root.sticky-color);
                             // Only while the note is in use, like the bar's buttons, and out of
                             // the way while it is being written in: on a sticky this small it
@@ -1120,6 +1256,35 @@ export component StickyWindow inherits Window {
                             // the same moments this does.
                             x: parent.width - self.width - 16px;
                             y: parent.height - self.height - 3px;
+                        }
+                    }
+
+                    // ---- Memos whose name goes on from the `[[` being typed. In the layout,
+                    // not over the writing: the line being typed is often the last. ----
+                    if body.has-focus && root.suggestions.length > 0: Rectangle {
+                        background: Palette.bar(root.sticky-color);
+                        VerticalLayout {
+                            for name[i] in root.suggestions: pick-ta := TouchArea {
+                                height: 19px;
+                                mouse-cursor: pointer;
+                                accessible-role: button;
+                                accessible-label: name;
+                                clicked => { root.suggestion-picked(i); }
+                                Rectangle {
+                                    background: pick-ta.has-hover
+                                        ? Palette.ink(root.sticky-color).with-alpha(0.12) : transparent;
+                                }
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: 100%;
+                                    text: name;
+                                    font-size: 11px;
+                                    color: Palette.ink(root.sticky-color);
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
                     }
 
@@ -1141,6 +1306,31 @@ export component StickyWindow inherits Window {
                                 busy(b) => { root.photo-busy = b; }
                                 set-flow(f) => { root.set-photo-flow(photo.id, f); }
                                 save => { root.save-photo(photo.id); }
+                            }
+                        }
+                    }
+
+                    // ---- Files, a line each; past three they scroll. ----
+                    if root.files.length > 0: Rectangle {
+                        height: Math.min(root.files.length, 3) * 21px + 3px;
+                        Rectangle {
+                            y: 0px;
+                            height: 1px;
+                            background: Palette.ink(root.sticky-color).with-alpha(0.15);
+                        }
+                        Flickable {
+                            y: 2px;
+                            height: parent.height - 2px;
+                            content-height: root.files.length * 21px;
+                            for file[i] in root.files: FileItem {
+                                x: 4px;
+                                y: i * 21px;
+                                width: parent.width - 8px;
+                                file: file;
+                                color-key: root.sticky-color;
+                                open => { root.open-file(file.id); }
+                                save => { root.save-file(file.id); }
+                                remove => { root.remove-file(file.id); }
                             }
                         }
                     }
@@ -1170,8 +1360,14 @@ export component StickyWindow inherits Window {
                     PhotoItem {
                         photo: photo;
                         in-writing: true;
-                        place-y: body-area.y + body.text-y + body.scroll-y
-                            + (photo.prefix == "" ? 0px : measure.preferred-height);
+                        place-x: body-area.x + body.text-x;
+                        // In the read view a heading or a table above moves the room, and
+                        // where it went is known; in the field it is measured.
+                        property <length> drawn-at: !body.has-focus && photo.line < root.blank-at.length
+                            ? root.blank-at[photo.line] : -1px;
+                        place-y: self.drawn-at >= 0px ? body-area.y + root.read-scroll + self.drawn-at
+                            : body-area.y + body.text-y + body.scroll-y
+                                + (photo.prefix == "" ? 0px : measure.preferred-height);
                         canvas-w: body.text-width;
                         canvas-h: body-area.height;
                         color-key: root.sticky-color;
@@ -1247,8 +1443,8 @@ export component StickyWindow inherits Window {
                 padding-right: 6px;
                 spacing: 6px;
                 Text {
-                    text: Strings.ui_sticky_photo_removed;
-                    font-size: 10px;
+                    text: root.undo-said;
+                    font-size: 11px;
                     color: #f0ead6;
                     overflow: elide;
                     horizontal-stretch: 1;
@@ -1256,7 +1452,7 @@ export component StickyWindow inherits Window {
                 }
                 Text {
                     text: Strings.ui_list_undo;
-                    font-size: 10px;
+                    font-size: 11px;
                     font-weight: 700;
                     color: photo-undo-ta.has-hover ? #fff3b0 : #ffe15c;
                     vertical-alignment: center;
@@ -1279,7 +1475,7 @@ export component StickyWindow inherits Window {
             y: parent.height - self.height;
             Text {
                 text: root.notice;
-                font-size: 9px;
+                font-size: 10px;
                 color: #ffe3e3;
                 overflow: elide;
                 width: parent.width - 8px;

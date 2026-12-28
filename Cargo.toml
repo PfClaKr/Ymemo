@@ -25,8 +25,9 @@ ymemo-i18n = { path = "crates/ymemo-i18n" }
 # slint and i-slint-backend-winit must stay on the same version (shared internal crates).
 # Not below 1.19.1: older ones divide by a monitor's refresh rate, which can be 0.
 # renderer-software is the CPU fallback renderer, used instead of femtovg where the GL
-# driver is weak (Windows VMs, RDP, old drivers).
-slint = { version = "1.19.1", features = ["renderer-software"] }
+# driver is weak (Windows VMs, RDP, old drivers). unstable-fontique names the system's
+# fixed-width font (src/fonts.rs).
+slint = { version = "1.19.1", features = ["renderer-software", "unstable-fontique-012"] }
 slint-build = "1.19.1"
 i-slint-backend-winit = "1.19.1" # native drag_window for frameless windows
 qrcode = { version = "0.14", default-features = false } # pairing QR, rendered into a slint image

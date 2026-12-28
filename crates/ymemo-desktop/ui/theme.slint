@@ -14,6 +14,10 @@ export global Scroll {
 }
 
 export global Palette {
+    // The fixed-width font of this system, named by `fonts.rs`: "monospace" is no font's name,
+    // and Slint looks for one called that.
+    in property <string> mono: "monospace";
+
     // The paper a note is written on: a near-white tint of its colour, barely translucent
     // so it still reads as a desktop widget. Pale on purpose — the writing has to stay
     // legible at the small default size, and the colour is carried by the title bar and
@@ -156,6 +160,10 @@ export component Glyph inherits Path {
         // read as a plain rectangle. Set `fill` rather than `stroke` on this one.
         : root.name == "folder-solid"
             ? "M 3.6 3.4 L 6.4 3.4 C 6.75 3.4 7.05 3.55 7.25 3.8 L 8.3 5.1 L 12.4 5.1 C 13.1 5.1 13.6 5.6 13.6 6.3 L 13.6 12.3 C 13.6 13.0 13.1 13.5 12.4 13.5 L 3.6 13.5 C 2.9 13.5 2.4 13.0 2.4 12.3 L 2.4 4.6 C 2.4 3.9 2.9 3.4 3.6 3.4 Z"
+        : root.name == "check"
+            ? "M 3.4 8.4 L 6.6 11.6 L 12.6 4.8"
+        : root.name == "home"
+            ? "M 2.6 8 L 8 3 L 13.4 8 M 4.2 6.8 L 4.2 13 L 11.8 13 L 11.8 6.8"
         : root.name == "search"
             ? "M 7.1 3.2 C 9.3 3.2 11 4.9 11 7.1 C 11 9.3 9.3 11 7.1 11 C 4.9 11 3.2 9.3 3.2 7.1 C 3.2 4.9 4.9 3.2 7.1 3.2 Z M 9.9 9.9 L 13 13"
         : root.name == "undo"
@@ -184,6 +192,11 @@ export component Glyph inherits Path {
         // bottom right with two lines on it.
         : root.name == "note"
             ? "M 3.4 2.8 L 12.6 2.8 L 12.6 9.6 L 9.2 13.2 L 3.4 13.2 Z M 12.6 9.6 L 9.2 9.6 L 9.2 13.2 M 5.6 6 L 10.4 6 M 5.6 8.2 L 8.4 8.2"
+        : root.name == "clip"
+            ? "M 11.8 7.4 L 7.4 11.8 C 5.6 13.6 2.9 10.9 4.7 9.1 L 9.6 4.2 C 10.8 3 12.6 4.8 11.4 6 L 6.8 10.6 C 6.2 11.2 5.3 10.3 5.9 9.7 L 10 5.6"
+        // An M and an arrow down, the mark markdown goes by.
+        : root.name == "markdown"
+            ? "M 2.2 11.2 L 2.2 4.8 L 5 8.2 L 7.8 4.8 L 7.8 11.2 M 11.8 4.8 L 11.8 11.2 M 9.6 9 L 11.8 11.2 L 14 9"
         : root.name == "keyboard"
             ? "M 2 4.4 L 14 4.4 L 14 11.6 L 2 11.6 Z M 4.4 6.9 L 4.8 6.9 M 7 6.9 L 7.4 6.9 M 9.6 6.9 L 10 6.9 M 11.6 6.9 L 12 6.9 M 5.4 9.2 L 10.6 9.2"
         : root.name == "info"
@@ -241,8 +254,8 @@ export component IconButton inherits Rectangle {
     Glyph {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: 16px;
-        height: 16px;
+        width: 18px;
+        height: 18px;
         name: root.icon;
         stroke: root.primary ? #3a3208 : root.active ? #f0dc80 : root.ink;
     }

@@ -13,14 +13,17 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'errand.dart';
 import 'home_widgets.dart' as widgets;
 import 'host.dart' as host;
+import 'opened_files.dart';
 import 'pending_edits.dart';
 import 'screens/lock_screen.dart';
 import 'screens/memo_list_screen.dart';
+import 'security.dart';
 import 'settings.dart';
 import 'src/rust/api.dart';
 import 'src/rust/frb_generated.dart';
@@ -165,7 +168,10 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden;
     if (leaving) unawaited(_leaving());
-    if (state == AppLifecycleState.resumed) _reopenIfBack();
+    if (state == AppLifecycleState.resumed) {
+      OpenedFiles.back();
+      _reopenIfBack();
+    }
   }
 
   Future<void> _leaving() async {
@@ -175,6 +181,8 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
     // Not for the camera or a file picker the app itself put up: what comes back from it
     // needs the memo it was for.
     if (!Errand.running) await _lockIfLeft();
+    // The list under an open editor does not tell the home screen what was written.
+    if (_unlocked && PendingEdits.editing) await widgets.publishWidgets();
   }
 
   /// Closes the vault when the settings say leaving the app does.
@@ -209,6 +217,7 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
   /// the password and keeps the key: a full disk is no reason to forget it.
   Future<void> _restoreSession() async {
     _opening = true;
+    unawaited(OpenedFiles.clear()); // what a lock or a killed app left
     final session = await _session.read();
     if (session != null) {
       try {
@@ -225,6 +234,14 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
     _opening = false;
     if (mounted) setState(() => _restoring = false);
     await _lockIfAway();
+  }
+
+  /// The language the core picks from the same setting: Korean for anything it has no words
+  /// in (`ymemo_i18n::system_lang`).
+  Locale get _locale {
+    final lang = widget.settings.value.lang;
+    final code = lang == 'auto' ? Platform.localeName : lang;
+    return Locale(code.toLowerCase().startsWith('en') ? 'en' : 'ko');
   }
 
   /// Switches the language everywhere at once: the core's messages and the screens come from
@@ -289,17 +306,21 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('could not close the vault: $e');
     }
+    unawaited(OpenedFiles.clearOnLock());
     // A locked app that left its memos spread across the home screen would not be locked.
     await widgets.hideWidgets();
-    // Whatever was pushed over the list goes with it; an editor left on top would be showing
-    // a memo from a vault that is no longer open.
-    _navigator.currentState?.popUntil((route) => route.isFirst);
     if (mounted) {
       setState(() {
         _unlocked = false;
         _restoring = reopen;
       });
     }
+    // A new recovery code first: the screen going dark while it was being copied out took it
+    // away, with the code before it already dead.
+    if (recoveryCodeOnScreen case final shown?) await shown;
+    // Whatever was pushed over the list goes with it; an editor left on top would be showing
+    // a memo from a vault that is no longer open.
+    _navigator.currentState?.popUntil((route) => route.isFirst);
   }
 
   @override
@@ -315,6 +336,11 @@ class _YmemoAppState extends State<YmemoApp> with WidgetsBindingObserver {
     return MaterialApp(
       title: 'Ymemo',
       navigatorKey: _navigator,
+      // The framework's own words ("Paste", "Back") in the language the app is set to; they
+      // were English over a Korean memo.
+      locale: _locale,
+      supportedLocales: const [Locale('ko'), Locale('en')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: ymemoTheme(Brightness.light),
       darkTheme: ymemoTheme(Brightness.dark),
       themeMode: ThemeMode.system,

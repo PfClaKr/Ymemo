@@ -19,8 +19,27 @@ class _Vault implements RustLibApi {
 }
 
 void main() {
+  setUpAll(() => RustLib.initMock(api: _Vault()));
+
+  testWidgets('a note is clear of the camera at the side of a phone held sideways',
+      (tester) async {
+    tester.view
+      ..physicalSize = const Size(740, 360)
+      ..devicePixelRatio = 1
+      ..padding = const FakeViewPadding(left: 40, right: 48);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      home: MemoEditScreen(
+          strings: _Strings(), id: 'a', title: 'title', body: 'one', color: 'yellow'),
+    ));
+    await tester.pump();
+    final body = tester.getRect(find.widgetWithText(TextField, 'one'));
+    expect(body.left, greaterThanOrEqualTo(40));
+    expect(body.right, lessThanOrEqualTo(740 - 48));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('what is typed can be seen on a phone held sideways', (tester) async {
-    RustLib.initMock(api: _Vault());
     tester.view
       ..physicalSize = const Size(740, 360)
       ..devicePixelRatio = 1

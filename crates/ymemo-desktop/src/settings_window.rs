@@ -69,6 +69,14 @@ pub(crate) fn apply_lang(
     for entry in ctx.stickies.borrow().values() {
         apply_strings(&entry.window.global::<Strings>());
     }
+    // What was put into words here rather than in the windows: times, dates, "(untitled)".
+    if let Some(v) = ctx.vault_ref() {
+        crate::list::refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
+    }
+    crate::list::actions::say_undo(ctx, list);
+    crate::sticky::refresh_dates(ctx);
+    crate::history::refresh_open(ctx);
+    update::say_again(settings_win);
 }
 
 /// How long after the last change a setting is stored and applied: long enough that a slider
@@ -222,15 +230,21 @@ fn wire_apply(
             return; // the window was only being filled in
         }
         touch(&ctx);
+        let mut failed = None;
         if autostart_moved {
             // A failure is reported and then read back when the window is refilled below,
             // which leaves the switch showing what is actually true rather than what was asked.
             if let Err(e) = autostart::set(login) {
                 diag!("could not change the start-at-login setting: {e}");
+                failed = Some(e);
             }
         }
         if next != prev {
-            next.save(&ctx.dir);
+            // Used all the same, but gone at the next start unless a later save lands.
+            if let Err(e) = next.try_save(&ctx.dir) {
+                diag!("could not save the settings: {e}");
+                failed = Some(e);
+            }
             *ctx.settings.borrow_mut() = next.clone();
         }
         // Write the sanitized values back, so out-of-range input never changes silently.
@@ -268,8 +282,13 @@ fn wire_apply(
         // violation of it, so drop the session and ask for the password next time.
         if next.unlock_days != prev.unlock_days {
             session::clear_session(&ctx.dir);
-            w.set_status(SharedString::from(t!("msg.settings_relock")));
         }
+        // Last, so that it is said in the language just chosen.
+        w.set_status(crate::hangul::said(match failed {
+            Some(e) => t!("msg.write_failed", error = e),
+            None if next.unlock_days != prev.unlock_days => t!("msg.settings_relock"),
+            None => String::new(),
+        }));
     };
     let pending = Rc::new(PendingApply { timer: slint::Timer::default(), apply: Box::new(apply) });
     let scheduled = Rc::downgrade(&pending);
@@ -337,19 +356,18 @@ fn wire_updates(ctx: &Ctx, ui: &Ui) {
 
 /// Writes every memo out as a zip of Markdown files, to a file the user picks.
 ///
-/// The zip is built here, on the UI thread, because that is where the vault lives; it is a
-/// copy of text and already-encrypted blobs decrypted once, which is quick. Only the dialog
-/// and the write go to a worker, for the same reason the photo dialogs do.
+/// The writing is read here, on the UI thread, because that is where the vault lives. The
+/// dialog, the photos and the write go to a worker.
 fn export_memos(ctx: &Ctx, weak: slint::Weak<SettingsWindow>) {
     touch(ctx);
-    let zip = {
+    let export = {
         let Some(v) = ctx.vault_ref() else { return };
-        match ymemo_core::export::markdown_zip(&v) {
-            Ok(zip) => zip,
+        match ymemo_core::export::Export::of(&v) {
+            Ok(export) => export,
             Err(e) => {
                 diag!("could not export the memos: {e}");
                 if let Some(w) = weak.upgrade() {
-                    w.set_status(SharedString::from(t!("msg.export_failed", error = e)));
+                    w.set_status(crate::hangul::said(t!("msg.export_failed", error = e)));
                 }
                 return;
             }
@@ -366,7 +384,10 @@ fn export_memos(ctx: &Ctx, weak: slint::Weak<SettingsWindow>) {
         else {
             return; // cancelled
         };
-        let status = match std::fs::write(&path, &zip) {
+        let written = ymemo_core::fsutil::write_atomic_with(&path, |file| {
+            export.write_to(std::io::BufWriter::new(file))
+        });
+        let status = match written {
             Ok(()) => t!("msg.exported", path = path.display()),
             Err(e) => {
                 diag!("could not write the export: {e}");
@@ -375,7 +396,7 @@ fn export_memos(ctx: &Ctx, weak: slint::Weak<SettingsWindow>) {
         };
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(w) = weak.upgrade() {
-                w.set_status(SharedString::from(status));
+                w.set_status(crate::hangul::said(status));
             }
         });
     });

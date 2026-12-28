@@ -144,9 +144,10 @@ class SettingsStore {
   /// Turns the fingerprint switch off, for a stored key that is gone: on, it did nothing.
   Future<void> biometricOff() => _saveWith(biometricUnlock: false);
 
+  /// Best effort: these are notes the app makes on the side of what was asked of it.
   Future<void> _saveWith({int? lastUpdateCheck, bool? biometricUnlock}) async {
     final s = _current;
-    await save(ffi.FfiSettings(
+    final next = ffi.FfiSettings(
       lang: s.lang,
       unlockDays: s.unlockDays,
       lockOnBackground: s.lockOnBackground,
@@ -159,7 +160,12 @@ class SettingsStore {
       wifiOnlySync: s.wifiOnlySync,
       lastUpdateCheck: lastUpdateCheck ?? s.lastUpdateCheck.toInt(),
       defaultColor: s.defaultColor,
-    ));
+    );
+    try {
+      await save(next);
+    } catch (e) {
+      debugPrint('could not save the settings: $e');
+    }
   }
 
   /// Whether an automatic check is due: enabled, and not already done today.

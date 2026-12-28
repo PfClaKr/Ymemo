@@ -24,7 +24,7 @@ component Field inherits VerticalLayout {
     spacing: 2px;
     Text {
         text: root.label;
-        font-size: 10px;
+        font-size: 11px;
         color: #a8a294;
     }
     Text {
@@ -43,12 +43,12 @@ export component ApproveWindow inherits Window {
     init => { StdPalette.color-scheme = ColorScheme.dark; }
     title: Strings.ui_approve_title;
     preferred-width: 400px;
-    preferred-height: 420px;
+    preferred-height: 440px;
     min-width: 340px;
     // See settings.slint: the window takes the root layout's size rather than
     // `preferred-height`, and that came out just short — the two buttons this whole window
     // exists to offer were cut in half by the bottom edge.
-    min-height: 380px;
+    min-height: 400px;
     background: #2e2b27;
 
     // The request on screen. Empty `device-id` means there is nothing to answer and the
@@ -126,7 +126,7 @@ export component ApproveWindow inherits Window {
             }
             Text {
                 text: Strings.ui_approve_hint;
-                font-size: 10px;
+                font-size: 11px;
                 color: #a8a294;
                 wrap: word-wrap;
             }
@@ -139,7 +139,7 @@ export component ApproveWindow inherits Window {
             }
             if root.more-message != "": Text {
                 text: root.more-message;
-                font-size: 10px;
+                font-size: 11px;
                 color: #a8a294;
                 wrap: word-wrap;
             }

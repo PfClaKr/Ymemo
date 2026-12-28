@@ -1400,6 +1400,91 @@ fn edits_in_different_places_merge_cleanly() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// One device carries on the last line while the other adds lines below it: each stays on its
+/// own line, whichever of them the merge puts first.
+#[test]
+fn words_on_the_last_line_stay_there_when_a_line_is_added_below() {
+    let cases = [
+        ("one\ntwo", "one\ntwo more", "one\ntwo\nthree", "one\ntwo more\nthree"),
+        ("one\ntwo", "one\ntwo more\nnew", "one\ntwo\nthree", ""),
+        ("one\n", "one\ntyped", "one\n\nbelow", "one\ntyped\nbelow"),
+        ("가나", "가나다", "가나\n라", "가나다\n라"),
+        ("a\nbc", "a\nbX", "a\nbc\nd", "a\nbX\nd"),
+    ];
+    for (base, on_a, on_b, want) in cases {
+        // The order is by device id, which is random: often enough to meet both.
+        for _ in 0..6 {
+            let dir = temp_dir();
+            let mut a = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+            let mut memo = Memo::new("", base);
+            a.upsert(&memo).unwrap();
+            let mut b = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+            memo.body = on_a.into();
+            a.upsert(&memo).unwrap();
+            memo.body = on_b.into();
+            b.upsert(&memo).unwrap();
+            a.rebuild().unwrap();
+            b.rebuild().unwrap();
+            let body = a.store().get(&memo.id).unwrap().unwrap().body;
+            assert_eq!(body, b.store().get(&memo.id).unwrap().unwrap().body);
+            if want.is_empty() {
+                let mut lines: Vec<&str> = body.split('\n').collect();
+                lines.sort_unstable();
+                assert_eq!(lines, ["new", "one", "three", "two more"], "{body:?}");
+            } else {
+                assert_eq!(body, want);
+            }
+            // And writing on after such a merge lands where it was typed.
+            memo.body = format!("{body}!\n\nlast");
+            a.upsert(&memo).unwrap();
+            a.rebuild().unwrap();
+            assert_eq!(a.store().get(&memo.id).unwrap().unwrap().body, memo.body);
+            fs::remove_dir_all(&dir).ok();
+        }
+    }
+}
+
+/// What an older build leaves: no end mark, words typed after one, or two marks at once.
+#[test]
+fn bodies_from_an_older_build_read_and_change_as_they_are() {
+    let bodies = ["", "a", "a\n", "a\u{2029}", "a\u{2029}b", "a\u{2029}\nb\u{2029}", "\u{2029}\u{2029}",
+        "a\u{2029}\u{2029}b\n", "\u{2029}가\u{2029}나"];
+    let edits = ["", "a", "a\n", "a\nb", "a\n\nb", "가\n나", "a\nb\nc\n\n", "\n"];
+    for stored in bodies {
+        for to in edits {
+            let mut doc = AutoCommit::new();
+            let text = doc.put_object(ROOT, "body", ObjType::Text).unwrap();
+            doc.splice_text(&text, 0, 0, stored).unwrap();
+            let reads = read_body(stored.to_string());
+            assert!(!reads.contains('\u{2029}'));
+            put_text_if_changed(&mut doc, &ROOT, "body", &reads).unwrap();
+            assert_eq!(doc.text(&text).unwrap(), stored, "nothing changed, nothing written");
+            put_text_if_changed(&mut doc, &ROOT, "body", to).unwrap();
+            let now = doc.text(&text).unwrap();
+            assert_eq!(read_body(now.clone()), to, "{stored:?} -> {to:?}");
+            assert!(reads == to || now == format!("{to}\u{2029}"), "{stored:?} -> {now:?}");
+        }
+    }
+}
+
+/// The end mark never shows: not in the history, and not from a paste that carries one.
+#[test]
+fn the_end_mark_stays_out_of_what_is_read() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut memo = Memo::new("", "one");
+    v.upsert(&memo).unwrap();
+    memo.body = "one\u{2029}two\u{2029}".into();
+    v.upsert(&memo).unwrap();
+    assert_eq!(v.store().get(&memo.id).unwrap().unwrap().body, "one\ntwo\n");
+    v.rebuild().unwrap();
+    assert_eq!(v.store().get(&memo.id).unwrap().unwrap().body, "one\ntwo\n");
+    let past: Vec<String> = v.history(Entity::Memo, &memo.id).unwrap().iter().map(|r| r.field("body").into()).collect();
+    assert_eq!(past.len(), 2);
+    assert!(past.iter().all(|b| !b.contains('\u{2029}')), "{past:?}");
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// A **label** edited on two devices at once settles on one somebody chose.
 ///
 /// The other half of the rule in `put_text_if_changed`: a folder's name and a memo's
@@ -1500,7 +1585,7 @@ fn every_kind_of_edit_lands_on_the_text_it_was_given() {
         put_text_if_changed(&mut doc, &obj, "body", from).unwrap();
         put_text_if_changed(&mut doc, &obj, "body", to).unwrap();
         let got = match doc.get(&obj, "body").unwrap() {
-            Some((Value::Object(ObjType::Text), t)) => doc.text(&t).unwrap(),
+            Some((Value::Object(ObjType::Text), t)) => read_body(doc.text(&t).unwrap()),
             other => panic!("{from:?} -> {to:?}: not a text object: {other:?}"),
         };
         assert_eq!(&got.as_str(), to, "{from:?} -> {to:?}");
@@ -1543,7 +1628,7 @@ fn a_thousand_random_edits_land_on_the_text_they_were_given() {
 
         put_text_if_changed(&mut doc, &obj, "body", &edited).unwrap();
         let got = match doc.get(&obj, "body").unwrap() {
-            Some((Value::Object(ObjType::Text), t)) => doc.text(&t).unwrap(),
+            Some((Value::Object(ObjType::Text), t)) => read_body(doc.text(&t).unwrap()),
             other => panic!("not a text object: {other:?}"),
         };
         assert_eq!(got, edited, "after editing {body:?}");
@@ -1643,6 +1728,29 @@ fn opening_a_line_above_a_photo_moves_it_down() {
     assert_eq!(v.store().get_attachment(&a.id).unwrap().unwrap().anchor_line, 3);
 
     fs::remove_dir_all(&dir).ok();
+}
+
+/// Return at the end of the line above a photo, then words: they went in under the picture,
+/// which stayed on the line they were written on.
+#[test]
+fn words_written_right_above_a_photo_are_not_under_it() {
+    let mut v = Vault::create(temp_dir(), b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut memo = Memo::new("", "one\ntwo\n\nthree");
+    v.upsert(&memo).unwrap();
+    let a = v.attach(&memo.id, b"a", "a.png", "image/png", 10, 10).unwrap();
+    v.place_attachment_in_writing(&a.id, 1, 2).unwrap();
+    let mut write = |body: &str| {
+        memo.body = body.into();
+        v.upsert(&memo).unwrap();
+        v.store().get_attachment(&a.id).unwrap().unwrap().anchor_line
+    };
+    // Saved after the return, or only once the words are there.
+    assert_eq!(write("one\n\n\n\ntwo\n\nthree"), 1);
+    assert_eq!(write("one\n사\n\n\ntwo\n\nthree"), 2);
+    assert_eq!(write("one\n사과\n배\n\n\ntwo\n\nthree"), 3);
+    assert_eq!(write("one\n사과\n배\n\n\ntwo!\n\nthree"), 3);
+    // Its room deleted, it does not wander off to the next blank line.
+    assert_eq!(write("one\n사과\n배\ntwo!\n\nthree"), 3);
 }
 
 /// Korean above a photo must not panic the re-anchoring.
@@ -2025,6 +2133,43 @@ fn lifting_memos_out_of_a_folder_keeps_their_order() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// Taken back, a memo is where it was and as old as it was; so are those of a folder, in the
+/// order they had been put in.
+#[test]
+fn an_undo_leaves_every_memo_where_and_as_old_as_it_was() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let folder = Group::new("folder");
+    v.upsert_group(&folder).unwrap();
+    let mut ids = Vec::new();
+    for (i, title) in ["a", "b", "c"].iter().enumerate() {
+        let mut m = Memo::new(*title, "");
+        m.group_id = folder.id.clone();
+        m.updated_at = 1_000 + i as i64;
+        v.upsert(&m).unwrap();
+        ids.push(m.id);
+    }
+    let ages = |v: &Vault| -> Vec<i64> { v.store().list().unwrap().iter().map(|m| m.updated_at).collect() };
+
+    let deleted = v.delete(&ids[1]).unwrap().unwrap();
+    v.undelete(&deleted).unwrap();
+    assert_eq!((order(&v), ages(&v)), (vec!["c".into(), "b".into(), "a".into()], vec![1_002, 1_001, 1_000]));
+
+    // Arranged by hand, against the dates.
+    v.move_memo(&ids[0], &folder.id, None, Some(&ids[2])).unwrap();
+    let arranged = (order(&v), ages(&v));
+    assert_eq!(arranged.0, ["a", "c", "b"]);
+    let deleted = v.delete_group(&folder.id).unwrap().unwrap();
+    assert_eq!(ages(&v), [1_002, 1_001, 1_000], "lifted out, not written in");
+    v.undelete(&deleted).unwrap();
+    assert_eq!((order(&v), ages(&v)), arranged);
+    drop(v);
+    let v = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    assert_eq!((order(&v), ages(&v)), arranged);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// Two photos put in with the caret left where it was: they were drawn over each other, and
 /// taking either out closed the room of both.
 #[test]
@@ -2256,5 +2401,159 @@ fn opening_starts_from_the_snapshot_only_while_the_logs_go_on_from_it() {
     let v = open();
     assert_eq!(v.store().get(&memo.id).unwrap().unwrap().body, "after");
     assert_eq!(v.device_id(), device, "nothing is missing, so our log goes on");
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// Picking a picture takes a while, and another device can delete the memo in it.
+#[test]
+fn a_photo_for_a_memo_that_is_gone_is_refused() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    assert!(v.attach("gone", b"picture", "p.png", "image/png", 1, 1).is_err());
+    assert!(!v.store().memos_with_attachments().unwrap().contains("gone"));
+}
+
+/// The header was replaced by another vault's while this one was open: a code wrapped around
+/// our key there would open nothing, and would take the place of one that does.
+#[test]
+fn no_recovery_code_is_issued_into_another_vaults_header() {
+    let dir = temp_dir();
+    let other = temp_dir();
+    let v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let theirs = Vault::create(&other, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let code = theirs.issue_recovery_code().unwrap();
+    fs::copy(other.join(HEADER_FILE), dir.join(HEADER_FILE)).unwrap();
+
+    assert!(v.issue_recovery_code().is_err());
+    reset_password_with_recovery(&dir, &code, b"new password").unwrap();
+}
+
+/// A damaged header is an error to show, not a panic to close the app with.
+#[test]
+fn hex_that_is_not_even_ascii_is_an_error() {
+    assert!(from_hex("a각").is_err());
+}
+
+/// A folder put back to when it stood in one that has since been moved into it.
+#[test]
+fn restoring_a_folder_does_not_put_it_inside_itself() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut outer = Group::new("outer");
+    let mut inner = Group::new("inner");
+    inner.parent_id = outer.id.clone();
+    v.upsert_group(&outer).unwrap();
+    v.upsert_group(&inner).unwrap();
+    inner.parent_id = String::new();
+    inner.name = "renamed".into();
+    v.upsert_group(&inner).unwrap();
+    outer.parent_id = inner.id.clone();
+    v.upsert_group(&outer).unwrap();
+
+    let first = v.history(Entity::Group, &inner.id).unwrap()[0].clone();
+    v.restore(Entity::Group, &inner.id, &first).unwrap();
+    let back = v.store().get_group(&inner.id).unwrap().unwrap();
+    assert_eq!((back.name.as_str(), back.parent_id.as_str()), ("inner", ""));
+}
+
+/// Two vaults made apart under **different** passwords: the other header won, and nothing
+/// opens our log any more. What the cache still shows is all there is of our memos.
+#[test]
+fn memos_of_a_vault_with_another_password_are_carried_over() {
+    let dir = temp_dir();
+    let other = temp_dir();
+    let db = std::env::temp_dir().join(format!("ymemo-cache-{}.db", uuid::Uuid::new_v4()));
+    let (folder, mut memo) = (Group::new("ours"), Memo::new("kept", "body"));
+    memo.group_id = folder.id.clone();
+    {
+        let mut v = Vault::create(&dir, b"our password", Store::open(&db).unwrap()).unwrap();
+        v.upsert_group(&folder).unwrap();
+        v.upsert(&memo).unwrap();
+    }
+    drop(Vault::create(&other, b"their password", Store::open_in_memory().unwrap()).unwrap());
+    fs::rename(
+        dir.join(HEADER_FILE),
+        dir.join("vault.sync-conflict-20260101-120000-AAAAAAA.json"),
+    )
+    .unwrap();
+    fs::copy(other.join(HEADER_FILE), dir.join(HEADER_FILE)).unwrap();
+
+    // Twice: carried over into the logs, not only left standing in the cache.
+    for _ in 0..2 {
+        let v = Vault::open(&dir, b"their password", Store::open(&db).unwrap()).unwrap();
+        let kept = v.store().get(&memo.id).unwrap().expect("the memo should be there");
+        assert_eq!((kept.body.as_str(), kept.group_id.as_str()), ("body", folder.id.as_str()));
+        assert_eq!(v.store().list_groups().unwrap().len(), 1);
+    }
+    fs::remove_file(&db).ok();
+}
+
+/// A folder that could not be listed just now read as one with no logs: every memo went off
+/// the screen, and the next one typed took a number our log had already used.
+#[test]
+fn a_log_folder_that_cannot_be_read_takes_nothing_away() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    v.upsert(&Memo::new("하나", "")).unwrap();
+    v.rebuild().unwrap();
+
+    // Any user's test run can do this one: the folder is there, and listing it fails.
+    let (logs, aside) = (dir.join(LOGS_DIR), dir.join("aside"));
+    fs::rename(&logs, &aside).unwrap();
+    fs::write(&logs, b"").unwrap();
+    assert!(!v.rebuild().unwrap());
+    assert_eq!(v.store().list().unwrap().len(), 1);
+
+    fs::remove_file(&logs).unwrap();
+    fs::rename(&aside, &logs).unwrap();
+    v.upsert(&Memo::new("둘", "")).unwrap();
+    let again = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    assert_eq!(again.store().list().unwrap().len(), 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Files are kept apart from photos, which an older build would try to draw them as.
+#[test]
+fn a_file_is_kept_on_a_memo_and_comes_back() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let memo = Memo::new("memo", "");
+    v.upsert(&memo).unwrap();
+    let file = v.attach_file(&memo.id, b"%PDF", "견적.pdf").unwrap();
+    assert!(v.store().attachments_of(&memo.id).unwrap().is_empty());
+    assert!(v.store().memos_with_files().unwrap().contains(&memo.id));
+
+    let reopened = |f: &dyn Fn(&Vault)| f(&Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap());
+    reopened(&|v| {
+        assert_eq!(v.store().files_of(&memo.id).unwrap(), std::slice::from_ref(&file));
+        assert_eq!(v.attachment_bytes(&file.hash).unwrap(), b"%PDF");
+    });
+    let removed = v.remove_file(&file.id).unwrap().unwrap();
+    reopened(&|v| assert!(v.store().files_of(&memo.id).unwrap().is_empty()));
+    v.restore_file(&removed).unwrap();
+    reopened(&|v| assert_eq!(v.store().files_of(&memo.id).unwrap().len(), 1));
+
+    assert!(v.attach_file("gone", b"x", "x").is_err());
+    assert!(crate::check_size(crate::MAX_FILE_BYTES).is_ok() && crate::check_size(crate::MAX_FILE_BYTES + 1).is_err());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_memo_stays_markdown_after_a_restart_and_a_restore() {
+    let dir = temp_dir();
+    let mut v = Vault::create(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    let mut memo = Memo::new("a", "# a");
+    memo.markdown = true;
+    v.upsert(&memo).unwrap();
+    let mut v = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    assert!(v.store().get(&memo.id).unwrap().unwrap().markdown);
+    let first = v.history(Entity::Memo, &memo.id).unwrap().remove(0);
+    v.restore(Entity::Memo, &memo.id, &first).unwrap();
+    memo = v.store().get(&memo.id).unwrap().unwrap();
+    assert!(memo.markdown);
+    memo.markdown = false;
+    v.upsert(&memo).unwrap();
+    let v = Vault::open(&dir, b"pw", Store::open_in_memory().unwrap()).unwrap();
+    assert!(!v.store().get(&memo.id).unwrap().unwrap().markdown);
     fs::remove_dir_all(&dir).ok();
 }

@@ -51,6 +51,7 @@ class _LockScreenState extends State<LockScreen> {
   static const _probeInterval = Duration(seconds: 3);
 
   final _password = TextEditingController();
+  final _passwordFocus = FocusNode();
   /// Typed again when a vault is being created. This is the one password in the app that is
   /// never checked against anything before it is used: a slip encrypts every memo under a
   /// password nobody knows, and the recovery code that would rescue it is only issued on the
@@ -180,6 +181,7 @@ class _LockScreenState extends State<LockScreen> {
   void dispose() {
     _probe?.cancel();
     _password.dispose();
+    _passwordFocus.dispose();
     _confirm.dispose();
     _recoveryCode.dispose();
     _recoveryPassword.dispose();
@@ -247,10 +249,11 @@ class _LockScreenState extends State<LockScreen> {
       }
       await widget.onUnlocked();
     } catch (e) {
-      // Core errors already arrive in the current language. The password is selected, so a
-      // retry is typed straight over it rather than deleted first.
+      // Core errors already arrive in the current language. The password is selected and the
+      // keyboard, which its own button put away, is back: a retry is typed straight over it.
       if (!mounted) return;
       setState(() => _error = errorMessage(e));
+      _passwordFocus.requestFocus();
       _password.selection = TextSelection(baseOffset: 0, extentOffset: _password.text.length);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -348,7 +351,8 @@ class _LockScreenState extends State<LockScreen> {
     }
   }
 
-  /// Closes the panel and empties it; a recovery code must not be left in a field.
+  /// Closes the panel and empties it; a recovery code must not be left in a field, nor what
+  /// was wrong with one under the password.
   void _leaveRecovery() {
     _recoveryCode.clear();
     _recoveryPassword.clear();
@@ -357,6 +361,7 @@ class _LockScreenState extends State<LockScreen> {
       setState(() {
         _recovering = false;
         _confirmingReset = false;
+        _error = null;
       });
     }
   }
@@ -399,7 +404,7 @@ class _LockScreenState extends State<LockScreen> {
         body: Center(
           // Scrollable, because the recovery panel plus a keyboard is taller than a phone.
           child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + bottomInset(context)),
+            padding: pagePadding(context, side: 24, top: 24, bottom: 24, width: 400),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: !_probed
@@ -418,10 +423,14 @@ class _LockScreenState extends State<LockScreen> {
   }
 
   /// A message in the theme's error colour, under the field it is about.
-  Widget _errorText(String text) => Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Text(text, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-      );
+  /// Not [wrong] is a rule while the password is being typed: red, it scolded the first letter.
+  Widget _errorText(String text, {bool wrong = true}) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Prose(text, style: TextStyle(color: wrong ? colors.error : colors.onSurfaceVariant)),
+    );
+  }
 
   /// The first screen on a device with no vault: the two ways to start, each saying what
   /// pressing it will do.
@@ -436,7 +445,7 @@ class _LockScreenState extends State<LockScreen> {
         if (_notice != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 16),
-            child: Text(_notice!, textAlign: TextAlign.center),
+            child: Prose(_notice!, textAlign: TextAlign.center),
           ),
         Text(s.setupQuestion, style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 12),
@@ -462,7 +471,7 @@ class _LockScreenState extends State<LockScreen> {
         if (!_vaultExists)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: Text(
+            child: Prose(
               s.newVaultHint,
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
@@ -470,10 +479,11 @@ class _LockScreenState extends State<LockScreen> {
           ),
         TextField(
           controller: _password,
+          focusNode: _passwordFocus,
           obscureText: !_reveal,
           // The one thing to do here is type, so the keyboard comes up with the screen — unless
           // the fingerprint prompt is about to, which a keyboard would sit under.
-          autofocus: _vaultExists && !widget.settings.value.biometricUnlock,
+          autofocus: !_vaultExists || !widget.settings.value.biometricUnlock,
           // Shown in the clear, a password is otherwise text the keyboard learns from and
           // offers back as a suggestion — measured: Gboard put it on its strip.
           autocorrect: false,
@@ -508,7 +518,7 @@ class _LockScreenState extends State<LockScreen> {
             onChanged: (_) => setState(() {}),
           ),
           if (_password.text.isNotEmpty && _tooShort(_password.text))
-            _errorText(s.passwordTooShort)
+            _errorText(s.passwordTooShort, wrong: _confirm.text.isNotEmpty)
           else if (_confirm.text.isNotEmpty && _confirm.text != _password.text)
             _errorText(s.repeatMismatch),
         ],
@@ -516,7 +526,7 @@ class _LockScreenState extends State<LockScreen> {
         if (_notice != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text(_notice!, textAlign: TextAlign.center),
+            child: Prose(_notice!, textAlign: TextAlign.center),
           ),
         const SizedBox(height: 16),
         // As wide as the field above it and as tall as a thumb: the one thing to press on
@@ -567,10 +577,11 @@ class _LockScreenState extends State<LockScreen> {
         Text(s.forgotPassword, style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 16),
         if (_hasRecovery) ...[
-          Text(s.recoveryPrompt, style: Theme.of(context).textTheme.bodyMedium),
+          Prose(s.recoveryPrompt, style: Theme.of(context).textTheme.bodyMedium),
           const SizedBox(height: 12),
           TextField(
             controller: _recoveryCode,
+            autofocus: true,
             autocorrect: false,
             enableSuggestions: false,
             decoration: InputDecoration(labelText: s.recoveryCode),
@@ -599,7 +610,7 @@ class _LockScreenState extends State<LockScreen> {
             onChanged: (_) => setState(() {}),
           ),
           if (_recoveryPassword.text.isNotEmpty && _tooShort(_recoveryPassword.text))
-            _errorText(s.passwordTooShort)
+            _errorText(s.passwordTooShort, wrong: _recoveryConfirm.text.isNotEmpty)
           else if (_recoveryConfirm.text.isNotEmpty &&
               _recoveryConfirm.text != _recoveryPassword.text)
             _errorText(s.repeatMismatch),
@@ -613,10 +624,10 @@ class _LockScreenState extends State<LockScreen> {
             child: Text(s.resetPassword),
           ),
         ] else
-          Text(s.noRecovery, style: Theme.of(context).textTheme.bodyMedium),
+          Prose(s.noRecovery, style: Theme.of(context).textTheme.bodyMedium),
         if (_error != null) _errorText(_error!),
         const Divider(height: 40),
-        Text(s.resetVaultHint, style: Theme.of(context).textTheme.bodySmall),
+        Prose(s.resetVaultHint, style: Theme.of(context).textTheme.bodySmall),
         const SizedBox(height: 12),
         // Two taps, and the second one says what it does. The first press only arms the
         // button; nothing is deleted until the confirmation is pressed — which is filled red,
@@ -706,7 +717,7 @@ class _SetupChoice extends StatelessWidget {
             children: [
               Text(title, style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 6),
-              Text(detail, style: Theme.of(context).textTheme.bodySmall),
+              Prose(detail, style: Theme.of(context).textTheme.bodySmall),
             ],
           ),
         ),

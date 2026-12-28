@@ -41,7 +41,7 @@ pub(crate) fn check_if_due(ctx: &Ctx) {
 /// passes `false` so a machine that is offline says nothing at all.
 pub(crate) fn spawn_check(ctx: &Ctx, announce: bool) {
     if announce {
-        with_settings(|w| w.set_update_status(SharedString::from(t!("msg.update_checking"))));
+        with_settings(|w| w.set_update_status(crate::hangul::said(t!("msg.update_checking"))));
     }
     // Record the attempt, not the result: a failing check must not retry on every start.
     {
@@ -69,14 +69,14 @@ pub(crate) fn spawn_check(ctx: &Ctx, announce: bool) {
                     with_settings(|w| {
                         w.set_update_version(version.clone());
                         w.set_update_file(file.clone());
-                        w.set_update_status(SharedString::from(text.clone()));
+                        w.set_update_status(crate::hangul::said(text.clone()));
                     });
                     with_list(|w| w.set_update_version(version.clone()));
                 }
                 Ok(None) => {
                     if announce {
                         with_settings(|w| {
-                            w.set_update_status(SharedString::from(t!("msg.update_latest")))
+                            w.set_update_status(crate::hangul::said(t!("msg.update_latest")))
                         });
                     }
                 }
@@ -85,12 +85,18 @@ pub(crate) fn spawn_check(ctx: &Ctx, announce: bool) {
                 Err(e) => {
                     diag!("update check failed: {e}");
                     if announce {
-                        with_settings(|w| w.set_update_status(SharedString::from(format!("{e}"))));
+                        with_settings(|w| w.set_update_status(crate::hangul::said(e)));
                     }
                 }
             }
         });
     });
+}
+
+/// What the last check found, in a language that has just been chosen.
+pub(crate) fn say_again(w: &SettingsWindow) {
+    let found = PENDING.with(|p| p.borrow().as_ref().map(|r| t!("msg.update_found", version = r.version)));
+    w.set_update_status(crate::hangul::said(found.unwrap_or_default()));
 }
 
 /// Opens the download in the user's browser: the package for this machine when the release

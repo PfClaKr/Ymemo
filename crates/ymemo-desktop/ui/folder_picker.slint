@@ -1,0 +1,174 @@
+import { ListView } from "std-widgets.slint";
+import { Strings } from "@i18n";
+import { Palette, Glyph, Scroll } from "theme.slint";
+
+// One place a row can be moved to.
+export struct FolderChoice {
+    id: string,
+    name: string,
+    color: string,
+    depth: int,
+    // The ids from the top down to this one, for telling a folder's own subtree.
+    path: string,
+}
+
+// Where to move a memo or a folder, over the list: every folder, with the one it is in marked,
+// as on the phone. Not a menu: on Linux one taller than the window cannot be scrolled, and the
+// folders past its edge could not be reached.
+export component FolderPicker inherits Rectangle {
+    in property <string> subject;       // what is being moved, by name
+    in property <string> parent-id;     // the folder it is in
+    in property <string> moving;        // its id when it is a folder, else ""
+    in property <[FolderChoice]> folders;
+    pure callback index-of(string) -> int;
+    // Whether a folder's path runs through the folder with this id.
+    pure callback runs-through(path: string, id: string) -> bool;
+    callback picked(string);
+    callback dismissed();
+
+    private property <int> selected: -1;
+    private property <length> row-h: 32px;
+
+    pure function allowed(folder: FolderChoice) -> bool {
+        return root.moving == "" || !root.runs-through(folder.path, root.moving);
+    }
+    function choose(folder: FolderChoice) {
+        if (root.allowed(folder)) { root.picked(folder.id); }
+    }
+
+    background: #00000090;
+    // The vault was locked behind it.
+    property <bool> emptied: root.folders.length == 0;
+    changed emptied => { if (self.emptied) { root.dismissed(); } }
+
+    TouchArea { clicked => { root.dismissed(); } }
+
+    keys := FocusScope {
+        init => {
+            self.focus();
+            root.selected = root.index-of(root.parent-id);
+        }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                root.dismissed();
+            } else if (ev.text == Key.DownArrow) {
+                root.selected = min(root.selected + 1, root.folders.length - 1);
+            } else if (ev.text == Key.UpArrow) {
+                root.selected = max(root.selected - 1, 0);
+            } else if (ev.text == Key.Home) {
+                root.selected = 0;
+            } else if (ev.text == Key.End) {
+                root.selected = root.folders.length - 1;
+            } else if (ev.text == Key.Return && root.selected >= 0) {
+                root.choose(root.folders[root.selected]);
+            }
+            // The list's own keys, Delete among them, are not for now.
+            return accept;
+        }
+    }
+
+    Rectangle {
+        x: 12px;
+        y: max(12px, (parent.height - self.height) / 2);
+        width: parent.width - 24px;
+        height: head.height + view.height + 8px;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: #ffffff1f;
+        background: #3a3631;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #000000a0;
+        TouchArea {}
+
+        head := HorizontalLayout {
+            x: 14px;
+            y: 0px;
+            width: parent.width - 28px;
+            height: 42px;
+            spacing: 8px;
+            Text {
+                text: Strings.ui_list_menu_move_to;
+                font-size: 13px;
+                font-weight: 700;
+                color: #f0ead6;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.subject;
+                font-size: 12px;
+                color: #a8a294;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+
+        view := ListView {
+            x: 6px;
+            y: head.height;
+            width: parent.width - 12px;
+            height: min(root.folders.length * root.row-h, root.height - 24px - head.height - 8px);
+            property <int> sel: root.selected;
+            changed sel => {
+                if (self.sel >= 0) {
+                    if ((self.sel + 1) * root.row-h > -self.content-y + self.visible-height) {
+                        self.content-y = self.visible-height - (self.sel + 1) * root.row-h;
+                    } else if (self.sel * root.row-h < -self.content-y) {
+                        self.content-y = -self.sel * root.row-h;
+                    }
+                }
+            }
+            for folder[idx] in root.folders: Rectangle {
+                height: root.row-h;
+                width: view.visible-width
+                    - (root.folders.length * root.row-h > view.visible-height + 1px ? Scroll.gutter : 0px);
+                border-radius: 6px;
+                background: pick.has-hover && root.allowed(folder) ? #ffffff1a : transparent;
+                border-width: root.selected == idx ? 1px : 0px;
+                border-color: #d8c765;
+                opacity: root.allowed(folder) ? 1 : 0.4;
+                pick := TouchArea {
+                    mouse-cursor: root.allowed(folder) ? pointer : default;
+                    accessible-role: button;
+                    accessible-label: folder.name;
+                    clicked => { root.choose(folder); }
+                }
+                HorizontalLayout {
+                    padding-left: 8px + min(folder.depth, 7) * 14px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    Rectangle {
+                        width: 17px;
+                        Glyph {
+                            y: (parent.height - self.height) / 2;
+                            width: 17px;
+                            height: 17px;
+                            name: folder.id == "" ? "home" : "folder-solid";
+                            fill: folder.id == "" ? transparent : Palette.swatch(folder.color);
+                            stroke: folder.id == "" ? #c8c1b0 : transparent;
+                        }
+                    }
+                    Text {
+                        text: folder.name;
+                        font-size: 13px;
+                        color: #ece7db;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if folder.id == root.parent-id: Rectangle {
+                        width: 14px;
+                        Glyph {
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            name: "check";
+                            stroke: #e2c22a;
+                            stroke-width: 1.8px;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

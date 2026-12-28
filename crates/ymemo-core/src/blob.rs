@@ -29,6 +29,7 @@ const BLOB_EXT: &str = "ymblob";
 const NONCE_DOMAIN: &[u8] = b"ymemo-blob-nonce-v1";
 
 /// The vault's blob directory. Owns the key and en/decrypts on access.
+#[derive(Clone)]
 pub struct BlobStore {
     dir: PathBuf,
     key: MasterKey,

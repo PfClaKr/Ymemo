@@ -4,23 +4,35 @@
 //! an empty or half-written file behind. For the files read back at startup that meant the
 //! whole of it silently fell back to defaults — the desk, the pinned notes, the timings.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// Replaces `path` with `bytes` through a sibling temporary file and a rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_via_tmp(path, bytes, false)
+    write_via_tmp(path, false, |f| f.write_all(bytes))
 }
 
 /// [`write_atomic`] for a file only its owner may read (mode 0600 on Unix). The mode is set
 /// when the temporary file is **created**, so the contents are never readable by anyone
 /// else, not even for the moment between writing and restricting.
 pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_via_tmp(path, bytes, true)
+    write_via_tmp(path, true, |f| f.write_all(bytes))
 }
 
-fn write_via_tmp(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+/// [`write_atomic`] for a file too large to hold in memory: `write` is handed the file.
+pub fn write_atomic_with<E: From<io::Error>>(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> Result<(), E>,
+) -> Result<(), E> {
+    write_via_tmp(path, false, write)
+}
+
+fn write_via_tmp<E: From<io::Error>>(
+    path: &Path,
+    private: bool,
+    write: impl FnOnce(&mut File) -> Result<(), E>,
+) -> Result<(), E> {
     let tmp = tmp_path(path);
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -33,10 +45,11 @@ fn write_via_tmp(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let _ = private;
     let result = (|| {
         let mut f = options.open(&tmp)?;
-        f.write_all(bytes)?;
+        write(&mut f)?;
         // The rename must not reach the disk before the data it points at does.
         f.sync_all()?;
-        fs::rename(&tmp, path)
+        fs::rename(&tmp, path)?;
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);

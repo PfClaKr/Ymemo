@@ -4,7 +4,7 @@ use slint::{ComponentHandle, SharedString, TimerMode};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
-use ymemo_core::{diag, now_millis};
+use ymemo_core::{diag, now_millis, vault::Deleted};
 use ymemo_i18n::t;
 
 use crate::list::{self, move_row, refresh_list};
@@ -142,12 +142,13 @@ pub(crate) fn delete_and_offer_undo(ctx: &Ctx, list: &ListWindow, id: &str, is_g
         removed
     };
     if !is_group {
-        // Where it stood on the desk, if it was open, for the undo to put it back there.
+        // Where it stood on the desk, for the undo to put it back there.
         let was_open = ctx.stickies.borrow().contains_key(id);
         DESK_PLACE.with(|p| {
             let s = ctx.settings.borrow();
-            *p.borrow_mut() = was_open.then(|| DeskPlace {
+            *p.borrow_mut() = Some(DeskPlace {
                 id: id.to_string(),
+                open: was_open,
                 window: s.memo_window(id),
                 screen: s.memo_screen(id),
                 folded: s.memo_folded(id),
@@ -167,11 +168,7 @@ pub(crate) fn delete_and_offer_undo(ctx: &Ctx, list: &ListWindow, id: &str, is_g
     }
     let Some(removed) = removed else { return };
     *ctx.undo.borrow_mut() = Some(removed);
-    list.set_undo_message(SharedString::from(if is_group {
-        t!("ui.list_deleted_group")
-    } else {
-        t!("ui.list_deleted_memo")
-    }));
+    say_undo(ctx, list);
     // The offer expires: a bar that never goes away is furniture, and one still
     // sitting there tomorrow says nothing about what it would put back.
     let list_weak = list.as_weak();
@@ -184,6 +181,16 @@ pub(crate) fn delete_and_offer_undo(ctx: &Ctx, list: &ListWindow, id: &str, is_g
     });
 }
 
+/// Puts up the offer to take the last delete back, if there is one.
+pub(crate) fn say_undo(ctx: &Ctx, list: &ListWindow) {
+    let said = match ctx.undo.borrow().as_ref() {
+        Some(Deleted::Memo(_)) => t!("ui.list_deleted_memo"),
+        Some(Deleted::Group { .. }) => t!("ui.list_deleted_group"),
+        None => String::new(),
+    };
+    list.set_undo_message(SharedString::from(said));
+}
+
 /// The undo bar's button: writes the last delete back.
 fn wire_undo(ctx: &Ctx, ui: &Ui) {
     let list = &ui.list;
@@ -193,21 +200,23 @@ fn wire_undo(ctx: &Ctx, ui: &Ui) {
     let undo_timer = ctx.undo_timer.clone();
     list.on_undo_delete(move || {
         touch(&ctx);
-        let Some(deleted) = undo.borrow_mut().take() else { return };
-        undo_timer.stop();
-        if let Some(list) = list_weak.upgrade() {
-            list.set_undo_message(SharedString::new());
-        }
+        let Some(deleted) = undo.borrow().clone() else { return };
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
         if let Err(e) = v.undelete(&deleted) {
+            // The offer stands: this is the only copy left, and can be tried again.
             diag!("undo failed: {e}");
             list::report_write_failure(&e);
             return;
         }
+        undo.borrow_mut().take();
+        undo_timer.stop();
+        if let Some(list) = list_weak.upgrade() {
+            list.set_undo_message(SharedString::new());
+        }
         refresh_list(v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
         drop(guard);
-        if let ymemo_core::vault::Deleted::Memo(memo) = &deleted {
+        if let Deleted::Memo(memo) = &deleted {
             put_back_on_desk(&ctx, memo);
         }
     });
@@ -216,6 +225,8 @@ fn wire_undo(ctx: &Ctx, ui: &Ui) {
 /// Where a deleted memo's note stood, while its delete can still be taken back.
 struct DeskPlace {
     id: String,
+    /// Whether it was on the desk; a closed note still has the place it opens at.
+    open: bool,
     window: Option<[i32; 4]>,
     screen: Option<crate::screens::Screen>,
     folded: bool,
@@ -223,8 +234,8 @@ struct DeskPlace {
 }
 
 thread_local! {
-    /// The last deleted memo's place on the desk; `None` when it was not open. Holds no memo
-    /// text, only an id and a rectangle.
+    /// The last deleted memo's place on the desk. Holds no memo text, only an id and a
+    /// rectangle.
     static DESK_PLACE: RefCell<Option<DeskPlace>> = const { RefCell::new(None) };
 }
 
@@ -248,6 +259,9 @@ fn put_back_on_desk(ctx: &Ctx, memo: &ymemo_core::Memo) {
         s.set_memo_pinned(&memo.id, place.pinned);
         s.save(&ctx.dir);
     }
+    if !place.open {
+        return;
+    }
     if let Err(e) = open_sticky(ctx, memo, false) {
         diag!("could not reopen the note: {e}");
     }
@@ -259,11 +273,28 @@ fn wire_search(ctx: &Ctx, ui: &Ui) {
     let ctx = ctx.clone();
     list.on_search(move |query| {
         touch(&ctx);
-        *ctx.query.borrow_mut() = query.to_string();
+        // A tag pressed comes back the way it is drawn.
+        *ctx.query.borrow_mut() = crate::hangul::from_slint(&query);
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
         refresh_list(v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
     });
+}
+
+/// Lists the memos that carry a tag, for one clicked on a note.
+pub(crate) fn show_tag(ctx: &Ctx, list: &ListWindow, name: &str) {
+    let query = format!("#{name}");
+    *ctx.query.borrow_mut() = query.clone();
+    list.set_query(crate::hangul::for_slint(&query).into());
+    if let Some(v) = ctx.vault_ref() {
+        refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
+    }
+    list.invoke_close_sync();
+    if list.window().is_visible() {
+        crate::window::raise(list);
+    } else {
+        crate::window::present(list);
+    }
 }
 
 /// Groups: create, expand/collapse, rename, drag to move.
@@ -403,6 +434,8 @@ fn wire_move_row(ctx: &Ctx, ui: &Ui) {
 
 /// The right-click menu's "Move to".
 fn wire_move_to_folder(ctx: &Ctx, ui: &Ui) {
+    ui.list.on_folder_index(|id| list::folder_index(&id));
+    ui.list.on_runs_through(|path, id| path.split(' ').any(|step| step == id.as_str()));
     let list = &ui.list;
     let ctx = ctx.clone();
     list.on_move_to_folder(move |id, is_group, folder| {

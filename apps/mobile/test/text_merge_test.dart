@@ -43,6 +43,14 @@ void main() {
     }
   });
 
+  test('a line added under the last one leaves what is typed there on its own', () {
+    for (final theirs in ['one\ntwo\nX', 'zero\none\ntwo\nX', 'one!\ntwo\nX\n']) {
+      final merged = mergeEdits(base: 'one\ntwo', theirs: theirs, mine: 'one\ntwo a');
+      expect(merged, theirs.replaceFirst('two', 'two a'));
+      expect(movedCaret(9, from: 'one\ntwo a', to: merged), merged.indexOf('two a') + 5);
+    }
+  });
+
   test('the caret stays with its words', () {
     expect(movedCaret(2, from: 'one\ntwo', to: 'one\n\n\ntwo'), 2);
     expect(movedCaret(7, from: 'one\ntwo', to: 'one\n\n\ntwo'), 9);

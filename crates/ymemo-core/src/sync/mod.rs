@@ -50,6 +50,8 @@ pub struct Syncthing {
     /// answering froze the whole app for as long as it stayed stuck — ureq's own default
     /// has no timeout at all.
     agent: ureq::Agent,
+    /// Our own device id, once known; see `device_id`.
+    my_id: std::sync::OnceLock<String>,
     /// The waiting devices in the order they were first seen; see `pending_devices`.
     pending_seen: std::sync::Mutex<Vec<String>>,
     /// Windows: the job object that kills the daemon when this process goes away. Nothing
@@ -122,6 +124,15 @@ impl Syncthing {
         None
     }
 
+    /// Whether the folder is shared with another device, read from the daemon's own config so
+    /// that nothing has to be running. One that cannot be read counts as shared.
+    pub fn is_folder_shared(home_dir: &Path, folder_id: &str) -> bool {
+        match std::fs::read_to_string(home_dir.join("config.xml")) {
+            Ok(xml) => folder_devices(&xml, folder_id) > 1, // this device is one of them
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+
     /// Starts the daemon with its own home directory on a free local port, no browser and
     /// no default folder. Waits out first-run key generation and reads the API key from
     /// `config.xml`.
@@ -174,6 +185,7 @@ impl Syncthing {
             agent: ureq::Agent::new_with_config(
                 ureq::Agent::config_builder().timeout_global(Some(REST_TIMEOUT)).build(),
             ),
+            my_id: Default::default(),
             pending_seen: Default::default(),
         };
 
@@ -254,26 +266,23 @@ impl Syncthing {
     /// the daemon it had spawned running. Reading a field out of the response proves both
     /// halves at once.
     fn ping(&self) -> Result<()> {
-        let mut res = self.agent.get(format!("{}/rest/system/status", self.base_url))
-            .header("X-API-Key", &self.api_key)
-            .call()?;
-        let status: serde_json::Value = res.body_mut().read_json()?;
-        if status["myID"].as_str().is_none_or(str::is_empty) {
-            bail!(t!("core.syncthing_no_my_id"));
-        }
-        Ok(())
+        self.device_id().map(drop)
     }
 
-    /// This daemon's device id — the value a pairing QR carries.
+    /// This daemon's device id — the value a pairing QR carries. Asked for once: it never
+    /// changes, and with no way out to the internet this call has taken up to 14 seconds, on
+    /// the desktop's UI thread.
     pub fn device_id(&self) -> Result<String> {
+        if let Some(id) = self.my_id.get() {
+            return Ok(id.clone());
+        }
         let mut res = self.agent.get(format!("{}/rest/system/status", self.base_url))
             .header("X-API-Key", &self.api_key)
             .call()?;
         let status: serde_json::Value = res.body_mut().read_json()?;
-        status["myID"]
-            .as_str()
-            .map(String::from)
-            .ok_or_else(|| anyhow!(t!("core.syncthing_no_my_id")))
+        let id = status["myID"].as_str().filter(|id| !id.is_empty());
+        let id = id.ok_or_else(|| anyhow!(t!("core.syncthing_no_my_id")))?;
+        Ok(self.my_id.get_or_init(|| id.to_string()).clone())
     }
 
     /// Whether the daemon is gone: a crash, or something that killed it. Nothing else says so,
@@ -379,6 +388,18 @@ fn parse_api_key(xml: &str) -> Option<String> {
     (!key.is_empty()).then(|| key.to_string())
 }
 
+/// How many devices a folder in config.xml lists.
+fn folder_devices(xml: &str, folder_id: &str) -> usize {
+    xml.split("<folder ")
+        .skip(1)
+        .filter_map(|rest| rest.split("</folder>").next())
+        .find(|folder| {
+            let tag = folder.split('>').next().unwrap_or_default();
+            tag.split_whitespace().any(|a| a == format!("id=\"{folder_id}\""))
+        })
+        .map_or(0, |folder| folder.matches("<device ").count())
+}
+
 /// Picks a free local port.
 fn free_port() -> Result<u16> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
@@ -401,6 +422,30 @@ mod tests {
         assert_eq!(parse_api_key("<apikey></apikey>"), None);
     }
 
+    #[test]
+    fn a_folder_is_shared_once_a_second_device_is_in_it() {
+        let folder = |id: &str, devices: usize| {
+            let device = r#"<device id="AAAAAAA" introducedBy=""><encryptionPassword></encryptionPassword></device>"#;
+            format!(r#"<folder id="{id}" label="Ymemo Vault" path="/a b">{}</folder>"#, device.repeat(devices))
+        };
+        // The devices themselves, and the template for new folders, are listed outside it.
+        let config = |folders: String| {
+            format!(r#"<configuration>{folders}<device id="B"></device><defaults>{}</defaults></configuration>"#, folder("", 1))
+        };
+        assert_eq!(folder_devices(&config(folder("v", 1)), "v"), 1);
+        assert_eq!(folder_devices(&config(folder("other", 3) + &folder("v", 2)), "v"), 2);
+        assert_eq!(folder_devices(&config(String::new()), "v"), 0);
+
+        let home = std::env::temp_dir().join(format!("ymemo-shared-{}", uuid::Uuid::new_v4()));
+        assert!(!Syncthing::is_folder_shared(&home, "v"), "never started");
+        std::fs::create_dir_all(&home).unwrap();
+        for (devices, shared) in [(1, false), (2, true)] {
+            std::fs::write(home.join("config.xml"), config(folder("v", devices))).unwrap();
+            assert_eq!(Syncthing::is_folder_shared(&home, "v"), shared);
+        }
+        std::fs::remove_dir_all(&home).ok();
+    }
+
     /// Round-trip against a real daemon; skipped when no binary is available.
     #[test]
     fn spawn_configure_shutdown() {
@@ -412,9 +457,13 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("ymemo-vault-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
 
-        let st = Syncthing::spawn(&bin, &home).unwrap();
+        let mut st = Syncthing::spawn(&bin, &home).unwrap();
         let id = st.device_id().unwrap();
         assert!(!id.is_empty(), "empty device id");
+        // Known from here on without asking the daemon, which can take seconds to say it.
+        let key = std::mem::replace(&mut st.api_key, "refused".into());
+        assert_eq!(st.device_id().unwrap(), id);
+        st.api_key = key;
 
         st.ensure_folder("ymemo-vault", "Ymemo Vault", &folder).unwrap();
         st.ensure_folder("ymemo-vault", "Ymemo Vault", &folder).unwrap(); // idempotent

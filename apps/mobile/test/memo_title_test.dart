@@ -6,17 +6,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ymemo_mobile/memo_title.dart';
 import 'package:ymemo_mobile/src/rust/api.dart';
 
-/// A memo with no title of its own, which is when any of this applies.
-FfiMemo _memo(String body) => FfiMemo(
+/// A memo, with no title of its own unless one is given.
+FfiMemo _memo(String body, {String title = ''}) => FfiMemo(
       id: 'id',
-      title: '',
+      title: title,
       body: body,
       color: 'yellow',
       opacity: 100,
       groupId: '',
       createdAt: 0,
       updatedAt: 0,
-      hasPhoto: false,
+      hasPhoto: false, hasFile: false, markdown: false,
     );
 
 void main() {
@@ -24,6 +24,16 @@ void main() {
     expect(firstLine('shopping\nmilk'), 'shopping');
     expect(firstLine('\n\n  spaced  \n'), 'spaced');
     expect(firstLine(''), '');
+  });
+
+  test('a title of nothing but spaces is no title', () {
+    expect(rowTitle(_memo('shopping\nmilk', title: ' '), ''), 'shopping');
+    expect(rowPreview(_memo('shopping\nmilk', title: ' ')), 'milk');
+  });
+
+  test('an indented hash is not a heading, here or in the note', () {
+    expect(firstLine('```\n  # note\n```'), '# note');
+    expect(firstLine('```\n#  note\n```'), 'note');
   });
 
   test('a fence is not a name', () {
@@ -68,9 +78,12 @@ void main() {
       groupId: '',
       createdAt: 0,
       updatedAt: 0,
-      hasPhoto: false,
+      hasPhoto: false, hasFile: false, markdown: false,
     );
     expect(rowPreview(titled), '결정 사항 배포는 금요일');
+    // Beginning with the title's word does not make a line the title; being cut to it does.
+    expect(rowPreview(_memo('회의실 예약하기\n2층', title: '회의')), '회의실 예약하기 2층');
+    expect(rowPreview(_memo('${'가' * 60}\n다음', title: '가' * 40)), '다음');
     expect(rowPreview(_memo('코드\n```rust\nfn main() {}\n```')), 'fn main() {}');
   });
 
@@ -83,9 +96,37 @@ void main() {
     expect(preview('snake_case_name'), 'snake_case_name');
     expect(preview('a * b * c'), 'a * b * c');
     expect(preview('*unclosed'), '*unclosed');
+    expect(preview('**굵게**는 __밑줄__'), '굵게는 밑줄');
+    expect(preview('2**10 = 1024'), '2**10 = 1024');
+    expect(preview('a__b__c'), 'a__b__c');
+    expect(preview('~~취소~~ [링크](https://a.b/c) 끝'), '취소 링크 끝');
+    expect(preview('a[0](x y) [](b) f[1]('), 'a[0](x y) [](b) f[1](');
+  });
+
+  test('code is previewed as it is written', () {
+    expect(
+      rowPreview(_memo('```python\nclass A:\n    def __init__(self):\n    # `x`\n```\n**끝**')),
+      'def __init__(self): # `x` 끝',
+    );
+  });
+
+  test('a title taken from the writing is the whole line, for the row to cut', () {
+    final long = '가' * 60;
+    expect(rowTitle(_memo('$long\n다음'), ''), long);
+    expect(rowTitle(_memo('$long\n다음', title: '가' * 40), ''), long);
+    expect(rowTitle(_memo(long, title: '회의'), ''), '회의');
   });
 
   test('a long line is capped where the desktop caps it', () {
     expect(firstLine('a' * 60).length, 40);
+  });
+
+  test('a memo that is markdown is named and previewed as such', () {
+    const memo = FfiMemo(
+        id: 'a', title: '', body: '# 회의록\n| a | b |\n|---|---|\n```\n# x\n```', color: 'yellow',
+        opacity: 100, groupId: '', hasPhoto: false, hasFile: false, markdown: true,
+        createdAt: 0, updatedAt: 0);
+    expect(rowTitle(memo, ''), '회의록');
+    expect(rowPreview(memo), '| a | b | # x');
   });
 }

@@ -129,32 +129,15 @@ impl Syncthing {
         Ok(())
     }
 
-    /// Stops sharing the folder with every device the vault says has been removed.
-    ///
-    /// The other half of making a removal stick. Every peer is an introducer, so a device
-    /// dropped on one machine alone is handed back by the machines that still have it; what
-    /// stops that is every machine applying the same list, which is why the list travels in
-    /// the vault (see [`crate::RevokedDevice`]). Once they all have, nobody offers the device
-    /// and there is nothing left to introduce.
-    ///
-    /// Returns how many it had to act on, so a caller can log a removal it did not make.
-    ///
-    /// **Paused, not deleted.** Dropping the device outright does not settle: the peers apply
-    /// the list at slightly different moments, and whichever has not yet dropped it hands it
-    /// back to the one that has, which hands it back in turn. Measured against v2.1.2, that
-    /// ping-pong runs for as long as you care to watch — it never converges. A paused entry
-    /// is the tombstone that does settle: introduction may put the device back in the folder,
-    /// but a paused device is never dialled and never answers, so nothing flows either way.
-    /// [`Syncthing::shared_devices`] hides them, so the list matches what is really shared.
-    ///
-    /// Idempotent and cheap when there is nothing to do, which is the normal case: it runs
-    /// after every merge.
+    /// Stops sharing with every device on the vault's removed list, and wakes one off it again.
+    /// Returns how many it acted on. **Paused, not deleted**: a deleted device is introduced
+    /// straight back by peers yet to apply the list (v2.1.2), and that never settles.
     pub fn apply_revocations(&self, folder_id: &str, revoked: &[String]) -> Result<usize> {
-        if revoked.is_empty() {
-            return Ok(0);
-        }
         let my_id = self.device_id()?;
         let mut acted = 0;
+        for id in self.parked_devices()?.iter().filter(|id| !revoked.contains(id)) {
+            acted += usize::from(self.set_device_paused(id, false)?);
+        }
         for id in revoked.iter().filter(|id| **id != my_id) {
             if self.set_device_paused(id, true)? {
                 acted += 1;
@@ -162,6 +145,21 @@ impl Syncthing {
             acted += usize::from(self.drop_from_folder(folder_id, id)?);
         }
         Ok(acted)
+    }
+
+    /// The devices kept paused. Only a removal pauses one.
+    fn parked_devices(&self) -> Result<Vec<String>> {
+        let mut res = self.agent.get(format!("{}/rest/config/devices", self.base_url))
+            .header("X-API-Key", &self.api_key)
+            .call()?;
+        let devices: serde_json::Value = res.body_mut().read_json()?;
+        Ok(devices
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["paused"] == serde_json::json!(true))
+            .filter_map(|d| d["deviceID"].as_str().map(String::from))
+            .collect())
     }
 
     /// Pauses or resumes a peer, creating the entry if it is not there. Returns whether

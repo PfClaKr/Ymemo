@@ -26,6 +26,7 @@ slint::include_modules!();
 include!(concat!(env!("OUT_DIR"), "/i18n_apply.rs"));
 
 mod autostart;
+mod fonts;
 mod hangul;
 mod highlight;
 mod history;
@@ -77,6 +78,8 @@ fn main() -> Result<()> {
         return Ok(());
     };
     instance::serve(&dir);
+    // What a crash left of the files that were open.
+    sticky::files::clear_opened(&dir);
 
     startup::select_renderer();
 
@@ -92,6 +95,10 @@ fn main() -> Result<()> {
         history: HistoryWindow::new()?,
         approve: ApproveWindow::new()?,
     };
+
+    for palette in [ui.lock.global(), ui.security.global(), ui.history.global()] {
+        fonts::use_mono(palette);
+    }
 
     let min_password = ymemo_core::crypto::MIN_PASSWORD_CHARS as i32;
     ui.lock.set_min_password(min_password);
@@ -111,6 +118,7 @@ fn main() -> Result<()> {
     let ctx = Ctx::new(dir.clone(), startup::load_settings(&dir), syncthing.clone());
     ui.list.set_rows(ModelRc::from(ctx.model.clone()));
     ui.list.set_folder_choices(list::folder_choices());
+    ui.list.set_tags(list::tags());
     let unlocked = Rc::new(Cell::new(false));
 
     settings_window::apply_lang(
@@ -149,7 +157,7 @@ fn main() -> Result<()> {
     list::actions::wire(&ctx, &ui, &unlocked);
 
     // Device linking (pairing, shared devices) is wired up by the pairing module.
-    let _pairing = pairing::wire(
+    pairing::wire(
         &ui.lock,
         &ui.list,
         &ui.approve,

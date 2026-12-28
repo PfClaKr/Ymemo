@@ -14,7 +14,7 @@
 Name:           ymemo
 Version:        %{ymemo_version}
 Release:        1%{?dist}
-Summary:        Local-first, P2P encrypted sticky notes
+Summary:        Encrypted sticky notes that sync directly between your devices
 
 License:        GPL-3.0-only
 URL:            https://github.com/PfClaKr/Ymemo

@@ -1,4 +1,4 @@
-//! The app's own clocks: idle lock, snapping, remembering where windows are, the times in the
+//! The app's own clocks: idle lock, remembering where windows are, the times in the
 //! list, the daily update check and a sync daemon that has died.
 
 use slint::{ComponentHandle, TimerMode};
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::list::refresh_list;
 use crate::lock::lock_now;
 use crate::state::{Ctx, Ui};
-use crate::sticky::{self, snap_tick, GEOMETRY_INTERVAL, SNAP_INTERVAL};
+use crate::sticky::{self, GEOMETRY_INTERVAL};
 
 /// How often idleness is checked; fine-grained enough against a setting in minutes.
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(20);
@@ -18,7 +18,6 @@ const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(20);
 /// the event loop runs.
 pub(crate) struct Timers {
     _idle: slint::Timer,
-    _snap: slint::Timer,
     _geometry: slint::Timer,
     _times: slint::Timer,
     _updates: slint::Timer,
@@ -29,7 +28,6 @@ pub(crate) struct Timers {
 pub(crate) fn start(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> Timers {
     Timers {
         _idle: idle_lock(ctx, ui, unlocked),
-        _snap: snapping(ctx),
         _geometry: geometry(ctx, ui),
         _times: row_times(ctx, ui),
         _updates: updates(ctx),
@@ -71,15 +69,6 @@ fn idle_lock(ctx: &Ctx, ui: &Ui, unlocked: &Rc<Cell<bool>>) -> slint::Timer {
         };
         lock_now(&ctx, &lock, &list, &unlocked);
     });
-    timer
-}
-
-/// Magnetic snapping: a sticky that stops moving clips to the screen or another sticky's
-/// edge. Works where window positions are readable (X11), inert on Wayland.
-fn snapping(ctx: &Ctx) -> slint::Timer {
-    let timer = slint::Timer::default();
-    let stickies = ctx.stickies.clone();
-    timer.start(TimerMode::Repeated, SNAP_INTERVAL, move || snap_tick(&stickies));
     timer
 }
 

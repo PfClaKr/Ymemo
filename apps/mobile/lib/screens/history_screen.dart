@@ -29,12 +29,16 @@ class HistoryScreen extends StatefulWidget {
     required this.memoId,
     required this.title,
     required this.color,
+    this.markdown = false,
   });
 
   final FfiStrings strings;
   final String memoId;
   final String title;
   final String color;
+
+  /// Whether the whole memo is markdown, now: its versions are drawn as it is.
+  final bool markdown;
 
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
@@ -57,13 +61,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Future<void> _load() async {
     try {
       final revisions = await memoHistory(id: widget.memoId);
-      // The newest open from the start, as the desktop window opens on it: the screen
-      // otherwise began as a column of closed dates.
+      // Closed, each row saying what it changed: the newest is what the memo already says,
+      // and open it pushed the versions somebody came for off the screen. A lone one opens.
       if (mounted) {
         setState(() {
           _revisions = revisions;
           _loading = false;
-          _selected ??= revisions.isEmpty ? null : 0;
+          _selected ??= revisions.length == 1 ? 0 : null;
         });
       }
     } catch (e) {
@@ -119,7 +123,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             : _revisions.isEmpty
                 ? Center(child: Text(widget.strings.historyEmpty))
                 : ListView.builder(
-                    padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + bottomInset(context)),
+                    padding: pagePadding(context, side: 12, top: 12, bottom: 12),
                     itemCount: _revisions.length,
                     itemBuilder: (context, i) {
                       final revision = _revisions[i];
@@ -151,6 +155,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 ]
                                     .where((part) => part.isNotEmpty)
                                     .join(' · '),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(color: ink.withValues(alpha: 0.75)),
                               ),
                               // Tapping opens the version in place. A phone has no room for
@@ -162,11 +168,27 @@ class _HistoryScreenState extends State<HistoryScreen> {
                             ),
                             if (open) ...[
                               Divider(height: 1, color: ink.withValues(alpha: 0.12)),
+                              // Its title too, unless the writing opens with it: a version
+                              // that changed only the title looked like the one before it.
+                              if (revision.body.isNotEmpty &&
+                                  revision.title.trim().isNotEmpty &&
+                                  revision.title.trim() != firstLine(revision.body, markdown: widget.markdown).trim())
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                                  child: Text(
+                                    revision.title,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium
+                                        ?.copyWith(fontWeight: FontWeight.w700, color: ink),
+                                  ),
+                                ),
                               Padding(
                                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                                 child: _VersionText(
                                   text: revision.body.isEmpty ? revision.title : revision.body,
                                   ink: ink,
+                                  markdown: widget.markdown,
                                 ),
                               ),
                               // A deletion is a revision with nothing in it; the version
@@ -201,9 +223,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
 /// out without putting the whole version back. It used to be the raw string: every fence and
 /// asterisk, which looked like no note anybody had written.
 class _VersionText extends StatelessWidget {
-  const _VersionText({required this.text, required this.ink});
+  const _VersionText({required this.text, required this.ink, required this.markdown});
 
   final String text;
+  final bool markdown;
   final Color ink;
 
   @override
@@ -220,6 +243,7 @@ class _VersionText extends StatelessWidget {
         marker: ink.withValues(alpha: 0.45),
         codeBackground: codeBackground,
         blockBackground: false,
+        markdown: markdown,
       ),
     );
     return Stack(
@@ -234,6 +258,8 @@ class _VersionText extends StatelessWidget {
               text: span,
               textScaler: MediaQuery.textScalerOf(context),
               color: codeBackground,
+              line: ink.withValues(alpha: 0.45),
+              markdown: markdown,
               inset: 6,
             ),
           ),

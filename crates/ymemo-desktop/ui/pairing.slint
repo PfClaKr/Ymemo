@@ -66,6 +66,7 @@ export component PairingPanel inherits VerticalLayout {
         wrap: word-wrap;
     }
     if root.available && root.my-code != "": VerticalLayout {
+        padding-top: 4px;
         spacing: 8px;
         Text {
             text: Strings.ui_pair_title;
@@ -96,7 +97,7 @@ export component PairingPanel inherits VerticalLayout {
             spacing: 6px;
             Text {
                 text: Strings.ui_pair_lan_hint;
-                font-size: 10px;
+                font-size: 11px;
                 color: root.ink;
                 opacity: 0.8;
                 wrap: word-wrap;
@@ -108,7 +109,7 @@ export component PairingPanel inherits VerticalLayout {
             // works usable instead of showing a dead row of dashes.
             if root.lan-code == "": Text {
                 text: Strings.ui_pair_lan_no_code;
-                font-size: 10px;
+                font-size: 11px;
                 color: #d9b48a;
                 wrap: word-wrap;
             }
@@ -128,9 +129,10 @@ export component PairingPanel inherits VerticalLayout {
                     placeholder-text: Strings.ui_pair_lan_placeholder;
                     input-type: InputType.number;
                     // Six digits or nothing: anything else only failed after the whole
-                    // network wait, with nothing on screen saying why.
+                    // network wait, with nothing on screen saying why. Pasted as it is shown it
+                    // has a space in it too, which Rust drops.
                     accepted => {
-                        if (self.text.character-count == 6) {
+                        if (self.text.character-count >= 6) {
                             root.lan-join(self.text);
                             self.text = "";
                         }
@@ -138,7 +140,7 @@ export component PairingPanel inherits VerticalLayout {
                 }
                 Button {
                     text: Strings.ui_pair_lan_connect;
-                    enabled: lan.text.character-count == 6;
+                    enabled: lan.text.character-count >= 6;
                     clicked => { root.lan-join(lan.text); lan.text = ""; }
                 }
             }
@@ -155,7 +157,7 @@ export component PairingPanel inherits VerticalLayout {
             spacing: 6px;
             Text {
                 text: Strings.ui_pair_remote_hint;
-                font-size: 10px;
+                font-size: 11px;
                 color: root.ink;
                 opacity: 0.8;
                 wrap: word-wrap;
@@ -164,8 +166,8 @@ export component PairingPanel inherits VerticalLayout {
                 alignment: center;
                 Image {
                     source: root.qr;
-                    width: 120px;
-                    height: 120px;
+                    width: 148px;
+                    height: 148px;
                     image-rendering: pixelated;
                 }
             }
@@ -177,7 +179,7 @@ export component PairingPanel inherits VerticalLayout {
                     text: root.my-code;
                     read-only: true;
                     single-line: false;
-                    font-size: 9px;
+                    font-size: 10px;
                     color: root.ink;
                     opacity: 0.75;
                     wrap: char-wrap;
@@ -204,6 +206,9 @@ export component PairingPanel inherits VerticalLayout {
                 spacing: 6px;
                 peer := Field {
                     placeholder-text: Strings.ui_pair_remote_placeholder;
+                    // Emptied once the code in it is on its way; a wrong one stays to be fixed.
+                    property <string> sent: root.waiting-code;
+                    changed sent => { if (self.sent != "") { self.text = ""; } }
                     accepted => {
                         if (self.text != "") { root.add-peer(self.text); }
                     }
@@ -234,7 +239,7 @@ export component PairingPanel inherits VerticalLayout {
                 }
                 Text {
                     text: Strings.ui_pair_verification;
-                    font-size: 10px;
+                    font-size: 11px;
                     color: root.ink;
                     opacity: 0.8;
                 }
@@ -248,7 +253,7 @@ export component PairingPanel inherits VerticalLayout {
                 }
                 Text {
                     text: Strings.ui_pair_waiting_hint;
-                    font-size: 10px;
+                    font-size: 11px;
                     color: root.ink;
                     opacity: 0.8;
                     wrap: word-wrap;
@@ -313,7 +318,7 @@ export component PairingPanel inherits VerticalLayout {
             }
             if root.confirm-id == dev.id: Text {
                 text: Strings.ui_pair_unshare_warning;
-                font-size: 10px;
+                font-size: 11px;
                 color: #d98a8a;
                 wrap: word-wrap;
             }

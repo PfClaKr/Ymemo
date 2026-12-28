@@ -8,6 +8,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../errors.dart';
 import '../src/rust/api.dart';
+import '../ui_util.dart';
 import '../sync.dart';
 
 /// Scans another device's pairing QR and registers it.
@@ -98,8 +99,7 @@ class _ScanScreenState extends State<ScanScreen> {
               width: double.infinity,
               color: Colors.black54,
               // Clear of the gesture bar, which the app draws under edge to edge.
-              padding: EdgeInsets.fromLTRB(
-                  24, 16, 24, 16 + MediaQuery.paddingOf(context).bottom),
+              padding: pagePadding(context, side: 24, top: 16),
               child: Text(
                 widget.strings.scanHint,
                 textAlign: TextAlign.center,

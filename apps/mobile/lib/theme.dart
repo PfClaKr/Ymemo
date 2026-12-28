@@ -58,12 +58,32 @@ ThemeData ymemoTheme(Brightness brightness) {
         style: FilledButton.styleFrom(
           backgroundColor: const Color(0xFFE2C22A),
           foregroundColor: const Color(0xFF3A3208),
-          textStyle: const TextStyle(fontWeight: FontWeight.w700),
+          // The whole style: it stands in for the theme's, so what is left out here comes
+          // from the system, its font included.
+          textStyle: const TextStyle(
+              fontFamily: 'Pretendard', fontSize: 14, height: 1.43, fontWeight: FontWeight.w700),
         ),
       ),
-      // The + in the app's gold, in both modes. Material's primary container is a dim olive in
-      // the dark and a pale cream in the light, which made the one button that starts a memo
-      // a different colour from "first memo" right above it and from the desktop's +.
+      // The + in the app's gold, in both modes, and the switches too, as the desktop's are:
+      // Material's primary container is a dim olive in the dark and a pale cream in the light.
+      switchTheme: SwitchThemeData(
+        trackColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.selected) && !states.contains(WidgetState.disabled)
+                ? const Color(0xFFE2C22A)
+                : null),
+        thumbColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.selected) && !states.contains(WidgetState.disabled)
+                ? const Color(0xFF3A3208)
+                : null),
+      ),
+      // Round corners on what opens over the page, like the cards and sheets under it.
+      popupMenuTheme: PopupMenuThemeData(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
       floatingActionButtonTheme: const FloatingActionButtonThemeData(
         backgroundColor: Color(0xFFE2C22A),
         foregroundColor: Color(0xFF3A3208),

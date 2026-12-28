@@ -25,7 +25,7 @@ class _Vault implements RustLibApi {
     color: 'yellow',
     opacity: 100,
     groupId: '',
-    hasPhoto: false,
+    hasPhoto: false, hasFile: false, markdown: false,
     createdAt: 0,
     updatedAt: DateTime.now().millisecondsSinceEpoch - 55000,
   );
@@ -33,7 +33,7 @@ class _Vault implements RustLibApi {
   @override
   Future<String> crateApiVaultName() async => 'vault';
   @override
-  Future<void> crateApiSyncRebuild() async {}
+  Future<bool> crateApiSyncRebuild() async => false;
   @override
   Future<List<FfiMemo>> crateApiMemoList() async => [_memo];
   @override

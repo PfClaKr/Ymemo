@@ -183,6 +183,8 @@ impl ChangeLog {
         let mut unopened = 0usize;
 
         let mut pos = 0usize;
+        // Whether the frames from here on are known to lead to the very end of the file.
+        let mut sound = false;
         while pos + 4 <= data.len() {
             if let Some((len, plain)) = self.record_at(&data, pos) {
                 records.push(plain);
@@ -190,12 +192,20 @@ impl ChangeLog {
                 continue;
             }
             // A record whose framing is sound but which will not open: damage, or another key.
-            let framed = frame_at(&data, pos).is_some();
-            if framed {
+            if let Some(len) = frame_at(&data, pos) {
                 if strict {
                     anyhow::bail!(t!("core.log_unreadable", path = self.path.display()));
                 }
                 unopened += 1;
+                // Its length is good, then. Trying every byte instead took 41 s on a 2 MB log
+                // under another key. Measured.
+                sound = sound || frames_reach_end(&data, pos);
+                if sound {
+                    damaged += 1;
+                    skipped_bytes += 4 + len;
+                    pos += 4 + len;
+                    continue;
+                }
             }
             // Not a record that opens. Usually a torn tail — a record the file ends in the
             // middle of — and then there is nothing after it. But a record can be damaged in
@@ -237,6 +247,14 @@ fn frame_at(data: &[u8], pos: usize) -> Option<usize> {
     let prefix: [u8; 4] = data.get(pos..pos + 4)?.try_into().ok()?;
     let len = u32::from_le_bytes(prefix) as usize;
     (len as u64 >= MIN_RECORD && len <= data.len() - pos - 4).then_some(len)
+}
+
+/// Whether the frames from `pos` on follow each other to the very end of `data`.
+fn frames_reach_end(data: &[u8], mut pos: usize) -> bool {
+    while let Some(len) = frame_at(data, pos) {
+        pos += 4 + len;
+    }
+    pos == data.len()
 }
 
 /// How many leading bytes of a `total`-byte log are whole records, walking the length
@@ -454,5 +472,22 @@ mod tests {
         let salt = generate_salt();
         let log = ChangeLog::open(temp_path(), MasterKey::derive(b"pw", &salt).unwrap());
         assert!(log.read_all().unwrap().is_empty());
+    }
+
+    /// A log under another key is told apart at a glance: looking for a record at every byte of
+    /// it took minutes, on the UI thread, at every merge.
+    #[test]
+    fn a_long_log_under_another_key_is_given_up_on_quickly() {
+        let path = std::env::temp_dir().join(format!("ymemo-foreign-{}.ymlog", uuid::Uuid::new_v4()));
+        let theirs = ChangeLog::open(&path, MasterKey::from_bytes(&[1; 32]).unwrap());
+        for _ in 0..3000 {
+            theirs.append(&[7; 700]).unwrap();
+        }
+        let started = std::time::Instant::now();
+        let read = ChangeLog::open(&path, MasterKey::from_bytes(&[2; 32]).unwrap()).read_all();
+        let took = started.elapsed();
+        std::fs::remove_file(&path).ok();
+        assert!(read.is_err());
+        assert!(took.as_secs() < 10, "{took:?}");
     }
 }

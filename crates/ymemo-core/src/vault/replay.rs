@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use anyhow::{bail, Result};
 use automerge::{ActorId, AutoCommit, Change};
 
+use super::doc::merge_changes;
 use super::{LogState, Vault, LOGS_DIR};
 use crate::changelog::{ChangeLog, ReadTo};
 
@@ -34,7 +35,7 @@ impl Vault {
             .collect();
         let read = changes.len();
         // Refuses two changes with one number, which is what `without_forks` is there for.
-        if let Err(e) = self.doc.apply_changes(changes) {
+        if let Err(e) = merge_changes(&mut self.doc, changes) {
             crate::diag!("the new changes do not follow on, reading the logs again: {e}");
             return Ok(false);
         }

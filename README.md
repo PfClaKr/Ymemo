@@ -59,9 +59,14 @@ connect shows the same one.
 - **Markdown where you ask for it.** Ordinary lines stay exactly as typed — ` **stars** ` in a
   shopping list are stars. Formatting turns on inside a bare ```` ``` ```` fence, and a fence
   that names a language, ```` ```rust ````, gives you a coloured code block.
+  A memo can also be switched to Markdown as a whole. Headings, lists, tables, quotes and rules.
 - **Photos on the paper.** Drop one on a note and move or resize it, or give it a band of its
   own under the writing so it covers nothing. Sizes travel, so a photo you shrank on a phone
   looks the same next to the writing on a 27-inch monitor.
+- **Files too.** Drop a PDF or any document on a note, up to 50 MB each. It is encrypted with
+  the rest, and opens or saves with a click.
+- **Links and tags.** Web addresses open from the note, `[[memo title]]` leads to that memo, and
+  `#tag` gathers every memo that carries it. Ctrl+click on a PC, a tap on a phone.
 - **Folders.** Nestable, drag and drop, with colours of their own. Deleting one keeps what was
   in it and lifts it up a level.
 - **An order that sticks.** Drag a memo between two rows to place it, or onto a folder to file
@@ -75,7 +80,7 @@ connect shows the same one.
   widgets and two shortcuts. They go blank the moment the app locks. Share text or a picture
   from any app to make a memo of it, and share a memo out the same way.
 - **Taking it with you.** Settings > Data > Export writes every memo as a Markdown file, in its
-  folders, with its photos, all in one zip — readable without this app.
+  folders, with its photos and files, all in one zip — readable without this app.
 - **Locking.** A master password, an instant lock, an idle auto-lock, and optionally staying
   unlocked for a set number of days. Android can also reopen with your fingerprint.
 - **Connecting a device.** Scan its QR code or type its pairing code; both screens show the

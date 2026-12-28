@@ -1,7 +1,7 @@
 import { LineEdit, Button, TextEdit, ListView, ScrollView, Slider, SpinBox, Palette as StdPalette } from "std-widgets.slint";
 import { Strings } from "@i18n";
 import { PairingPanel, SharedDeviceRow } from "pairing.slint";
-import { IconButton, SetupChoice, PrimaryButton, Field, Scroll } from "theme.slint";
+import { Palette, IconButton, SetupChoice, PrimaryButton, Field, Scroll } from "theme.slint";
 
 // The name of a field, kept above it rather than inside it.
 //
@@ -9,7 +9,7 @@ import { IconButton, SetupChoice, PrimaryButton, Field, Scroll } from "theme.sli
 // box and not fine for two: two rows of dots with nothing to tell them apart, on the screen
 // where a slip cannot be undone. Everywhere passwords come in pairs, they are labelled.
 component FieldLabel inherits Text {
-    font-size: 10px;
+    font-size: 11px;
     color: #a8a294;
 }
 
@@ -38,6 +38,10 @@ export component LockWindow inherits Window {
     // in-out so moving between panels can clear it: a "wrong password" from the prompt was
     // still standing over the recovery form it had nothing to do with.
     in-out property <string> lock-message;
+    // Good news in the same place, not in the colour of an error: which gives way to one.
+    in-out property <string> lock-news;
+    private property <string> said: root.lock-message != "" ? root.lock-message : root.lock-news;
+    private property <color> said-color: root.lock-message != "" ? #e79a9a : #d8d2c2;
     in property <bool> sync-available: false;
     in property <string> my-pairing-code;
     in property <image> qr-image;
@@ -88,6 +92,9 @@ export component LockWindow inherits Window {
 
     // in-out so Rust can close it when the vault arrives.
     in-out property <bool> show-sync: false;
+    // As in ListWindow: the sync daemon is up only while there is something for it to do.
+    callback sync-toggled(bool);
+    changed show-sync => { root.sync-toggled(self.show-sync); }
     // Whether a new device chose "create" and moved on to setting a password.
     private property <bool> creating: false;
     // Whether the "forgot the password" panel is open, and whether the wipe inside it has
@@ -100,17 +107,18 @@ export component LockWindow inherits Window {
         root.creating = false;
         root.reset-armed = false;
         root.lock-message = "";
+        root.lock-news = "";
     }
     // Measured against what each panel draws, at the width beside it.
-    private property <length> panel-width: root.show-sync && root.sync-available ? 360px : 340px;
+    private property <length> panel-width: 340px;
     private property <length> panel-height:
         // With no sync daemon the panel is one line saying so, not a screenful of codes.
-        root.show-sync ? (root.sync-available ? 540px : 320px)
-        : root.new-recovery-code != "" ? 245px
-        : root.recovering ? (root.has-recovery ? 425px : 260px)
-        : !root.vault-exists ? (root.creating ? 285px : 400px)
+        root.show-sync ? (root.sync-available ? 580px : 320px)
+        : root.new-recovery-code != "" ? 262px
+        : root.recovering ? (root.has-recovery ? 432px : 268px)
+        : !root.vault-exists ? (root.creating ? 292px : 400px)
         // The password prompt, plus a line for whatever went wrong last time.
-        : root.lock-message == "" ? 262px : 292px;
+        : root.said == "" ? 262px : 292px;
     // The password prompt is the screen the app opens on and returns to on every lock, so it
     // stands on its own — the mark large and centred with a line saying what is asked — rather
     // than a field under a header, which in a 300x150 window read as a leftover dialog.
@@ -139,7 +147,7 @@ export component LockWindow inherits Window {
             // The app's mark beside its name: the same picture as the tray and the taskbar
             // (packaging/gen_icons.py), so the window reads as Ymemo, not as a dialog.
             if !root.hero: Image {
-                source: @image-url("../../../packaging/assets/ymemo-64.png");
+                source: @image-url("../../../packaging/assets/ymemo.svg");
                 width: 22px;
                 height: 22px;
                 y: (parent.height - self.height) / 2;
@@ -223,10 +231,10 @@ export component LockWindow inherits Window {
             spacing: 8px;
             // Only when there is something to say: an empty Text still takes a line, and the
             // panels under it opened with a blank gap at the top.
-            if root.new-recovery-code == "" && !root.prompt && root.lock-message != "": Text {
-                text: root.lock-message;
+            if root.new-recovery-code == "" && !root.prompt && root.said != "": Text {
+                text: root.said;
                 font-size: 12px;
-                color: #e79a9a;
+                color: root.said-color;
                 wrap: word-wrap;
             }
 
@@ -236,7 +244,7 @@ export component LockWindow inherits Window {
                 HorizontalLayout {
                     alignment: center;
                     Image {
-                        source: @image-url("../../../packaging/assets/ymemo-64.png");
+                        source: @image-url("../../../packaging/assets/ymemo.svg");
                         width: 64px;
                         height: 64px;
                     }
@@ -284,10 +292,10 @@ export component LockWindow inherits Window {
                     }
                 }
                 // What went wrong last time, right under the field it is about.
-                if root.lock-message != "": Text {
-                    text: root.lock-message;
+                if root.said != "": Text {
+                    text: root.said;
                     font-size: 12px;
-                    color: #e79a9a;
+                    color: root.said-color;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -306,6 +314,7 @@ export component LockWindow inherits Window {
                             accessible-label: Strings.ui_lock_forgot;
                             clicked => {
                                 root.lock-message = "";
+                                root.lock-news = "";
                                 root.recovering = true;
                             }
                         }
@@ -361,7 +370,7 @@ export component LockWindow inherits Window {
                     if newpw.text != "" && newpw.text.character-count < root.min-password: Text {
                         text: Strings.ui_password_too_short;
                         font-size: 11px;
-                        color: #e79a9a;
+                        color: newpw2.text == "" ? #b8b2a2 : #e79a9a;
                         wrap: word-wrap;
                     }
                     if newpw.text.character-count >= root.min-password && newpw2.text != "" && newpw.text != newpw2.text: Text {
@@ -391,7 +400,7 @@ export component LockWindow inherits Window {
                 Rectangle { height: 1px; background: #4a453c; }
                 Text {
                     text: Strings.ui_lock_reset_hint;
-                    font-size: 10px;
+                    font-size: 11px;
                     color: #a8a294;
                     wrap: word-wrap;
                 }
@@ -469,7 +478,8 @@ export component LockWindow inherits Window {
                 if npw.text != "" && npw.text.character-count < root.min-password: Text {
                     text: Strings.ui_password_too_short;
                     font-size: 11px;
-                    color: #e79a9a;
+                    // A rule while the password is being typed, a mistake once past it.
+                    color: npw2.text == "" ? #b8b2a2 : #e79a9a;
                     wrap: word-wrap;
                 }
                 if npw.text.character-count >= root.min-password && npw2.text != "" && npw.text != npw2.text: Text {
@@ -523,7 +533,7 @@ export component LockWindow inherits Window {
                             text: root.new-recovery-code;
                             read-only: true;
                             font-size: 14px;
-                            font-family: "monospace";
+                            font-family: Palette.mono;
                             color: #f7e98c;
                             horizontal-alignment: center;
                             wrap: word-wrap;
@@ -533,7 +543,7 @@ export component LockWindow inherits Window {
                 }
                 Text {
                     text: Strings.ui_lock_code_warning;
-                    font-size: 10px;
+                    font-size: 11px;
                     color: #e8d98a;
                     wrap: word-wrap;
                 }

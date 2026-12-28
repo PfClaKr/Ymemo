@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_revocations`, `body_of_attachment`, `field_label`, `sanitize`, `share_with_peer`
+// These functions are ignored because they are not marked as `pub`: `apply_revocations`, `body_of_attachment`, `bytes_of_file`, `changes`, `field_label`, `file_row`, `open_fd`, `rows_of`, `sanitize`, `share_with_peer`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `fmt`, `from`, `from`, `from`
 
 /// Sets the language of core error messages (`"ko"`, `"en"`, or a locale like `"ko-KR"`).
@@ -116,7 +116,8 @@ Future<String> memoUpsert(
 Future<bool> memoDiscardIfBlank({required String id}) =>
     RustLib.instance.api.crateApiMemoDiscardIfBlank(id: id);
 
-/// Deletes a memo, keeping it for one [`memo_undelete`].
+/// Deletes a memo, keeping it for one [`memo_undelete`]. One another device already deleted
+/// is an error: said to be deleted here, it was offered back with nothing to put back.
 Future<void> memoDelete({required String id}) =>
     RustLib.instance.api.crateApiMemoDelete(id: id);
 
@@ -146,6 +147,11 @@ Future<void> memoRestore({required String id, required int index}) =>
 Future<void> memoSetColor({required String id, required String color}) =>
     RustLib.instance.api.crateApiMemoSetColor(id: id, color: color);
 
+/// Turns the whole memo into markdown, or back. A title taken from the writing is taken again:
+/// a heading loses its hashes, or gets them back.
+Future<void> memoSetMarkdown({required String id, required bool markdown}) =>
+    RustLib.instance.api.crateApiMemoSetMarkdown(id: id, markdown: markdown);
+
 /// Moves a memo into a group; an empty `group_id` moves it to the top level.
 Future<void> memoSetGroup({required String id, required String groupId}) =>
     RustLib.instance.api.crateApiMemoSetGroup(id: id, groupId: groupId);
@@ -174,9 +180,10 @@ Future<FfiAttachment> attachmentAdd(
         heightPx: heightPx);
 
 /// Every memo as Markdown files in a zip, photos included; see `ymemo_core::export`.
-/// **Plaintext** — for the user's own "save as" and nothing else.
-Future<Uint8List> exportMarkdownZip() =>
-    RustLib.instance.api.crateApiExportMarkdownZip();
+/// **Plaintext** — for the user's own "save as" and nothing else. Written to `fd`, which is
+/// closed here: whole in memory, a vault with many photos was more than the phone allows.
+Future<void> exportMarkdownZip({required int fd}) =>
+    RustLib.instance.api.crateApiExportMarkdownZip(fd: fd);
 
 /// Photo bytes. Errors while the blob has not synced yet; draw a placeholder instead.
 Future<Uint8List> attachmentBytes({required String hash}) =>
@@ -235,6 +242,32 @@ Future<String> attachmentRemove({required String id}) =>
 Future<String?> attachmentRestore() =>
     RustLib.instance.api.crateApiAttachmentRestore();
 
+/// The files on a memo, oldest first.
+Future<List<FfiFile>> fileList({required String memoId}) =>
+    RustLib.instance.api.crateApiFileList(memoId: memoId);
+
+/// Puts what `fd` reads on the memo as a file called `name`, and closes it. One over the limit
+/// is refused before it is all in memory.
+Future<FfiFile> fileAdd(
+        {required String memoId, required String name, required int fd}) =>
+    RustLib.instance.api.crateApiFileAdd(memoId: memoId, name: name, fd: fd);
+
+/// Writes a file's bytes to `fd`, a place the user chose, and closes it.
+Future<void> fileSave({required String id, required int fd}) =>
+    RustLib.instance.api.crateApiFileSave(id: id, fd: fd);
+
+/// Writes a plaintext copy of a file under `dir` for another app to open, and returns its
+/// path. The caller clears `dir` when the vault is locked.
+Future<String> fileOpenCopy({required String id, required String dir}) =>
+    RustLib.instance.api.crateApiFileOpenCopy(id: id, dir: dir);
+
+/// Takes a file off its memo, keeping it for one [`file_restore`].
+Future<void> fileRemove({required String id}) =>
+    RustLib.instance.api.crateApiFileRemove(id: id);
+
+/// Puts back the file [`file_remove`] last took. False when there is none.
+Future<bool> fileRestore() => RustLib.instance.api.crateApiFileRestore();
+
 /// All groups, sorted by name.
 Future<List<FfiGroup>> groupList() => RustLib.instance.api.crateApiGroupList();
 
@@ -284,13 +317,15 @@ Future<void> groupRename({required String id, required String name}) =>
 Future<void> groupSetColor({required String id, required String color}) =>
     RustLib.instance.api.crateApiGroupSetColor(id: id, color: color);
 
-/// Deletes a group; its memos and subgroups move up instead of being deleted.
+/// Deletes a group; its memos and subgroups move up instead of being deleted. One already
+/// gone is an error, as for [`memo_delete`].
 Future<void> groupDelete({required String id}) =>
     RustLib.instance.api.crateApiGroupDelete(id: id);
 
 /// Merges the other devices' logs into the local state; call it after the transport has
-/// delivered new logs.
-Future<void> syncRebuild() => RustLib.instance.api.crateApiSyncRebuild();
+/// delivered new logs. Whether there was anything new from them; this device's own writes are
+/// not.
+Future<bool> syncRebuild() => RustLib.instance.api.crateApiSyncRebuild();
 
 /// Starts the daemon and registers the vault directory, returning this device's pairing code.
 ///
@@ -555,6 +590,54 @@ class FfiAttachment {
           createdAt == other.createdAt;
 }
 
+/// A file on a memo, as handed to Dart; its bytes only ever go to a file.
+class FfiFile {
+  final String id;
+  final String memoId;
+  final String hash;
+  final String name;
+
+  /// `name` made safe to write a file under, its extension kept.
+  final String safeName;
+  final PlatformInt64 size;
+
+  /// Its bytes have not arrived from the other device yet.
+  final bool missing;
+
+  const FfiFile({
+    required this.id,
+    required this.memoId,
+    required this.hash,
+    required this.name,
+    required this.safeName,
+    required this.size,
+    required this.missing,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      memoId.hashCode ^
+      hash.hashCode ^
+      name.hashCode ^
+      safeName.hashCode ^
+      size.hashCode ^
+      missing.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiFile &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          memoId == other.memoId &&
+          hash == other.hash &&
+          name == other.name &&
+          safeName == other.safeName &&
+          size == other.size &&
+          missing == other.missing;
+}
+
 /// A group (folder) as handed to Dart.
 class FfiGroup {
   final String id;
@@ -609,6 +692,12 @@ class FfiMemo {
   /// Whether the memo has a photo on it. A memo with nothing written but a picture would
   /// otherwise be one "New memo" row beside another.
   final bool hasPhoto;
+
+  /// The same for a file.
+  final bool hasFile;
+
+  /// The whole memo is markdown, not only what a bare fence marks off.
+  final bool markdown;
   final PlatformInt64 createdAt;
   final PlatformInt64 updatedAt;
 
@@ -620,6 +709,8 @@ class FfiMemo {
     required this.opacity,
     required this.groupId,
     required this.hasPhoto,
+    required this.hasFile,
+    required this.markdown,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -633,6 +724,8 @@ class FfiMemo {
       opacity.hashCode ^
       groupId.hashCode ^
       hasPhoto.hashCode ^
+      hasFile.hashCode ^
+      markdown.hashCode ^
       createdAt.hashCode ^
       updatedAt.hashCode;
 
@@ -648,6 +741,8 @@ class FfiMemo {
           opacity == other.opacity &&
           groupId == other.groupId &&
           hasPhoto == other.hasPhoto &&
+          hasFile == other.hasFile &&
+          markdown == other.markdown &&
           createdAt == other.createdAt &&
           updatedAt == other.updatedAt;
 }
@@ -1167,6 +1262,17 @@ class FfiStrings {
 
   /// Leaving a panel of the lock screen without doing what it offers.
   final String back;
+  final String addAttachment;
+  final String attachFile;
+  final String fileMissing;
+  final String fileRemove;
+  final String fileRemoved;
+  final String fileSave;
+  final String fileNotOpened;
+  final String fileUnreadable;
+  final String wholeMarkdown;
+  final String linkNotOpened;
+  final String memoLinkMissing;
 
   const FfiStrings({
     required this.addPhoto,
@@ -1370,6 +1476,17 @@ class FfiStrings {
     required this.projectPage,
     required this.open,
     required this.back,
+    required this.addAttachment,
+    required this.attachFile,
+    required this.fileMissing,
+    required this.fileRemove,
+    required this.fileRemoved,
+    required this.fileSave,
+    required this.fileNotOpened,
+    required this.fileUnreadable,
+    required this.wholeMarkdown,
+    required this.linkNotOpened,
+    required this.memoLinkMissing,
   });
 
   @override
@@ -1574,7 +1691,18 @@ class FfiStrings {
       tagline.hashCode ^
       projectPage.hashCode ^
       open.hashCode ^
-      back.hashCode;
+      back.hashCode ^
+      addAttachment.hashCode ^
+      attachFile.hashCode ^
+      fileMissing.hashCode ^
+      fileRemove.hashCode ^
+      fileRemoved.hashCode ^
+      fileSave.hashCode ^
+      fileNotOpened.hashCode ^
+      fileUnreadable.hashCode ^
+      wholeMarkdown.hashCode ^
+      linkNotOpened.hashCode ^
+      memoLinkMissing.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1781,5 +1909,16 @@ class FfiStrings {
           tagline == other.tagline &&
           projectPage == other.projectPage &&
           open == other.open &&
-          back == other.back;
+          back == other.back &&
+          addAttachment == other.addAttachment &&
+          attachFile == other.attachFile &&
+          fileMissing == other.fileMissing &&
+          fileRemove == other.fileRemove &&
+          fileRemoved == other.fileRemoved &&
+          fileSave == other.fileSave &&
+          fileNotOpened == other.fileNotOpened &&
+          fileUnreadable == other.fileUnreadable &&
+          wholeMarkdown == other.wholeMarkdown &&
+          linkNotOpened == other.linkNotOpened &&
+          memoLinkMissing == other.memoLinkMissing;
 }

@@ -1,6 +1,7 @@
 /// Small layout helpers shared by the screens.
 library;
 
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -16,6 +17,36 @@ import 'src/rust/api.dart' show FfiStrings;
 /// content still scrolls *under* the translucent bar, which is the point of edge to edge,
 /// but the last row can be scrolled clear of it instead of ending up underneath.
 double bottomInset(BuildContext context) => MediaQuery.paddingOf(context).bottom;
+
+/// A page's padding: clear of the gesture bar, and of the camera or the navigation bar at the
+/// side of a phone held sideways. Past [width] the rest is margin, so a tablet's fields and
+/// lines do not run from one edge to the other.
+EdgeInsets pagePadding(BuildContext context,
+    {double side = 16, double top = 0, double bottom = 16, double width = 640}) {
+  final bars = MediaQuery.paddingOf(context);
+  final spare = (MediaQuery.sizeOf(context).width - bars.horizontal - width) / 2;
+  final margin = math.max(side, spare);
+  return EdgeInsets.fromLTRB(
+      bars.left + margin, top, bars.right + margin, bars.bottom + bottom);
+}
+
+/// [text] with Korean words kept whole at the end of a line. Broken between any two syllables,
+/// as text is laid out by default, a sentence ended with "니다." alone on the next line.
+String keepWords(String text) =>
+    text.replaceAllMapped(RegExp(r'(?<=\S)[가-힣]'), (m) => '\u2060${m[0]}');
+
+/// A sentence or more of the app's own words, read out as written and wrapped by the word.
+class Prose extends StatelessWidget {
+  const Prose(this.text, {super.key, this.style, this.textAlign});
+
+  final String text;
+  final TextStyle? style;
+  final TextAlign? textAlign;
+
+  @override
+  Widget build(BuildContext context) => Text(keepWords(text),
+      style: style, textAlign: textAlign, semanticsLabel: text);
+}
 
 /// Says what went wrong, in the core's own words.
 void showError(BuildContext context, Object error) => ScaffoldMessenger.of(context)
@@ -45,7 +76,7 @@ Future<bool> confirmAction(
   final answer = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      content: Text(message),
+      content: Prose(message),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context, false), child: Text(cancel)),
         FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(confirm)),

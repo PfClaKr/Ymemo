@@ -7,9 +7,11 @@
 use anyhow::Result;
 use slint::{ComponentHandle, LogicalSize, SharedString, TimerMode};
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use ymemo_core::diag;
+use ymemo_core::title::derive_title;
 use ymemo_core::{now_millis, Memo};
 use ymemo_i18n::t;
 
@@ -25,6 +27,8 @@ use title::title_for;
 mod appearance;
 mod caret;
 mod desk;
+pub(crate) mod files;
+pub(crate) mod links;
 mod geometry;
 mod photos;
 mod snap;
@@ -32,9 +36,8 @@ mod title;
 
 pub(crate) use desk::{hide_open_notes_from_taskbar, raise_open, stack_desk};
 pub(crate) use geometry::{remember_geometry, rescue_offscreen, AppWindow};
-pub(crate) use photos::{forget_all_photos, set_photo_models, split_photo_rows};
-pub(crate) use snap::snap_tick;
-pub(crate) use title::{derive_title, display_title};
+pub(crate) use photos::{forget_all_photos, photo_arrived, set_photo_models, split_photo_rows};
+pub(crate) use title::display_title;
 
 /// Body font size (logical px) that photo sizes in em are measured against.
 /// **Must match the body `font-size` in `ui/sticky.slint`.**
@@ -49,8 +52,8 @@ pub(crate) const SNAP_DIST: f32 = 12.0;
 /// How long after a note opens its moves are the app's own: the window manager's first
 /// placement, then `restore_geometry` putting it where it was left.
 const SETTLE: Duration = Duration::from_millis(1500);
-/// How often sticky positions are polled for snapping.
-pub(crate) const SNAP_INTERVAL: Duration = Duration::from_millis(90);
+/// How often a note on the move is looked at, to snap it once it stops.
+const SNAP_INTERVAL: Duration = Duration::from_millis(90);
 /// How often where the windows are is written to `settings.json`.
 ///
 /// Deliberately far slower than the snap poll: this is a file write, and a drag would
@@ -107,7 +110,7 @@ pub(crate) fn save_memo(ctx: &Ctx, id: &str, text: &str) -> bool {
         if let Some(entry) = ctx.stickies.borrow().get(id) {
             entry
                 .window
-                .set_notice(SharedString::from(t!("msg.write_failed", error = e)));
+                .set_notice(crate::hangul::said(t!("msg.write_failed", error = e)));
         }
         return false;
     }
@@ -129,6 +132,14 @@ pub(crate) fn save_memo(ctx: &Ctx, id: &str, text: &str) -> bool {
         entry.window.set_notice(SharedString::new());
     }
     true
+}
+
+/// Something was written for this note: takes down what an earlier failure said, unless words
+/// are still waiting to be saved.
+fn clear_notice(ctx: &Ctx, id: &str) {
+    if let Some(entry) = ctx.stickies.borrow().get(id).filter(|e| !e.dirty.get()) {
+        entry.window.set_notice(SharedString::new());
+    }
 }
 
 /// Stores what an open sticky holds that has not been saved yet, without waiting for its
@@ -155,6 +166,44 @@ pub(crate) fn save_all_pending(ctx: &Ctx) {
     let ids: Vec<String> = ctx.stickies.borrow().keys().cloned().collect();
     for id in &ids {
         save_pending(ctx, id);
+    }
+}
+
+/// The notes being typed on right now: ones with words no save has stored yet.
+pub(crate) fn being_typed(ctx: &Ctx) -> HashSet<String> {
+    let map = ctx.stickies.borrow();
+    let typed = map.iter().filter(|(_, e)| e.dirty.get() && !e.window.get_memo_text().trim().is_empty());
+    typed.map(|(id, _)| id.clone()).collect()
+}
+
+/// Puts what is on a note into a memo of its own: the one it was on has just been deleted on
+/// another device, under the typing. The phone does the same.
+pub(crate) fn keep_typed(ctx: &Ctx, id: &str) {
+    let Some(old) = ctx.stickies.borrow().get(id).map(|e| e.window.clone_strong()) else { return };
+    let text = old.get_memo_text();
+    let mut memo = Memo::new(derive_title(&text, old.get_markdown()), text.as_str());
+    memo.markdown = old.get_markdown();
+    memo.color = old.get_sticky_color().to_string();
+    memo.opacity = ymemo_core::clamp_opacity(old.get_sticky_opacity().round() as i64);
+    let (anchor, caret, typing) = (old.get_anchor_byte(), old.get_caret_byte(), old.get_body_has_focus());
+    remember_one(ctx, id, old.window());
+    {
+        let Some(mut v) = ctx.vault_mut() else { return };
+        if let Err(e) = v.upsert(&memo) {
+            diag!("could not keep what was typed on a deleted memo: {e}");
+            old.set_notice(crate::hangul::said(t!("msg.write_failed", error = e)));
+            return;
+        }
+        refresh_list(&v, &ctx.model, &ctx.collapsed.borrow(), &ctx.query.borrow());
+    }
+    ctx.settings.borrow_mut().hand_over(id, &memo.id);
+    close_sticky(&ctx.stickies, id);
+    if let Err(e) = open_sticky(ctx, &memo, typing) {
+        diag!("could not open the sticky window: {e}");
+        return;
+    }
+    if let Some(new) = ctx.stickies.borrow().get(&memo.id).filter(|_| typing) {
+        new.window.invoke_select_body(anchor, caret);
     }
 }
 
@@ -247,25 +296,22 @@ pub(crate) fn close_sticky(stickies: &Stickies, id: &str) {
     });
 }
 
-/// Epoch millis to a local `YYYY-MM-DD HH:MM` stamp; empty when the value is unusable.
-///
-/// Local time, not UTC: the stamp exists to answer "when did I write this", and an offset
-/// answer is worse than none. The layout is the same in both languages, so it needs no
-/// catalog entry.
 /// When a note was made, as its corner says it: the time if it was today, the day if it was
-/// this year, the full date otherwise — the list's phrasing (`msg.time_date*`), fixed rather
-/// than relative, because a note stays open for days and "5분 전" would go on saying so.
+/// this year, the full date otherwise. Local time, and fixed rather than "5분 전": a note
+/// stays open for days. Empty when the value is unusable.
 pub(crate) fn note_date(millis: i64) -> String {
     use chrono::{Datelike, Local, TimeZone};
     let Some(t) = Local.timestamp_millis_opt(millis).single() else { return String::new() };
     let now = Local::now();
-    if t.date_naive() == now.date_naive() {
+    let when = if t.date_naive() == now.date_naive() {
         t.format("%H:%M").to_string()
     } else if t.year() == now.year() {
         t!("msg.time_date", month = t.month(), day = t.day())
     } else {
         t!("msg.time_date_year", year = t.year(), month = t.month(), day = t.day())
-    }
+    };
+    // Said as what it is: the list beside it shows when the memo was last changed.
+    t!("msg.note_made", when = when)
 }
 
 /// Writes the date on every open note again: one made today says only the time, which is
@@ -302,9 +348,24 @@ pub(crate) fn set_body_text(window: &StickyWindow, text: &str) {
         let moved = |at: i32| caret::moved_caret(&old, text, at.max(0) as usize) as i32;
         window.invoke_select_body(moved(window.get_anchor_byte()), moved(window.get_caret_byte()));
     }
-    window.set_blocks(slint::ModelRc::new(slint::VecModel::from(
-        crate::markdown::blocks(text),
-    )));
+    draw_blocks(window, text);
+}
+
+/// Splits `text` into what the read view draws.
+fn draw_blocks(window: &StickyWindow, text: &str) {
+    let blocks = crate::markdown::blocks(text, window.get_markdown());
+    // A place for each line kept blank to say where it was drawn; see `blank-at`.
+    let lines = blocks.iter().filter(|b| b.blank).map(|b| b.line as usize + 1).max();
+    window.set_blank_at(slint::ModelRc::new(slint::VecModel::from(vec![-1.0; lines.unwrap_or(0)])));
+    window.set_blocks(slint::ModelRc::new(slint::VecModel::from(blocks)));
+}
+
+/// Tells a sticky whether its memo is markdown as a whole, and draws it so.
+pub(crate) fn set_markdown(window: &StickyWindow, markdown: bool) {
+    if window.get_markdown() != markdown {
+        window.set_markdown(markdown);
+        draw_blocks(window, &window.get_memo_text());
+    }
 }
 
 /// A new sticky window showing `memo`, with nothing wired to it yet.
@@ -312,7 +373,10 @@ fn build_window(ctx: &Ctx, memo: &Memo) -> Result<StickyWindow> {
     let window = StickyWindow::new()?;
     // The globals are per instance, so fill this one with the current strings.
     apply_strings(&window.global::<Strings>());
+    crate::fonts::use_mono(window.global());
+    window.global::<crate::PhotoFit>().on_fitted(photos::fitted_photo);
     set_title(&window, &display_title(memo));
+    window.set_markdown(memo.markdown);
     set_body_text(&window, &sticky_text(memo));
     window.set_sticky_color(SharedString::from(memo.color.clone()));
     window.set_sticky_opacity(memo.opacity as f32);
@@ -321,6 +385,7 @@ fn build_window(ctx: &Ctx, memo: &Memo) -> Result<StickyWindow> {
     window.set_created_at(SharedString::from(note_date(memo.created_at)));
     if let Some(v) = ctx.vault_ref() {
         set_photo_models(&window, split_photo_rows(&v, &memo.id));
+        files::show(&window, files::rows(&v, &memo.id));
     }
     Ok(window)
 }
@@ -368,13 +433,16 @@ pub(crate) fn open_sticky(ctx: &Ctx, memo: &Memo, focus: bool) -> Result<()> {
     let dirty = Rc::new(Cell::new(false));
     let expanded_height = Rc::new(Cell::new(0.0f32));
     wire_history(&window, &memo.id);
-    wire_editing(ctx, &window, &memo.id, &dirty);
-    wire_close(ctx, &window, &memo.id, &dirty);
+    let refused = Rc::new(Cell::new(false));
+    wire_editing(ctx, &window, &memo.id, &dirty, &refused);
+    wire_close(ctx, &window, &memo.id, &dirty, &refused);
     wire_wm_close(&window);
     wire_new_memo(ctx, &window);
     wire_zoom(ctx, &window);
     wire_delete(&window, &memo.id);
     photos::wire(ctx, &window, &memo.id);
+    files::wire(ctx, &window, &memo.id);
+    links::wire(ctx, &window, &memo.id);
     appearance::wire(ctx, &window, &memo.id, &expanded_height);
     snap::wire_drag(ctx, &window, &memo.id);
 
@@ -439,7 +507,7 @@ pub(crate) fn quit_if_last_window(ctx: &Ctx) {
 
 /// Deletes a memo that was never written in, so closing an empty note leaves nothing behind.
 ///
-/// Only a memo with **nothing at all** on it: no title, no body, and no photo. A blank note
+/// Only a memo with **nothing at all** on it: no title, no body, no photo and no file. A blank note
 /// with a picture on it is a note. Nothing is offered to undo here on purpose — there is
 /// nothing in it to lose, and an undo bar after every stray `+` would be its own kind of
 /// clutter.
@@ -448,11 +516,11 @@ pub(crate) fn discard_if_blank(ctx: &Ctx, id: &str) {
         let Some(mut guard) = ctx.vault_mut() else { return };
         let v = &mut *guard;
         match v.store().get(id) {
-            Ok(Some(memo)) if memo.title.is_empty() && memo.body.is_empty() => {
+            Ok(Some(memo)) if memo.is_blank() => {
                 // A photo makes it a note, and a cache that cannot be read is not grounds for
                 // deleting anything.
-                match v.store().attachments_of(id) {
-                    Ok(photos) if photos.is_empty() => {}
+                match (v.store().attachments_of(id), v.store().files_of(id)) {
+                    (Ok(photos), Ok(files)) if photos.is_empty() && files.is_empty() => {}
                     _ => return,
                 }
             }
@@ -494,7 +562,8 @@ fn wire_history(window: &StickyWindow, id: &str) {
 }
 
 /// An edit marks the sticky dirty and arms the debounced save.
-fn wire_editing(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool>>) {
+fn wire_editing(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool>>, refused: &Rc<Cell<bool>>) {
+    let refused = refused.clone();
     let ctx = ctx.clone();
     let id = id.to_string();
     let dirty = dirty.clone();
@@ -504,11 +573,11 @@ fn wire_editing(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool
         // The read view is rebuilt as it is typed rather than when the caret leaves: it
         // is cheap, and doing it on the way out would show the old words for a frame.
         if let Some(w) = weak.upgrade() {
-            w.set_blocks(slint::ModelRc::new(slint::VecModel::from(
-                crate::markdown::blocks(text.as_str()),
-            )));
+            draw_blocks(&w, text.as_str());
         }
         dirty.set(true);
+        // Closing anyway was the answer for what was there then, not for this.
+        refused.set(false);
         let ctx2 = ctx.clone();
         let id2 = id.clone();
         let dirty2 = dirty.clone();
@@ -527,13 +596,14 @@ fn wire_editing(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool
     });
 }
 
-/// Close: save first, then hide the window; the memo stays.
-fn wire_close(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool>>) {
+/// Close: save first, then hide the window; the memo stays. `refused` is whether it has
+/// stayed open once already over what could not be saved.
+fn wire_close(ctx: &Ctx, window: &StickyWindow, id: &str, dirty: &Rc<Cell<bool>>, refused: &Rc<Cell<bool>>) {
     let ctx = ctx.clone();
     let id = id.to_string();
     let dirty = dirty.clone();
     let weak = window.as_weak();
-    let refused = Cell::new(false);
+    let refused = refused.clone();
     window.on_close_requested(move || {
         touch(&ctx);
         if let Some(w) = weak.upgrade() {

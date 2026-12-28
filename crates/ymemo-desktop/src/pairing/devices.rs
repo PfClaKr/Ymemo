@@ -77,19 +77,37 @@ pub(super) fn wire(
 
     {
         let refresh = refresh_devices.clone();
-        devices_timer.start(TimerMode::Repeated, Duration::from_secs(4), refresh);
+        let waiting = waiting.clone();
+        let list_w = list.as_weak();
+        devices_timer.start(TimerMode::Repeated, Duration::from_secs(4), move || {
+            // Nobody sees it otherwise, and each time asks the daemon three things.
+            let seen = || list_w.upgrade().is_some_and(|w| crate::window::on_screen(w.window()));
+            if waiting.borrow().is_some() || super::panel_open() || seen() {
+                refresh();
+            }
+        });
+        devices_timer.stop(); // until a daemon is up
     }
-    refresh_devices(); // once at startup
 
     {
         let syncthing = syncthing.clone();
         let refresh = refresh_devices.clone();
         let lock_w = lock.as_weak();
         let list_w = list.as_weak();
+        let waiting = waiting.clone();
         let unshare = move |id: SharedString| {
             let msg = match syncthing.borrow().as_ref() {
                 Some(st) => match st.unshare_folder_with(SYNC_FOLDER_ID, id.as_str()) {
-                    Ok(()) => t!("msg.unshared"),
+                    Ok(()) => {
+                        // Nobody is left to wait for: its code stayed up for good.
+                        if waiting.borrow_mut().take_if(|w| w.peer_id == id.as_str()).is_some() {
+                            let panels = [lock_w.upgrade().map(Panel::Lock), list_w.upgrade().map(Panel::List)];
+                            for w in panels.into_iter().flatten() {
+                                w.set_pair_state(SharedString::new(), SharedString::new());
+                            }
+                        }
+                        t!("msg.unshared")
+                    }
                     Err(e) => t!("msg.unshare_failed", error = e),
                 },
                 None => t!("msg.sync_off"),
@@ -98,7 +116,7 @@ pub(super) fn wire(
             // introduce it again. The vault tells them, and parks its entry here, which has to
             // come after the drop: that one deletes the entry.
             super::decide_device(id.as_str(), false);
-            let msg = SharedString::from(msg);
+            let msg = crate::hangul::said(msg);
             if let Some(w) = lock_w.upgrade() {
                 w.set_lan_message(msg.clone());
             }

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Ymemo
-Comment=Local-first, P2P encrypted sticky notes
-Comment[ko]=로컬 우선 · P2P 암호화 스티커 메모
+Comment=Encrypted sticky notes that sync directly between your devices
+Comment[ko]=암호화해서 내 기기끼리 직접 동기화하는 스티커 메모
 Exec=ymemo
 Icon=ymemo
 Terminal=false

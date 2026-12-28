@@ -257,6 +257,63 @@ fn a_removed_device_is_not_introduced_back() {
     assert!(knows(&a, &b.id) && knows(&b, &a.id), "A and B should still share the vault");
 }
 
+/// Let in again on one device, a removed one has to come back on the others too: they had
+/// parked it, and an introduction does not wake a parked device.
+#[test]
+#[ignore = "spawns three syncthing daemons; needs YMEMO_SYNCTHING_BIN"]
+fn a_device_let_in_again_reaches_the_others() {
+    let Some(binary) = std::env::var_os("YMEMO_SYNCTHING_BIN").map(PathBuf::from) else {
+        eprintln!("YMEMO_SYNCTHING_BIN not set; skipping");
+        return;
+    };
+    let a = start(&binary, "A");
+    let b = start(&binary, "B");
+    let c = start(&binary, "C (removed, then let in again)");
+    for peer in [&b, &c] {
+        a.st.share_folder_with(VAULT_FOLDER_ID, &peer.id).unwrap();
+        peer.st.share_folder_with(VAULT_FOLDER_ID, &a.id).unwrap();
+    }
+    let knows = |d: &Device, id: &str| {
+        d.st.shared_devices(VAULT_FOLDER_ID).unwrap().iter().any(|s| s.id == id)
+    };
+    wait_for("the mesh to close", || knows(&b, &c.id) && knows(&c, &b.id));
+
+    let removed = [c.id.clone()];
+    a.st.unshare_folder_with(VAULT_FOLDER_ID, &c.id).unwrap();
+    // At every merge, as the app does: an introduction under way can undo a single one.
+    wait_for("C to be gone", || {
+        for device in [&a, &b] {
+            device.st.apply_revocations(VAULT_FOLDER_ID, &removed).unwrap();
+        }
+        !knows(&a, &c.id) && !knows(&b, &c.id)
+    });
+
+    // Paired with A again; B merges the vault, which no longer says it was removed.
+    a.st.share_folder_with(VAULT_FOLDER_ID, &c.id).unwrap();
+    wait_for("C to be back on B", || {
+        b.st.apply_revocations(VAULT_FOLDER_ID, &[]).unwrap();
+        b.st.shared_devices(VAULT_FOLDER_ID).unwrap().iter().any(|s| s.id == c.id && s.connected)
+    });
+}
+
+/// A vault started over has removed nobody, so a device parked for the old one may ask again.
+#[test]
+#[ignore = "spawns two syncthing daemons; needs YMEMO_SYNCTHING_BIN"]
+fn a_device_removed_before_a_reset_can_ask_again() {
+    let Some(binary) = std::env::var_os("YMEMO_SYNCTHING_BIN").map(PathBuf::from) else {
+        eprintln!("YMEMO_SYNCTHING_BIN not set; skipping");
+        return;
+    };
+    let a = start(&binary, "A");
+    let b = start(&binary, "B");
+    a.st.apply_revocations(VAULT_FOLDER_ID, std::slice::from_ref(&b.id)).unwrap();
+    a.st.remove_folder(VAULT_FOLDER_ID).unwrap();
+    a.st.ensure_folder(VAULT_FOLDER_ID, "Ymemo Vault", &a.vault).unwrap();
+
+    b.st.share_folder_with(VAULT_FOLDER_ID, &a.id).unwrap();
+    wait_for("B to be asking", || a.st.pending_devices().unwrap().iter().any(|d| d.id == b.id));
+}
+
 /// A device that was removed can be connected again, and the vault reaches it.
 ///
 /// The scenario a user actually hits: two devices, one is removed by mistake or on purpose,
@@ -352,4 +409,40 @@ fn a_vault_reset_while_the_daemon_is_down_can_be_linked_again() {
     drop(a);
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&vault);
+}
+
+/// The app's data moved to another place, daemon and all: the folder stayed registered at the
+/// old one, and nothing synced any more.
+#[test]
+#[ignore = "spawns two syncthing daemons; needs YMEMO_SYNCTHING_BIN"]
+fn a_vault_that_was_moved_goes_on_syncing() {
+    let Some(binary) = std::env::var_os("YMEMO_SYNCTHING_BIN").map(PathBuf::from) else {
+        eprintln!("YMEMO_SYNCTHING_BIN not set; skipping");
+        return;
+    };
+    let b = start(&binary, "B");
+    let (home, old, new) = (temp_dir("sthome"), temp_dir("vault"), temp_dir("vault"));
+    let up = |vault: &Path| {
+        let st = Syncthing::spawn(&binary, &home).unwrap();
+        st.ensure_folder(VAULT_FOLDER_ID, "Ymemo Vault", vault).unwrap();
+        st
+    };
+    let a = up(&old);
+    a.share_folder_with(VAULT_FOLDER_ID, &b.id).unwrap();
+    b.st.share_folder_with(VAULT_FOLDER_ID, &a.device_id().unwrap()).unwrap();
+    std::fs::write(b.vault.join("vault.json"), "header").unwrap();
+    wait_for("the vault to reach A", || old.join("vault.json").is_file());
+
+    a.shutdown().unwrap();
+    std::fs::remove_dir(&new).unwrap();
+    std::fs::rename(&old, &new).unwrap();
+    let a = up(&new);
+    std::fs::write(b.vault.join("later"), "x").unwrap();
+    wait_for("what B wrote next to reach A", || new.join("later").is_file());
+    std::fs::write(new.join("back"), "x").unwrap();
+    wait_for("what A wrote to reach B", || b.vault.join("back").is_file());
+    assert_eq!(a.shared_devices(VAULT_FOLDER_ID).unwrap().len(), 1);
+    drop(a);
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&new);
 }

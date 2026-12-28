@@ -34,8 +34,20 @@ Future<String?> deviceName() => _invoke<String>('deviceName');
 Future<void> acquireMulticastLock() => _invoke<bool>('acquireMulticastLock');
 Future<void> releaseMulticastLock() => _invoke<void>('releaseMulticastLock');
 
-/// Opens a link in the browser; the app never installs anything itself.
-Future<void> openUrl(String url) => _invoke<void>('openUrl', url);
+/// Opens a link in the browser; the app never installs anything itself. False when nothing
+/// could open it.
+Future<bool> openUrl(String url) async => await _invoke<bool>('openUrl', url) ?? false;
+
+/// Has another app show the file at [path], one of this app's own `opened` copies. False when
+/// none can.
+Future<bool> viewFile(String path) async => await _invoke<bool>('viewFile', path) ?? false;
+
+/// Asks for a file to read, of any kind: its name and a descriptor the caller must close. Null
+/// when the user backed out.
+Future<({String name, int fd})?> pickFile() => Errand.run(() async {
+      final picked = await _channel.invokeMapMethod<String, Object?>('pickFile');
+      return picked == null ? null : (name: picked['name'] as String, fd: picked['fd'] as int);
+    });
 
 /// Keeps the window out of screenshots and the app switcher.
 Future<void> setScreenshotBlock(bool secure) => _invoke<void>('setSecure', secure);
@@ -70,6 +82,24 @@ Future<bool?> saveAs({
       final answer = await _invoke<String>('saveAs', {'name': name, 'mime': mime, 'bytes': bytes});
       return answer == 'cancelled' ? null : answer == 'saved';
     });
+
+/// Asks where a new file should go and has [write] fill it, given a descriptor it must close.
+/// Answers like [saveAs]; for a file too large to hand over in one piece.
+Future<bool?> createFile({
+  required String name,
+  required String mime,
+  required Future<void> Function(int fd) write,
+}) async {
+  final fd = await Errand.run(() => _invoke<Object>('createFile', {'name': name, 'mime': mime}));
+  if (fd is! int) return fd == 'cancelled' ? null : false;
+  try {
+    await write(fd);
+    return true;
+  } catch (_) {
+    await _invoke<void>('discardFile'); // half a file would pass for a backup
+    rethrow;
+  }
+}
 
 /// A HEIC or AVIF picture as a JPEG, or null when this phone cannot decode it. The desktop has
 /// no decoder for either; see `sharedPicture` in `ui_util.dart`.
