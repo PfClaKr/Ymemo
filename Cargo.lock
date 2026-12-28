@@ -6729,7 +6729,7 @@ dependencies = [
 
 [[package]]
 name = "ymemo-core"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -6751,7 +6751,7 @@ dependencies = [
 
 [[package]]
 name = "ymemo-desktop"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6776,7 +6776,7 @@ dependencies = [
 
 [[package]]
 name = "ymemo-ffi"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "anyhow",
  "flutter_rust_bridge",
@@ -6788,7 +6788,7 @@ dependencies = [
 
 [[package]]
 name = "ymemo-i18n"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "serde_json",
 ]
